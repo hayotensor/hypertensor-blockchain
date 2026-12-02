@@ -65,6 +65,7 @@ fn test_get_current_subnet_epoch_as_u32() {
 fn can_propose_or_attest_saturates_next_epoch_boundary_at_u32_max() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         SubnetSlot::<Test>::insert(subnet_id, DesignatedEpochSlots::get());
 
         System::set_block_number(u32::MAX - 1);
@@ -79,6 +80,7 @@ fn can_propose_or_attest_saturates_next_epoch_boundary_at_u32_max() {
 fn validator_election_snapshots_policy_against_later_governance_changes() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let subnet_node_id = 10;
         let validator_id = 20;
         let subnet_epoch = 3;
@@ -157,6 +159,7 @@ fn validator_election_snapshots_policy_against_later_governance_changes() {
 fn validator_election_snapshots_collective_identity_attestation_percentage() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let subnet_node_id = 10;
         let validator_id = 20;
         let old_value = Network::percent_div(1, 2);

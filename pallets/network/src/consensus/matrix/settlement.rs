@@ -2,6 +2,9 @@ use super::*;
 
 impl<T: Config> Pallet<T> {
     pub(crate) fn settle_matrix_round(subnet_id: u32, current_epoch: u32) {
+        if !Self::is_matrix_subnet(subnet_id) {
+            return;
+        }
         let Some(epoch) = current_epoch.checked_sub(1) else {
             return;
         };
@@ -18,8 +21,9 @@ impl<T: Config> Pallet<T> {
             .weights
             .values()
             .fold(U256::zero(), |sum, w| sum + U256::from(*w));
-        let valid = round.nodes.len() >= round.parameters.min_nodes as usize
-            && round.nodes.len() <= MATRIX_MAX_NODES as usize
+        let valid = round.reputation.is_valid()
+            && round.nodes.len() >= DefaultMinSubnetNodes::get() as usize
+            && round.nodes.len() <= T::MaxMatrixSubnetNodesUpperBound::get() as usize
             && round.nodes.windows(2).all(|n| n[0].id < n[1].id)
             && round.parameters.is_valid()
             && round.identities.keys().eq(round.stake.weights.keys())
@@ -101,7 +105,7 @@ impl<T: Config> Pallet<T> {
             if result
                 .nodes
                 .values()
-                .filter(|n| n.performance > round.parameters.performance_threshold)
+                .filter(|n| n.performance > round.reputation.performance_threshold)
                 .count()
                 >= round.policy.min_subnet_nodes as usize
             {
@@ -177,6 +181,7 @@ impl<T: Config> Pallet<T> {
         round: &MatrixRound,
         result: &MatrixResult,
     ) -> BTreeSet<u32> {
+        let thresholds = math::reputation_thresholds(round, result);
         let mut pending = PendingAdmittedNodeRemovals::<T>::get(subnet_id);
         let mut new_pending = BoundedVec::default();
         let mut dirty = false;
@@ -195,20 +200,23 @@ impl<T: Config> Pallet<T> {
             if reputation >= round.policy.min_subnet_node_reputation {
                 if node.classification.node_class == SubnetNodeClass::Active {
                     if metrics.has_accuracy_reference {
-                        let (increase, decrease) =
-                            math::reputation_rates(&round.parameters, metrics.accuracy);
+                        let (increase, decrease) = math::reputation_rates(
+                            &round.reputation,
+                            metrics.accuracy,
+                            thresholds[&node.id],
+                        );
                         reputation = reputation
                             .saturating_add(Self::percent_mul(reputation, increase))
                             .min(PERCENTAGE_FACTOR_U128);
                         reputation = Self::decrease_rep(reputation, decrease, None);
                     }
-                } else if metrics.performance > round.parameters.performance_threshold {
+                } else if metrics.performance > round.reputation.performance_threshold {
                     reputation = Self::increase_rep(reputation, factors.included_increase, None);
                 }
                 // A lone revealer has no external assessment. Do not penalize it for
                 // other nodes failing to provide a score or for the resulting zero weight.
                 if has_received_assessment
-                    && metrics.performance <= round.parameters.performance_threshold
+                    && metrics.performance <= round.reputation.performance_threshold
                 {
                     reputation = Self::decrease_rep(reputation, factors.absent_decrease, None);
                 }
@@ -219,6 +227,11 @@ impl<T: Config> Pallet<T> {
                         reputation =
                             Self::decrease_rep(reputation, factors.below_min_weight_decrease, None);
                     }
+                    // Cap the total loss, including service penalties, against this
+                    // round's starting reputation. Gains never enlarge the loss budget.
+                    let floor = previous
+                        - Self::percent_mul(previous, round.reputation.max_reputation_decrease);
+                    reputation = reputation.max(floor);
                 }
             }
             Self::persist_node_reputation_change(subnet_id, node.id, previous, reputation);
@@ -233,13 +246,13 @@ impl<T: Config> Pallet<T> {
             }
             if node.classification.node_class == SubnetNodeClass::Probation {
                 if has_received_assessment {
-                    if metrics.performance > round.parameters.performance_threshold {
+                    if metrics.performance > round.reputation.performance_threshold {
                         Self::handle_probation_node(
                             meter,
                             subnet_id,
                             node.id,
                             reputation,
-                            round.parameters.probation_promotion_reputation,
+                            round.reputation.probation_promotion_reputation,
                             round.policy.probation_rounds,
                             current_epoch,
                             &pending,

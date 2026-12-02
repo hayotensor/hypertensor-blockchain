@@ -1,4 +1,5 @@
 use crate::{abi::IConsensus::IConsensusCalls as Calls, convert, Config};
+use frame_support::traits::Get;
 use pallet_revive::precompiles::Error;
 pub fn to_call<T: Config>(input: &Calls) -> Result<Option<pallet_network::Call<T>>, Error> {
     Ok(Some(match input {
@@ -9,7 +10,7 @@ pub fn to_call<T: Config>(input: &Calls) -> Result<Option<pallet_network::Call<T
             commitment: sp_core::H256(args.commitment.0),
         },
         Calls::revealMatrixScores(args) => {
-            convert::limit(args.scores.len(), pallet_network::MATRIX_MAX_NODES)?;
+            convert::limit(args.scores.len(), T::MaxMatrixSubnetNodesUpperBound::get())?;
             pallet_network::Call::reveal_matrix_scores {
                 subnet_id: args.subnetId,
                 subnet_epoch: args.subnetEpoch,

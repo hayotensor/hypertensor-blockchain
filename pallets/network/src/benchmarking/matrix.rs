@@ -1,5 +1,5 @@
 //! Matrix capacity fixtures. All setup is outside measured execution.
-//! The runner lifts only MATRIX_MAX_NODES in an isolated research checkout.
+//! The runner lifts the runtime Matrix ceiling in an isolated research checkout.
 use super::*;
 
 pub(super) struct Fixture {
@@ -9,7 +9,7 @@ pub(super) struct Fixture {
     pub active: u32,
 }
 
-pub(super) fn raw_scores(nodes: u32, scorer: u32) -> MatrixScores {
+pub(super) fn raw_scores<T: Config>(nodes: u32, scorer: u32) -> MatrixScores<T> {
     (1..=nodes)
         .filter(|id| *id != scorer)
         .map(|id| SubnetNodeConsensusData {
@@ -53,7 +53,11 @@ fn load_allocation_maps<T: Config>(subnet: u32, nodes: u32) {
 }
 
 pub(super) fn fixture<T: Config>(nodes: u32, probation: u32, rows: bool) -> Fixture {
-    assert!(nodes <= MATRIX_MAX_NODES && nodes <= T::MaxSubnetNodesUpperBound::get());
+    assert!(
+        nodes <= T::MaxMatrixSubnetNodesUpperBound::get()
+            && nodes <= T::MaxSubnetNodesUpperBound::get()
+    );
+    MaxMatrixSubnetNodes::<T>::put(nodes);
     let subnet = capacity::promotion_elected_fixture::<T>(nodes, false);
     // Reuse the shared funded fixture; mechanism selection itself is outside timing.
     SubnetsData::<T>::mutate(subnet, |data| {
@@ -77,7 +81,7 @@ pub(super) fn fixture<T: Config>(nodes: u32, probation: u32, rows: bool) -> Fixt
     assert_eq!(round.nodes.len(), nodes as usize);
     if rows {
         for id in 1..=active {
-            let scores = raw_scores(nodes, id);
+            let scores = raw_scores::<T>(nodes, id);
             let commitment =
                 Network::<T>::matrix_commitment(subnet, epoch, id, &round, &scores, &[27; 32]);
             MatrixCommitments::<T>::insert((subnet, epoch, id), commitment);
@@ -104,6 +108,28 @@ pub(super) fn fixture<T: Config>(nodes: u32, probation: u32, rows: bool) -> Fixt
 pub(super) fn advance<T: Config>(f: &Fixture) {
     set_block_to_subnet_slot_epoch::<T>(f.epoch + 1, f.subnet);
     frame_system::Pallet::<T>::reset_events();
+}
+
+/// Force reputation writes and the total-loss cap for every Active node. Perfect
+/// zero-only assessments permit accuracy gains while triggering both service penalties.
+pub(super) fn reputation_cap<T: Config>(f: &Fixture) {
+    let q = PERCENTAGE_FACTOR_U128;
+    MatrixRounds::<T>::mutate(f.subnet, f.epoch, |round| {
+        let round = round.as_mut().unwrap();
+        round.policy.min_weight_decrease_reputation_threshold = q;
+        round.policy.reputation_factors.absent_decrease = q / 10;
+        round.policy.reputation_factors.below_min_weight_decrease = q / 10;
+    });
+    let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+    for id in 1..=f.active {
+        SubnetNodeReputation::<T>::insert(f.subnet, id, 4 * q / 5);
+        let mut scores = raw_scores::<T>(f.nodes, id);
+        scores.iter_mut().for_each(|score| score.score = 0);
+        let commitment =
+            Network::<T>::matrix_commitment(f.subnet, f.epoch, id, &round, &scores, &[27; 32]);
+        MatrixCommitments::<T>::insert((f.subnet, f.epoch, id), commitment);
+        MatrixRows::<T>::insert((f.subnet, f.epoch, id), scores);
+    }
 }
 
 pub(super) fn verify<T: Config>(f: &Fixture, failed_credits: bool) {

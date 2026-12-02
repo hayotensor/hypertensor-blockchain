@@ -449,6 +449,7 @@ parameter_types! {
     pub const NetworkInitialSubnetUid: u32 = 128_000;
     pub const NetworkMaxPhysicalSubnetsUpperBound: u32 = 16;
     pub const NetworkMaxSubnetNodesUpperBound: u32 = 512;
+    pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = 64;
     pub const NetworkMaxValidatorNodesUpperBound: u32 = 512;
     pub const NetworkMaxOverwatchNodesUpperBound: u32 = 64;
     pub const NetworkMaxOverwatchCommitCutoffPercent: u128 = 950_000_000_000_000_000;
@@ -490,6 +491,7 @@ impl pallet_network::Config for Runtime {
     type InitialSubnetUid = NetworkInitialSubnetUid;
     type MaxPhysicalSubnetsUpperBound = NetworkMaxPhysicalSubnetsUpperBound;
     type MaxSubnetNodesUpperBound = NetworkMaxSubnetNodesUpperBound;
+    type MaxMatrixSubnetNodesUpperBound = NetworkMaxMatrixSubnetNodesUpperBound;
     type MaxValidatorNodesUpperBound = NetworkMaxValidatorNodesUpperBound;
     type MaxOverwatchNodesUpperBound = NetworkMaxOverwatchNodesUpperBound;
     type MaxOverwatchCommitCutoffPercent = NetworkMaxOverwatchCommitCutoffPercent;

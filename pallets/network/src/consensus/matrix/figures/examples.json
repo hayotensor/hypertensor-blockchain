@@ -2,9 +2,14 @@
   "description": "Documentation examples, not benchmark measurements",
   "q18": 1000000000000000000,
   "parameters": {
-    "reputation_tolerance": 100000000000000000,
-    "max_reputation_increase": 100000000000000000,
-    "max_reputation_decrease": 300000000000000000,
+    "accuracy_error_threshold": 500000000000000000
+  },
+  "reputation": {
+    "reputation_gain_min_accuracy": 900000000000000000,
+    "reputation_gain_peer_factor": 950000000000000000,
+    "reputation_accuracy_tolerance": 100000000000000000,
+    "max_reputation_increase": 50000000000000000,
+    "max_reputation_decrease": 100000000000000000,
     "minimum_reputation": 100000000000000000
   },
   "worked_example": {
@@ -47,14 +52,14 @@
       "C": 275000000000000000
     },
     "accuracy": {
-      "A": 900000000000000000,
-      "B": 700000000000000000,
-      "C": 800000000000000000
+      "A": 920000000000000000,
+      "B": 600000000000000000,
+      "C": 680000000000000000
     },
     "accuracy_share": {
-      "A": 375000000000000000,
-      "B": 291666666666666667,
-      "C": 333333333333333333
+      "A": 418181818181818182,
+      "B": 272727272727272727,
+      "C": 309090909090909091
     },
     "performance_share": {
       "A": 290429042904290429,
@@ -62,13 +67,45 @@
       "C": 181518151815181518
     },
     "weight": {
-      "A": 332714521452145215,
-      "B": 409859735973597360,
-      "C": 257425742574257425
+      "A": 354305430543054306,
+      "B": 400390039003900390,
+      "C": 245304530453045304
     }
   },
-  "illustrative_removal_rounds": {
-    "550000000000000000": 27,
-    "1000000000000000000": 6
+  "reputation_examples_with_perfect_peers": [
+    {
+      "accuracy": 1000000000000000000,
+      "gain_rate": 50000000000000000,
+      "loss_rate": 0,
+      "reputation_from_80_percent": 840000000000000000
+    },
+    {
+      "accuracy": 970000000000000000,
+      "gain_rate": 20000000000000000,
+      "loss_rate": 0,
+      "reputation_from_80_percent": 816000000000000000
+    },
+    {
+      "accuracy": 950000000000000000,
+      "gain_rate": 0,
+      "loss_rate": 0,
+      "reputation_from_80_percent": 800000000000000000
+    },
+    {
+      "accuracy": 450000000000000000,
+      "gain_rate": 0,
+      "loss_rate": 50000000000000000,
+      "reputation_from_80_percent": 760000000000000000
+    },
+    {
+      "accuracy": 0,
+      "gain_rate": 0,
+      "loss_rate": 100000000000000000,
+      "reputation_from_80_percent": 720000000000000000
+    }
+  ],
+  "illustrative_removal_rounds_by_accuracy": {
+    "450000000000000000": 41,
+    "0": 20
   }
 }

@@ -231,3 +231,14 @@ struct EffectiveWeight {
     uint128 rawWeight;
     uint128 resolvedWeight;
 }
+
+/// Q18 reputation settings; changes are owner-only and bounded by collective policy.
+struct MatrixReputation {
+    uint128 reputationGainMinAccuracy;
+    uint128 reputationGainPeerFactor;
+    uint128 reputationAccuracyTolerance;
+    uint128 maxReputationDecrease;
+    uint128 maxReputationIncrease;
+    uint128 performanceThreshold;
+    uint128 probationPromotionReputation;
+}

@@ -3,16 +3,16 @@ use crate::tests::test_utils::*;
 use crate::{
     ActiveOverwatchEpochLengthMultiplier, EffectiveOverwatchSignal, Error, Event,
     LastFinalizedOverwatchEpoch, LatestEffectiveOverwatchSignal,
-    LatestFinalizedOverwatchSignalInputs, LatestOverwatchSignalRevision, MaxOverwatchNodes,
-    MaxSubnetNodes, MaxSubnets, MinSubnetMinStake, MinSubnetNodes, OverwatchEpochLengthMultiplier,
-    OverwatchEpochSnapshots, OverwatchEpochStartBlock, OverwatchMinStakeBalance,
-    OverwatchNodeIdHotkey, OverwatchNodeIndex, OverwatchNodeStakeBalance, OverwatchNodeValidatorId,
-    OverwatchNodeWeights, OverwatchNodes, OverwatchStakeWeightFactor, OverwatchSubnetWeights,
-    OverwatchValidatorWhitelist, PeerId, PeerIdOverwatchNodeId, PendingOverwatchSettlement,
-    PendingOverwatchSettlementData, StakeCooldownEpochs, StakeUnbondingLedger, SubnetName,
-    SubnetNodesData, SubnetRemovalReason, SubnetState, TotalOverwatchNodeStakeBalance,
-    TotalOverwatchNodeUids, TotalOverwatchNodes, TotalValidatorIds, ValidatorOverwatchNodeId,
-    ValidatorSubnetNodes, NETWORK_OVERWATCH_SETTLEMENT_SLOT,
+    LatestFinalizedOverwatchSignalInputs, LatestOverwatchSignalRevision, MaxAttestationSubnetNodes,
+    MaxOverwatchNodes, MaxSubnets, MinSubnetMinStake, MinSubnetNodes,
+    OverwatchEpochLengthMultiplier, OverwatchEpochSnapshots, OverwatchEpochStartBlock,
+    OverwatchMinStakeBalance, OverwatchNodeIdHotkey, OverwatchNodeIndex, OverwatchNodeStakeBalance,
+    OverwatchNodeValidatorId, OverwatchNodeWeights, OverwatchNodes, OverwatchStakeWeightFactor,
+    OverwatchSubnetWeights, OverwatchValidatorWhitelist, PeerId, PeerIdOverwatchNodeId,
+    PendingOverwatchSettlement, PendingOverwatchSettlementData, StakeCooldownEpochs,
+    StakeUnbondingLedger, SubnetName, SubnetNodesData, SubnetRemovalReason, SubnetState,
+    TotalOverwatchNodeStakeBalance, TotalOverwatchNodeUids, TotalOverwatchNodes, TotalValidatorIds,
+    ValidatorOverwatchNodeId, ValidatorSubnetNodes, NETWORK_OVERWATCH_SETTLEMENT_SLOT,
 };
 use frame_support::traits::{Currency, OnInitialize};
 use frame_support::{assert_err, assert_ok, BoundedBTreeMap};
@@ -2169,7 +2169,7 @@ fn test_set_overwatch_peer_id_errors() {
         let subnet_id_key_offset = get_subnet_id_key_offset(subnet_id);
 
         let max_subnets = MaxSubnets::<Test>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let snn_hotkey = get_hotkey(subnet_id_key_offset, max_subnet_nodes, max_subnets, end);
 
         let subnet_node_data = SubnetNodesData::<Test>::try_get(subnet_id, end).unwrap();

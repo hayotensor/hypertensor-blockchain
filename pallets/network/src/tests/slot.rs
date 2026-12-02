@@ -4,7 +4,7 @@ use crate::ConsensusPolicySnapshot;
 use crate::{
     AccountSubnetDelegateStakeShares, CurrentOverwatchEpoch, DefaultOverwatchSubnetWeight,
     EffectiveOverwatchSignal, FinalSubnetEmissionWeights, LastFinalizedOverwatchEpoch,
-    LatestEffectiveOverwatchSignal, MaxSubnetNodes, MaxSubnets, MinSubnetMinStake,
+    LatestEffectiveOverwatchSignal, MaxAttestationSubnetNodes, MaxSubnets, MinSubnetMinStake,
     NewRegistrationCostMultiplier, OverwatchEpochLengthMultiplier, OverwatchNodeStakeBalance,
     OverwatchNodeValidatorId, OverwatchNodeWeights, OverwatchStakeWeightFactor,
     OverwatchSubnetWeights, OverwatchValidatorWhitelist, OverwatchWeightFactor,
@@ -834,7 +834,7 @@ fn test_precheck_subnet_consensus_submission() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -954,7 +954,7 @@ fn test_precheck_queue_removal_uses_saturating_immunity_epoch() {
         let deposit_amount: u128 = 10000000000000000000000;
         let amount: u128 = 1000000000000000000000;
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -996,7 +996,7 @@ fn test_calculate_rewards_with_policy() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 

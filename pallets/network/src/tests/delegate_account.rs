@@ -2,11 +2,11 @@ use super::mock::*;
 use crate::tests::test_utils::*;
 use crate::Event;
 use crate::{
-    ColdkeyValidatorId, DelegateAccount, DelegateAccountStake, Error, MaxSubnetNodes, MaxSubnets,
-    MinActiveNodeStakeEpochs, MinSubnetMinStake, OverwatchMinStakeBalance, OverwatchNodeIdHotkey,
-    OverwatchNodes, PeerInfo, StakeCooldownEpochs, StakeUnbondingLedger, SubnetName,
-    SubnetNodeClass, SubnetState, TotalAccountDelegateStake, TotalActiveSubnets, TotalSubnetNodes,
-    TotalValidatorIds, ValidatorsData,
+    ColdkeyValidatorId, DelegateAccount, DelegateAccountStake, Error, MaxAttestationSubnetNodes,
+    MaxSubnets, MinActiveNodeStakeEpochs, MinSubnetMinStake, OverwatchMinStakeBalance,
+    OverwatchNodeIdHotkey, OverwatchNodes, PeerInfo, StakeCooldownEpochs, StakeUnbondingLedger,
+    SubnetName, SubnetNodeClass, SubnetState, TotalAccountDelegateStake, TotalActiveSubnets,
+    TotalSubnetNodes, TotalValidatorIds, ValidatorsData,
 };
 use frame_support::traits::Currency;
 use frame_support::{assert_err, assert_ok};

@@ -5,8 +5,8 @@ use crate::{
     AccountValidatorDelegateStakeShares, BaseSlashPercentage, BaseValidatorReward,
     ConsensusRoundSettlementStatus, ConsensusSubmissionData, DelegateStakeCooldownEpochs,
     DistributionData, ElectedConsensusRound, Error, Event, FinalSubnetEmissionWeights,
-    MaxSlashAmount, MaxSubnetNodes, MinDelegateStakeDeposit, MinSubnetMinStake, NextSwapQueueId,
-    NodeDelegateStakeCooldownEpochs, NodeSubnetStake, QueuedSwapCall, RewardsData,
+    MaxAttestationSubnetNodes, MaxSlashAmount, MinDelegateStakeDeposit, MinSubnetMinStake,
+    NextSwapQueueId, NodeDelegateStakeCooldownEpochs, NodeSubnetStake, QueuedSwapCall, RewardsData,
     StakeUnbondingLedger, StrongRejectionThreshold, SubnetElectedValidator, SubnetName,
     SubnetNodeElectionSlots, SubnetNodeReputation, SubnetNodeValidatorId, SubnetReputation,
     SwapCallQueue, SwapQueueOrder, TotalActiveSubnets, TotalStake, TotalSubnetDelegateStakeBalance,
@@ -1478,7 +1478,7 @@ fn test_swap_validator_delegate_stake() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         let from_account_n = max_subnet_nodes + 1 * subnets;
 

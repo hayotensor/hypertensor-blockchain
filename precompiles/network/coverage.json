@@ -1966,14 +1966,18 @@
     "authorization": "Council approval: at least 4/5 of members in this runtime"
   },
   {
-    "name": "set_min_max_subnet_node",
+    "name": "set_subnet_node_limits",
     "args": [
       [
         "min",
         "u32"
       ],
       [
-        "max",
+        "max_attestation",
+        "u32"
+      ],
+      [
+        "max_matrix",
         "u32"
       ]
     ],
@@ -2677,25 +2681,6 @@
     "authorization": "Council approval: at least 2/3 of members in this runtime"
   },
   {
-    "name": "owner_set_consensus_mechanism",
-    "args": [
-      [
-        "subnet_id",
-        "u32"
-      ],
-      [
-        "mechanism",
-        "ConsensusMechanism"
-      ]
-    ],
-    "origin": "signed",
-    "index": 188,
-    "domain": "Subnets",
-    "signature": "ownerSetConsensusMechanism(uint32,uint8)",
-    "status": "implemented",
-    "authorization": "Immediate caller; native owner or effective node hotkey checks apply"
-  },
-  {
     "name": "set_matrix_config",
     "args": [
       [
@@ -2753,7 +2738,7 @@
       ],
       [
         "scores",
-        "MatrixScores"
+        "MatrixScores<T>"
       ],
       [
         "salt",
@@ -2766,5 +2751,66 @@
     "signature": "revealMatrixScores(uint32,uint32,uint32,(uint32,uint128)[],bytes32)",
     "status": "implemented",
     "authorization": "Immediate caller; native owner or effective node hotkey checks apply"
+  },
+  {
+    "name": "owner_set_matrix_reputation",
+    "args": [
+      [
+        "subnet_id",
+        "u32"
+      ],
+      [
+        "reputation",
+        "MatrixReputation"
+      ]
+    ],
+    "origin": "signed",
+    "index": 192,
+    "domain": "Subnets",
+    "signature": "ownerSetMatrixReputation(uint32,(uint128,uint128,uint128,uint128,uint128,uint128,uint128))",
+    "status": "implemented",
+    "authorization": "Immediate caller must be the subnet owner; collective reputation limits apply"
+  },
+  {
+    "name": "set_matrix_reputation_bounds",
+    "args": [
+      [
+        "bounds",
+        "MatrixReputationBounds"
+      ]
+    ],
+    "origin": "supermajority",
+    "index": 193,
+    "domain": "Governance",
+    "status": "deferred",
+    "authorization": "Council approval: at least 4/5 of members in this runtime"
+  },
+  {
+    "name": "set_max_attestation_subnet_nodes",
+    "args": [
+      [
+        "value",
+        "u32"
+      ]
+    ],
+    "origin": "supermajority",
+    "index": 194,
+    "domain": "Governance",
+    "status": "deferred",
+    "authorization": "Council approval: at least 4/5 of members in this runtime"
+  },
+  {
+    "name": "set_max_matrix_subnet_nodes",
+    "args": [
+      [
+        "value",
+        "u32"
+      ]
+    ],
+    "origin": "supermajority",
+    "index": 195,
+    "domain": "Governance",
+    "status": "deferred",
+    "authorization": "Council approval: at least 4/5 of members in this runtime"
   }
 ]

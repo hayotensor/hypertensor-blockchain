@@ -48,10 +48,11 @@ fn registration_queue_preserves_the_final_write_budget_after_each_admission() {
 
         let _guard = DbWeightGuard::new();
         let db = TestDbWeight::get();
-        // Includes the pause counter, pause marker, and two queue-clock slot lookups.
-        let selector = db.reads(11);
+        // Includes the subnet mechanism, pause counter, pause marker, and queue-clock lookups.
+        let selector = db.reads(11).saturating_add(Network::subnet_lifecycle_read_weight());
         let admission = db
             .reads(1)
+            .saturating_add(Network::admission_capacity_read_weight())
             .saturating_add(Network::pending_subnet_node_removal_proof_weight())
             .saturating_add(db.reads_writes(4, 4));
         let final_write = db.writes(1);

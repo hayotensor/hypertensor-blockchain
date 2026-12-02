@@ -8,7 +8,7 @@ impl<T: Config> Pallet<T> {
             .saturating_add(Weight::from_parts(2_000_000, 8_192));
         for commitments in [false, true] {
             let mut exhausted = false;
-            for _ in 0..MATRIX_MAX_NODES {
+            for _ in 0..T::MaxMatrixSubnetNodesUpperBound::get() {
                 if !meter.can_consume(row_weight) {
                     return false;
                 }

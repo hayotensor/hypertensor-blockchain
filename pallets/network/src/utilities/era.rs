@@ -412,6 +412,9 @@ impl<T: Config> Pallet<T> {
 
     /// Returns true if < last subnet epoch block
     pub fn can_propose_or_attest_attestation(subnet_id: u32) -> bool {
+        if !Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation) {
+            return false;
+        }
         let epoch_length = T::EpochLength::get();
         let subnet_slot = match SubnetSlot::<T>::try_get(subnet_id) {
             Ok(slot) => slot,
@@ -446,6 +449,9 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         block_proposed: u32,
     ) -> Option<SubnetEpochData> {
+        if !Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation) {
+            return None;
+        }
         let epoch_length = T::EpochLength::get();
         let subnet_slot = match SubnetSlot::<T>::try_get(subnet_id) {
             Ok(slot) => slot,
@@ -715,6 +721,9 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn elect_validator(subnet_id: u32, subnet_epoch: u32) {
+        if !Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation) {
+            return;
+        }
         // Redundant
         // If validator already chosen, then return
         if SubnetElectedValidator::<T>::contains_key(subnet_id, subnet_epoch) {

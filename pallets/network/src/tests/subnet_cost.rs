@@ -1,7 +1,7 @@
 use super::mock::*;
 use crate::tests::test_utils::*;
 use crate::{
-    AssignedSlots, Error, MaxSubnetNodes, MinSubnetNodes, SlotAssignment, SubnetSlot,
+    AssignedSlots, Error, MaxAttestationSubnetNodes, MinSubnetNodes, SlotAssignment, SubnetSlot,
     TotalSubnetUids,
 };
 use frame_support::assert_err;
@@ -12,7 +12,7 @@ fn subnet_registration_rejects_exhausted_subnet_id_without_touching_slot_indexes
         TotalSubnetUids::<Test>::put(u32::MAX);
         let registration = default_registration_subnet_data(
             1,
-            MaxSubnetNodes::<Test>::get(),
+            MaxAttestationSubnetNodes::<Test>::get(),
             b"id-exhaustion".to_vec(),
             0,
             MinSubnetNodes::<Test>::get().saturating_add(1),

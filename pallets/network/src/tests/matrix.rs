@@ -9,12 +9,16 @@ use frame_support::{
 
 const Q: u128 = PERCENTAGE_FACTOR_U128;
 
+fn cutoffs(gain: u128, loss: u128) -> math::ReputationThresholds {
+    math::ReputationThresholds { gain, loss }
+}
+
 #[test]
 fn commitment_matches_independently_encoded_scale_test_vector() {
     // Independently encoded with little-endian integers, SCALE vector lengths,
     // fixed-size tag/salt, and Python hashlib.blake2b(digest_size=32).
     let round = pure_round(3);
-    let scores: MatrixScores = vec![
+    let scores: MatrixScores<Test> = vec![
         SubnetNodeConsensusData {
             subnet_node_id: 2,
             score: 5,
@@ -35,6 +39,7 @@ fn commitment_matches_independently_encoded_scale_test_vector() {
 
 fn pure_round(count: u32) -> MatrixRound {
     MatrixRound {
+        reputation: MatrixReputation::default(),
         start_block: 0,
         reveal_block: 5,
         end_block: 10,
@@ -61,7 +66,7 @@ fn pure_round(count: u32) -> MatrixRound {
     }
 }
 
-fn scores(entries: &[(u32, u128)]) -> MatrixScores {
+fn scores(entries: &[(u32, u128)]) -> MatrixScores<Test> {
     entries
         .iter()
         .map(|&(subnet_node_id, score)| SubnetNodeConsensusData {
@@ -73,7 +78,7 @@ fn scores(entries: &[(u32, u128)]) -> MatrixScores {
         .unwrap()
 }
 
-fn normalized(entries: &[(u32, u128)]) -> MatrixScores {
+fn normalized(entries: &[(u32, u128)]) -> MatrixScores<Test> {
     math::normalize(
         &entries
             .iter()
@@ -90,7 +95,7 @@ fn normalized(entries: &[(u32, u128)]) -> MatrixScores {
     .unwrap()
 }
 
-fn uniform(round: &MatrixRound) -> BTreeMap<u32, MatrixScores> {
+fn uniform(round: &MatrixRound) -> BTreeMap<u32, MatrixScores<Test>> {
     round
         .identities
         .keys()
@@ -110,12 +115,12 @@ fn uniform(round: &MatrixRound) -> BTreeMap<u32, MatrixScores> {
         .collect()
 }
 
-fn fixture() -> (u32, u32) {
+pub(super) fn fixture() -> (u32, u32) {
     increase_epochs(50);
     let name = b"matrix-fixture".to_vec();
     let mut data = default_registration_subnet_data(
         get_subnet_id_key_offset(TotalSubnetUids::<Test>::get() + 1),
-        MaxSubnetNodes::<Test>::get(),
+        MaxAttestationSubnetNodes::<Test>::get(),
         name.clone(),
         0,
         4,
@@ -165,7 +170,7 @@ fn fixture() -> (u32, u32) {
     (subnet, epoch)
 }
 
-fn raw_row(round: &MatrixRound, node: u32, score: u128) -> MatrixScores {
+fn raw_row(round: &MatrixRound, node: u32, score: u128) -> MatrixScores<Test> {
     round
         .nodes
         .iter()
@@ -179,7 +184,7 @@ fn raw_row(round: &MatrixRound, node: u32, score: u128) -> MatrixScores {
         .unwrap()
 }
 
-fn submit(subnet: u32, epoch: u32, nodes: &[u32]) {
+pub(super) fn submit(subnet: u32, epoch: u32, nodes: &[u32]) {
     let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
     let rows = nodes
         .iter()
@@ -188,7 +193,7 @@ fn submit(subnet: u32, epoch: u32, nodes: &[u32]) {
     submit_rows(subnet, epoch, &rows);
 }
 
-fn submit_rows(subnet: u32, epoch: u32, rows: &BTreeMap<u32, MatrixScores>) {
+fn submit_rows(subnet: u32, epoch: u32, rows: &BTreeMap<u32, MatrixScores<Test>>) {
     let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
     System::set_block_number(round.start_block);
     for (&node, row) in rows {
@@ -240,6 +245,121 @@ fn matching_independent_vectors_have_perfect_accuracy() {
 }
 
 #[test]
+fn quadratic_accuracy_matches_examples_and_clips_at_the_default_threshold() {
+    let round = pure_round(3);
+    assert_eq!(round.parameters.accuracy_error_threshold, Q / 2);
+    for (error, expected) in [
+        (0, Q),
+        (1, Q - 1), // Round the quality down, without first rounding the ratio.
+        (Q / 10, 96 * Q / 100),
+        (185 * Q / 1000, 8631 * Q / 10000),
+        (Q / 4, 3 * Q / 4),
+        (Q / 2 - 1, 3),
+        (Q / 2, 0),
+        (Q / 2 + 1, 0),
+        (Q, 0),
+    ] {
+        let rows = BTreeMap::from([(1, scores(&[(3, error)])), (2, scores(&[(3, 0)]))]);
+        let result = math::calculate(&round, &rows);
+        // Each node uses the other's score, excluding its own vote. Both error signs agree.
+        for id in [1, 2] {
+            assert!(result.nodes[&id].has_accuracy_reference);
+            assert_eq!(result.nodes[&id].accuracy, expected, "error={error}");
+        }
+    }
+}
+
+#[test]
+fn quadratic_accuracy_supports_small_and_full_scale_thresholds() {
+    let mut round = pure_round(3);
+    for (threshold, error, expected) in [
+        (1, 0, Q),
+        (1, 1, 0),
+        (3, 1, 8 * Q / 9),
+        (3, 2, 5 * Q / 9),
+        (Q / 20, Q / 40, 3 * Q / 4),
+        (Q, Q / 2, 3 * Q / 4),
+        (Q, Q - 1, 1),
+        (Q, Q, 0),
+    ] {
+        round.parameters.accuracy_error_threshold = threshold;
+        assert!(round.parameters.is_valid());
+        let rows = BTreeMap::from([(1, scores(&[(3, error)])), (2, scores(&[(3, 0)]))]);
+        assert_eq!(math::calculate(&round, &rows).nodes[&1].accuracy, expected);
+    }
+    for threshold in [1, 3, Q / 20, Q / 2, Q] {
+        round.parameters.accuracy_error_threshold = threshold;
+        let mut previous = Q;
+        for error in (0..=100).map(|i| i * Q / 100) {
+            let rows = BTreeMap::from([(1, scores(&[(3, error)])), (2, scores(&[(3, 0)]))]);
+            let accuracy = math::calculate(&round, &rows).nodes[&1].accuracy;
+            assert!(accuracy <= previous);
+            if error >= threshold {
+                assert_eq!(accuracy, 0);
+            }
+            previous = accuracy;
+        }
+    }
+}
+
+#[test]
+fn quadratic_accuracies_are_normalized_into_weights() {
+    let mut round = pure_round(3);
+    round.parameters.accuracy_weight = Q;
+    round.stake.weights = BTreeMap::from([(1, 50), (2, 30), (3, 20)]);
+    round.stake.total_weight = 100;
+    let rows = BTreeMap::from([
+        (1, scores(&[(2, 8 * Q / 10), (3, 2 * Q / 10)])),
+        (2, scores(&[(1, 6 * Q / 10), (3, 4 * Q / 10)])),
+        (3, scores(&[(1, 2 * Q / 10), (2, 8 * Q / 10)])),
+    ]);
+    let result = math::calculate(&round, &rows);
+    // Mean per-target qualities are .92, .60, .68; their sum is 2.20.
+    for (id, accuracy, weight) in [
+        (1, 92 * Q / 100, 418_181_818_181_818_182),
+        (2, 60 * Q / 100, 272_727_272_727_272_727),
+        (3, 68 * Q / 100, 309_090_909_090_909_091),
+    ] {
+        assert_eq!(result.nodes[&id].accuracy, accuracy);
+        assert_eq!(result.nodes[&id].weight, weight);
+    }
+    assert_eq!(result.nodes.values().map(|n| n.weight).sum::<u128>(), Q);
+
+    round.parameters.accuracy_error_threshold = Q / 5;
+    let result = math::calculate(&round, &rows);
+    assert_eq!(result.nodes[&1].weight, Q / 2);
+    assert_eq!(result.nodes[&2].weight, 0);
+    assert_eq!(result.nodes[&3].weight, Q / 2);
+
+    let disagreeing = BTreeMap::from([
+        (1, scores(&[(2, 0), (3, Q)])),
+        (2, scores(&[(1, Q), (3, 0)])),
+        (3, scores(&[(1, 0), (2, Q)])),
+    ]);
+    let result = math::calculate(&round, &disagreeing);
+    assert_eq!(result.outcome, MatrixOutcome::Accepted);
+    assert!(result
+        .nodes
+        .values()
+        .all(|node| node.has_accuracy_reference && node.accuracy == 0 && node.weight == 0));
+}
+
+#[test]
+fn quadratic_accuracy_uses_other_nodes_stake_weighted_reference() {
+    let mut round = pure_round(4);
+    round.stake.weights = BTreeMap::from([(1, 1000), (2, 3), (3, 1), (4, 0)]);
+    round.stake.total_weight = 1004;
+    let rows = BTreeMap::from([
+        (1, scores(&[(4, Q / 10)])),
+        (2, scores(&[(4, 2 * Q / 10)])),
+        (3, scores(&[(4, 8 * Q / 10)])),
+    ]);
+    // Node 1's reference is (3 * .2 + 1 * .8) / 4 = .35, excluding its own
+    // large stake. Its error is .25 and quadratic quality is .75 at tau=.5.
+    assert_eq!(math::calculate(&round, &rows).nodes[&1].accuracy, 3 * Q / 4);
+}
+
+#[test]
 fn received_performance_uses_scorers_stake_and_excludes_self() {
     let mut round = pure_round(3);
     round.stake.weights = BTreeMap::from([(1, 100), (2, 1), (3, 3)]);
@@ -268,8 +388,8 @@ fn partial_scores_use_only_each_targets_assessors_and_preserve_absolute_values()
     assert_eq!(result.nodes[&3].performance, Q / 10);
     assert_eq!(result.nodes[&4].performance, 7 * Q / 10);
     assert_eq!(result.nodes[&6].performance, Q);
-    assert_eq!(result.nodes[&1].accuracy, 85 * Q / 100);
-    assert_eq!(result.nodes[&2].accuracy, 85 * Q / 100);
+    assert_eq!(result.nodes[&1].accuracy, 91 * Q / 100);
+    assert_eq!(result.nodes[&2].accuracy, 91 * Q / 100);
     assert!(!result.nodes[&5].has_accuracy_reference);
     for id in [1, 2, 5, 7, 8, 9, 10] {
         assert!(!result.nodes[&id].has_received_assessment);
@@ -281,8 +401,9 @@ fn partial_scores_use_only_each_targets_assessors_and_preserve_absolute_values()
     with_zero.insert(2, scores(&[(3, Q / 5), (4, 0)]));
     let result = math::calculate(&round, &with_zero);
     assert_eq!(result.nodes[&4].performance, 7 * Q / 15);
-    // Two comparable targets: |.05-.2| and |.7-0|, mean error .425.
-    assert_eq!(result.nodes[&1].accuracy, 575 * Q / 1000);
+    // Errors .15 and .7 give qualities .91 and 0 at tau=.5. Clip each target
+    // before averaging; neither curving the mean error nor the mean square is equivalent.
+    assert_eq!(result.nodes[&1].accuracy, 455 * Q / 1000);
 }
 
 #[test]
@@ -544,7 +665,7 @@ fn assessed_workers_share_performance_rewards_without_submitting_scores() {
 fn explicit_zero_assessment_allows_accuracy_rewards_but_missing_assessment_does_not() {
     let round = pure_round(3);
     let rows = BTreeMap::from([
-        (1, normalized(&[(2, 1), (3, 1)])),
+        (1, scores(&[(2, 3 * Q / 4), (3, 3 * Q / 4)])),
         (2, normalized(&[(1, 0), (3, 1)])),
         (3, normalized(&[(1, 0), (2, 1)])),
     ]);
@@ -552,7 +673,7 @@ fn explicit_zero_assessment_allows_accuracy_rewards_but_missing_assessment_does_
     let node = &assessed.nodes[&1];
     assert!(node.has_received_assessment);
     assert_eq!(node.performance, 0);
-    assert_eq!(node.accuracy, Q / 2);
+    assert_eq!(node.accuracy, 3 * Q / 4);
     assert!(node.weight > 0);
     let alone = math::calculate(&round, &BTreeMap::from([(1, rows[&1].clone())]));
     assert_eq!(alone.nodes[&1].performance, 0);
@@ -677,7 +798,7 @@ fn identical_node_rows_and_weights_produce_identical_results_under_any_ownership
 #[test]
 fn empty_and_abstaining_rounds_have_no_scores_but_zero_stake_reveals_are_valid() {
     let mut round = pure_round(4);
-    let empty = BTreeMap::new();
+    let empty: BTreeMap<u32, MatrixScores<Test>> = BTreeMap::new();
     assert_eq!(
         math::calculate(&round, &empty).outcome,
         MatrixOutcome::NoScores
@@ -685,7 +806,7 @@ fn empty_and_abstaining_rounds_have_no_scores_but_zero_stake_reveals_are_valid()
     let abstentions = round
         .nodes
         .iter()
-        .map(|node| (node.id, MatrixScores::default()))
+        .map(|node| (node.id, MatrixScores::<Test>::default()))
         .collect();
     let result = math::calculate(&round, &abstentions);
     assert_eq!(result.outcome, MatrixOutcome::NoScores);
@@ -750,10 +871,16 @@ fn matrix_snapshot_reuses_attestation_weight_calculation() {
             for power in [Q / 2, Q] {
                 policy.consensus_validator_node_count_decay = decay;
                 policy.consensus_validator_stake_weight_power = power;
-                ConsensusValidatorNodeCountDecay::<Test>::insert(subnet, decay);
-                ConsensusValidatorStakeWeightPower::<Test>::insert(subnet, power);
+                let parameters = MatrixParameters {
+                    validator_node_count_decay: decay,
+                    validator_stake_weight_power: power,
+                    ..MatrixConfig::<Test>::get()
+                };
+                assert_ok!(Network::set_matrix_config(governance_origin(), parameters));
                 Network::open_matrix_round(subnet, epoch + 1);
                 let next = MatrixRounds::<Test>::take(subnet, epoch + 1).unwrap();
+                assert_eq!(next.policy.consensus_validator_node_count_decay, decay);
+                assert_eq!(next.policy.consensus_validator_stake_weight_power, power);
                 assert_eq!(
                     next.stake,
                     Network::snapshot_consensus_attestor_weights(
@@ -784,7 +911,7 @@ fn a_single_validator_can_register_activate_and_complete_a_three_node_matrix_rou
         let validator = ColdkeyValidatorId::<Test>::get(&coldkey).unwrap();
         let mut data = default_registration_subnet_data(
             0,
-            MaxSubnetNodes::<Test>::get(),
+            MaxAttestationSubnetNodes::<Test>::get(),
             b"single-validator-matrix".to_vec(),
             0,
             3,
@@ -831,13 +958,11 @@ fn a_single_validator_can_register_activate_and_complete_a_three_node_matrix_rou
                 u128::MAX,
             ));
             if id == 2 {
-                // A lowered network minimum must not allow a two-node Matrix subnet.
-                MinSubnetNodes::<Test>::put(1);
+                // The universal minimum prevents activation with only two nodes.
                 assert_noop!(
                     Network::activate_subnet(RuntimeOrigin::signed(coldkey.clone()), subnet),
                     Error::<Test>::SubnetActivationConditionsNotMetYet
                 );
-                MinSubnetNodes::<Test>::put(3);
             }
         }
         assert_ok!(Network::set_validator_node_delegate_stake_weights(
@@ -885,7 +1010,7 @@ fn a_single_validator_can_register_activate_and_complete_a_three_node_matrix_rou
             .all(|n| n.has_accuracy_reference && n.accuracy == Q && n.weight > 0));
         assert_eq!(
             SubnetNodeReputation::<Test>::get(subnet, 1),
-            Some(88 * Q / 100)
+            Some(84 * Q / 100)
         );
         assert!(NodeSubnetStake::<Test>::get(1, subnet) > before);
     });
@@ -1067,16 +1192,9 @@ fn collective_configuration_is_global_immediate_and_open_rounds_stay_frozen() {
         let (subnet, epoch) = fixture();
         let owner = SubnetOwner::<Test>::get(subnet).unwrap();
         let initial = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
-        assert_noop!(
-            Network::owner_set_consensus_mechanism(
-                RuntimeOrigin::signed(owner.clone()),
-                subnet,
-                ConsensusMechanism::Attestation
-            ),
-            Error::<Test>::SubnetActivatedAlready
-        );
         let updated = MatrixParameters {
             accuracy_weight: Q,
+            accuracy_error_threshold: Q / 4,
             ..initial.parameters
         };
         for origin in [
@@ -1117,6 +1235,48 @@ fn collective_configuration_is_global_immediate_and_open_rounds_stay_frozen() {
             updated
         );
         assert_eq!(ConsensusMechanism::Matrix.encode(), vec![1]);
+    });
+}
+
+#[test]
+fn quadratic_accuracy_settlement_uses_the_rounds_snapshotted_threshold() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch) = fixture();
+        let initial = MatrixConfig::<Test>::get();
+        assert_eq!(initial.accuracy_error_threshold, Q / 2);
+        let updated = MatrixParameters {
+            accuracy_error_threshold: Q / 4,
+            ..initial
+        };
+        assert_ok!(Network::set_matrix_config(governance_origin(), updated));
+        System::assert_last_event(
+            Event::<Test>::MatrixConfigUpdated {
+                parameters: updated,
+            }
+            .into(),
+        );
+        let rows = reputation_rows(Q / 4);
+        submit_rows(subnet, epoch, &rows);
+        Network::settle_matrix_round(subnet, epoch + 1);
+        let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
+        assert_eq!(result.outcome, MatrixOutcome::Accepted);
+        assert_eq!(result.nodes[&1].accuracy, 3 * Q / 4);
+
+        Network::open_matrix_round(subnet, epoch + 1);
+        assert_eq!(
+            MatrixRounds::<Test>::get(subnet, epoch + 1)
+                .unwrap()
+                .parameters
+                .accuracy_error_threshold,
+            Q / 4
+        );
+        assert_ok!(Network::set_matrix_config(governance_origin(), initial));
+        submit_rows(subnet, epoch + 1, &rows);
+        Network::settle_matrix_round(subnet, epoch + 2);
+        let result = MatrixResults::<Test>::get(subnet, epoch + 1).unwrap();
+        assert_eq!(result.outcome, MatrixOutcome::Accepted);
+        assert!(result.nodes[&1].has_accuracy_reference);
+        assert_eq!(result.nodes[&1].accuracy, 0);
     });
 }
 
@@ -1178,7 +1338,9 @@ fn empty_and_abstaining_rounds_retain_allocation_and_leave_reputation_unchanged(
                 policy.reputation_factors.non_attestor_decrease = Q / 10;
             });
             if abstain {
-                let rows = (1..=4).map(|id| (id, MatrixScores::default())).collect();
+                let rows = (1..=4)
+                    .map(|id| (id, MatrixScores::<Test>::default()))
+                    .collect();
                 submit_rows(subnet, epoch, &rows);
             }
             let before = NodeSubnetStake::<Test>::get(1, subnet);
@@ -1409,7 +1571,7 @@ fn abstention_is_recorded_once_and_has_no_voting_influence_but_allows_performanc
     new_test_ext().execute_with(|| {
         let (subnet, epoch) = fixture();
         let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
-        let row = MatrixScores::default();
+        let row = MatrixScores::<Test>::default();
         let hotkey = Network::get_subnet_node_associated_hotkey(subnet, 4).unwrap();
         let hash = Network::matrix_commitment(subnet, epoch, 4, &round, &row, &[4; 32]);
         assert_ok!(Network::commit_matrix_scores(
@@ -1678,22 +1840,26 @@ fn inconsistent_evidence_cancels_instead_of_overflowing_or_paying() {
 }
 
 #[test]
-fn quadratic_reputation_rates_match_independent_examples() {
-    let parameters = DefaultMatrixConfig::<Test>::get();
-    // Distance, increase, decrease. Both sides have a quadratic, not a linear, slope.
-    for (distance, increase, decrease) in [
-        (0, Q / 10, 0),
-        (Q / 40, 9 * Q / 160, 0),
-        (Q / 20, Q / 40, 0),
-        (3 * Q / 40, Q / 160, 0),
-        (Q / 10, 0, 0),
-        (13 * Q / 40, 0, 3 * Q / 160),
-        (11 * Q / 20, 0, 3 * Q / 40),
-        (31 * Q / 40, 0, 27 * Q / 160),
-        (Q, 0, 3 * Q / 10),
+fn linear_reputation_rates_match_independent_examples() {
+    let parameters = MatrixReputation::default();
+    assert_eq!(parameters.reputation_gain_min_accuracy, 90 * Q / 100);
+    assert_eq!(parameters.reputation_gain_peer_factor, 95 * Q / 100);
+    assert_eq!(parameters.reputation_accuracy_tolerance, Q / 10);
+    assert_eq!(parameters.max_reputation_increase, Q / 20);
+    assert_eq!(parameters.max_reputation_decrease, Q / 10);
+    // Perfect peers give a 90% loss cutoff and a 95% gain cutoff.
+    for (accuracy, increase, decrease) in [
+        (Q, Q / 20, 0),
+        (97 * Q / 100, Q / 50, 0),
+        (95 * Q / 100, 0, 0),
+        (92 * Q / 100, 0, 0),
+        (90 * Q / 100, 0, 0),
+        (72 * Q / 100, 0, Q / 50),
+        (45 * Q / 100, 0, Q / 20),
+        (0, 0, Q / 10),
     ] {
         assert_eq!(
-            math::reputation_rates(&parameters, Q - distance),
+            math::reputation_rates(&parameters, accuracy, cutoffs(95 * Q / 100, 90 * Q / 100)),
             (increase, decrease)
         );
     }
@@ -1701,61 +1867,269 @@ fn quadratic_reputation_rates_match_independent_examples() {
 
 #[test]
 fn reputation_rates_are_bounded_monotone_and_allow_disabling_each_direction() {
-    for tolerance in [0, Q / 10, Q - 1] {
-        let parameters = MatrixParameters {
-            reputation_tolerance: tolerance,
+    for (loss, gain) in [
+        (0, 1),
+        (0, Q),
+        (1, Q / 10),
+        (Q / 10, 9 * Q / 10),
+        (Q - 1, Q),
+        (Q, Q),
+    ] {
+        let thresholds = cutoffs(gain, loss);
+        let parameters = MatrixReputation {
             max_reputation_increase: Q,
             max_reputation_decrease: Q,
-            ..DefaultMatrixConfig::<Test>::get()
+            ..MatrixReputation::default()
         };
-        assert!(parameters.is_valid());
         let mut last = (Q, 0);
-        for distance in (0..=1000).map(|i| Q * i / 1000) {
-            let rates = math::reputation_rates(&parameters, Q - distance);
+        for accuracy in (0..=1000).map(|i| Q - Q * i / 1000) {
+            let rates = math::reputation_rates(&parameters, accuracy, thresholds);
             assert!(rates.0 <= last.0 && rates.1 >= last.1);
             assert!(rates.0 <= Q && rates.1 <= Q);
             assert!(rates.0 == 0 || rates.1 == 0);
             last = rates;
         }
-        assert_eq!(math::reputation_rates(&parameters, Q), (Q, 0));
-        assert_eq!(math::reputation_rates(&parameters, 0), (0, Q));
-        if tolerance > 0 {
-            assert_eq!(math::reputation_rates(&parameters, Q - tolerance), (0, 0));
-        }
-        for accuracy in [0, Q / 2, Q] {
-            let disabled = MatrixParameters {
-                max_reputation_increase: 0,
-                max_reputation_decrease: 0,
-                ..parameters
-            };
-            assert_eq!(math::reputation_rates(&disabled, accuracy), (0, 0));
-        }
         assert_eq!(
-            math::reputation_rates(
-                &MatrixParameters {
-                    max_reputation_increase: 0,
-                    ..parameters
-                },
-                0
-            ),
-            (0, Q)
+            math::reputation_rates(&parameters, Q, thresholds),
+            (if gain < Q { Q } else { 0 }, 0)
         );
         assert_eq!(
-            math::reputation_rates(
-                &MatrixParameters {
-                    max_reputation_decrease: 0,
-                    ..parameters
-                },
-                Q
-            ),
-            (Q, 0)
+            math::reputation_rates(&parameters, 0, thresholds),
+            (0, if loss > 0 { Q } else { 0 })
+        );
+        for accuracy in [loss, (loss + gain) / 2, gain] {
+            assert_eq!(
+                math::reputation_rates(&parameters, accuracy, thresholds),
+                (0, 0)
+            );
+        }
+        for accuracy in [0, Q / 2, Q] {
+            for (max_gain, max_loss) in [(0, 0), (0, Q), (Q, 0)] {
+                let rates = math::reputation_rates(
+                    &MatrixReputation {
+                        max_reputation_increase: max_gain,
+                        max_reputation_decrease: max_loss,
+                        ..parameters
+                    },
+                    accuracy,
+                    thresholds,
+                );
+                if max_gain == 0 {
+                    assert_eq!(rates.0, 0);
+                }
+                if max_loss == 0 {
+                    assert_eq!(rates.1, 0);
+                }
+            }
+        }
+    }
+}
+
+fn accuracy_result(accuracies: &[Option<u128>]) -> MatrixResult {
+    MatrixResult {
+        outcome: MatrixOutcome::Accepted,
+        revealed_nodes: accuracies.iter().filter(|a| a.is_some()).count() as u32,
+        revealed_weight: 0,
+        nodes: accuracies
+            .iter()
+            .enumerate()
+            .map(|(index, accuracy)| {
+                (
+                    index as u32 + 1,
+                    MatrixNodeResult {
+                        accuracy: accuracy.unwrap_or(0),
+                        has_accuracy_reference: accuracy.is_some(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn peer_relative_thresholds_exclude_self_and_handle_odd_even_and_tied_medians() {
+    let mut round = pure_round(4);
+    for (values, expected_loss) in [
+        (
+            vec![Some(Q / 10), Some(3 * Q / 10), Some(9 * Q / 10), Some(Q)],
+            vec![
+                (1, 8 * Q / 10),
+                (2, 8 * Q / 10),
+                (3, 2 * Q / 10),
+                (4, 2 * Q / 10),
+            ],
+        ),
+        (
+            vec![Some(Q / 10), Some(3 * Q / 10), Some(9 * Q / 10), None],
+            vec![(1, 5 * Q / 10), (2, 4 * Q / 10), (3, Q / 10)],
+        ),
+        (
+            vec![Some(Q / 2), Some(Q / 2), Some(Q), Some(Q)],
+            vec![
+                (1, 9 * Q / 10),
+                (2, 9 * Q / 10),
+                (3, 4 * Q / 10),
+                (4, 4 * Q / 10),
+            ],
+        ),
+    ] {
+        let actual: BTreeMap<_, _> = math::reputation_thresholds(&round, &accuracy_result(&values))
+            .into_iter()
+            .map(|(id, thresholds)| (id, thresholds.loss))
+            .collect();
+        assert_eq!(actual, expected_loss.into_iter().collect());
+    }
+    // Round down an even median before subtracting the absolute tolerance.
+    round.reputation.reputation_accuracy_tolerance = 1;
+    let result = accuracy_result(&[Some(0), Some(2), Some(3), None]);
+    assert_eq!(math::reputation_thresholds(&round, &result)[&1].loss, 1);
+}
+
+#[test]
+fn peer_relative_benchmark_includes_zero_accuracy_and_ignores_stake_ownership_and_missing_evidence()
+{
+    let mut round = pure_round(4);
+    let result = accuracy_result(&[Some(0), Some(8 * Q / 10), Some(Q), None]);
+    let expected = BTreeMap::from([
+        (1, cutoffs(9 * Q / 10, 8 * Q / 10)),
+        (2, cutoffs(9 * Q / 10, 4 * Q / 10)),
+        (3, cutoffs(9 * Q / 10, 3 * Q / 10)),
+    ]);
+    assert_eq!(math::reputation_thresholds(&round, &result), expected);
+    round.stake.weights = BTreeMap::from([(1, u128::MAX), (2, 0), (3, 0), (4, 0)]);
+    round.stake.total_weight = u128::MAX;
+    for node in &mut round.nodes {
+        node.validator_id = 1;
+        round.identities.insert(node.id, 1);
+    }
+    assert_eq!(math::reputation_thresholds(&round, &result), expected);
+    round.nodes[2].classification.node_class = SubnetNodeClass::Probation;
+    assert_eq!(
+        math::reputation_thresholds(&round, &result),
+        BTreeMap::from([
+            (1, cutoffs(9 * Q / 10, 7 * Q / 10)),
+            (2, cutoffs(9 * Q / 10, 0)),
+        ])
+    );
+    assert_eq!(
+        math::reputation_thresholds(&round, &accuracy_result(&[Some(Q), None, None, None])),
+        BTreeMap::from([(1, cutoffs(9 * Q / 10, 0))])
+    );
+    assert!(math::reputation_thresholds(&round, &accuracy_result(&[None; 4])).is_empty());
+}
+
+#[test]
+fn peer_relative_thresholds_match_independent_peer_sorting_through_the_full_roster_bound() {
+    let mut round = pure_round(DefaultMaxMatrixSubnetNodes::get());
+    round.reputation.reputation_gain_min_accuracy = 1;
+    for count in 0..=DefaultMaxMatrixSubnetNodes::get() as usize {
+        let values: Vec<_> = (0..DefaultMaxMatrixSubnetNodes::get() as usize)
+            .map(|i| (i < count).then_some((i as u128 % 7) * Q / 6))
+            .collect();
+        let result = accuracy_result(&values);
+        for (factor, tolerance) in [(0, 0), (95 * Q / 100, Q / 10), (Q - 1, Q)] {
+            round.reputation.reputation_gain_peer_factor = factor;
+            round.reputation.reputation_accuracy_tolerance = tolerance;
+            let expected: BTreeMap<_, _> = values
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    a.as_ref()?;
+                    let mut peers: Vec<_> = values
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, value)| if i == j { None } else { *value })
+                        .collect();
+                    peers.sort();
+                    let median = match peers.len() {
+                        0 => 0,
+                        n if n % 2 == 1 => peers[n / 2],
+                        n => (peers[n / 2 - 1] + peers[n / 2]) / 2,
+                    };
+                    let loss = median.saturating_sub(tolerance);
+                    Some((
+                        i as u32 + 1,
+                        cutoffs(1.max(factor * median / Q).max(loss), loss),
+                    ))
+                })
+                .collect();
+            assert_eq!(math::reputation_thresholds(&round, &result), expected);
+            round.nodes.reverse();
+            assert_eq!(math::reputation_thresholds(&round, &result), expected);
+        }
+    }
+}
+
+#[test]
+fn equal_low_accuracy_and_small_differences_never_change_reputation() {
+    let round = pure_round(3);
+    for values in [
+        [0, 0, 0],
+        [Q / 10; 3],
+        [3 * Q / 10; 3],
+        [9 * Q / 10; 3],
+        [3 * Q / 10, 29 * Q / 100, 28 * Q / 100],
+    ] {
+        let result = accuracy_result(&values.map(Some));
+        let thresholds = math::reputation_thresholds(&round, &result);
+        for (index, accuracy) in values.into_iter().enumerate() {
+            assert_eq!(
+                math::reputation_rates(
+                    &round.reputation,
+                    accuracy,
+                    thresholds[&(index as u32 + 1)]
+                ),
+                (0, 0)
+            );
+        }
+    }
+}
+
+#[test]
+fn peer_relative_losses_start_strictly_beyond_tolerance_and_skip_missing_peers() {
+    let round = pure_round(3);
+    // Peers at 30% set a 20% cutoff. Exactly ten points below is still neutral.
+    for (accuracy, loss) in [
+        (Q / 5 + 1, 0),
+        (Q / 5, 0),
+        (Q / 5 - 2, 1),
+        (Q / 10, Q / 20),
+        (0, Q / 10),
+    ] {
+        let result = accuracy_result(&[Some(accuracy), Some(3 * Q / 10), Some(3 * Q / 10)]);
+        let thresholds = math::reputation_thresholds(&round, &result)[&1];
+        assert_eq!(thresholds, cutoffs(9 * Q / 10, Q / 5));
+        assert_eq!(
+            math::reputation_rates(&round.reputation, accuracy, thresholds),
+            (0, loss)
+        );
+    }
+    for accuracy in [0, Q / 10, 3 * Q / 10, Q] {
+        let result = accuracy_result(&[Some(accuracy), None, None]);
+        let thresholds = math::reputation_thresholds(&round, &result)[&1];
+        assert_eq!(thresholds.loss, 0);
+        assert_eq!(
+            math::reputation_rates(&round.reputation, accuracy, thresholds).1,
+            0
+        );
+    }
+    // A very small configured tolerance must never make gain/loss ranges overlap.
+    let mut round = round;
+    round.reputation.reputation_accuracy_tolerance = 0;
+    let result = accuracy_result(&[Some(Q), Some(Q), Some(Q)]);
+    for thresholds in math::reputation_thresholds(&round, &result).values() {
+        assert_eq!(*thresholds, cutoffs(Q, Q));
+        assert_eq!(
+            math::reputation_rates(&round.reputation, Q, *thresholds),
+            (0, 0)
         );
     }
 }
 
 // Node 1 assesses only target 2, whose independent reference is Q. Its absolute
 // error is exactly `distance`. Incoming assessments separately enable rewards.
-fn reputation_rows(distance: u128) -> BTreeMap<u32, MatrixScores> {
+fn reputation_rows(distance: u128) -> BTreeMap<u32, MatrixScores<Test>> {
     BTreeMap::from([
         (1, scores(&[(2, Q - distance)])),
         (2, scores(&[(1, Q)])),
@@ -1768,18 +2142,307 @@ fn governance_origin() -> RuntimeOrigin {
     RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5))
 }
 
-fn update_reputation_config(parameters: MatrixParameters) -> DispatchResult {
-    Network::set_matrix_config(governance_origin(), parameters)
+fn update_reputation_config(subnet: u32, reputation: MatrixReputation) -> DispatchResult {
+    let owner = SubnetOwner::<Test>::get(subnet).unwrap();
+    Network::owner_set_matrix_reputation(RuntimeOrigin::signed(owner), subnet, reputation)
 }
 
 #[test]
-fn accuracy_reputation_settlement_rewards_agreement_and_penalizes_disagreement_once() {
-    for (distance, expected) in [
-        (0, 88 * Q / 100),
-        (Q / 20, 82 * Q / 100),
-        (Q / 10, 80 * Q / 100),
-        (11 * Q / 20, 74 * Q / 100),
-        (Q, 56 * Q / 100),
+fn close_scorers_keep_reputation_while_the_accuracy_outlier_loses_once() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch) = fixture();
+        MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
+            let round = round.as_mut().unwrap();
+            round.nodes.retain(|node| node.id <= 3);
+            round.identities.remove(&4);
+            round.stake.total_weight -= round.stake.weights.remove(&4).unwrap();
+        });
+        for node in 1..=3 {
+            SubnetNodeReputation::<Test>::insert(subnet, node, 80 * Q / 100);
+        }
+        let rows = BTreeMap::from([
+            (1, scores(&[(2, 2 * Q / 100), (3, 2 * Q / 100)])),
+            (2, scores(&[(1, 3 * Q / 100), (3, 3 * Q / 100)])),
+            (3, scores(&[(1, 3 * Q / 10), (2, 3 * Q / 10)])),
+        ]);
+        submit_rows(subnet, epoch, &rows);
+        System::reset_events();
+        Network::settle_matrix_round(subnet, epoch + 1);
+        let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
+        assert_eq!(result.outcome, MatrixOutcome::Accepted);
+        for (node, accuracy, reputation) in [
+            (1, 843 * Q / 1000, 80 * Q / 100),
+            (2, 854 * Q / 1000, 80 * Q / 100),
+            (3, 6974 * Q / 10000, 794_538_410_153_640_616),
+        ] {
+            assert_eq!(result.nodes[&node].accuracy, accuracy);
+            assert_eq!(
+                SubnetNodeReputation::<Test>::get(subnet, node),
+                Some(reputation)
+            );
+            assert!(!PendingAdmittedNodeRemovals::<Test>::get(subnet).contains(&node));
+        }
+        let events = System::events();
+        let updates: Vec<_> = events
+            .iter()
+            .filter_map(|record| match &record.event {
+                RuntimeEvent::Network(Event::NodeReputationUpdate { subnet_node_id, .. }) => {
+                    Some(*subnet_node_id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updates, vec![3]);
+        Network::settle_matrix_round(subnet, epoch + 1);
+        assert_eq!(System::events(), events);
+        assert_eq!(
+            SubnetNodeReputation::<Test>::get(subnet, 3),
+            Some(794_538_410_153_640_616)
+        );
+    });
+}
+
+#[test]
+fn equally_poor_scorers_keep_reputation_at_settlement() {
+    for (distance, accuracy) in [(2 * Q / 5, 36 * Q / 100), (Q / 2, 0)] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch) = fixture();
+            MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
+                let round = round.as_mut().unwrap();
+                round.nodes.retain(|node| node.id <= 3);
+                round.identities.remove(&4);
+                round.stake.total_weight -= round.stake.weights.remove(&4).unwrap();
+            });
+            for node in 1..=3 {
+                SubnetNodeReputation::<Test>::insert(subnet, node, 80 * Q / 100);
+            }
+            let low = Q / 10;
+            let high = low + distance;
+            submit_rows(
+                subnet,
+                epoch,
+                &BTreeMap::from([
+                    (1, scores(&[(2, low), (3, low)])),
+                    (2, scores(&[(1, low), (3, high)])),
+                    (3, scores(&[(1, high), (2, high)])),
+                ]),
+            );
+            Network::settle_matrix_round(subnet, epoch + 1);
+            let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
+            assert_eq!(result.outcome, MatrixOutcome::Accepted);
+            for node in 1..=3 {
+                assert!(result.nodes[&node].has_accuracy_reference);
+                assert_eq!(result.nodes[&node].accuracy, accuracy);
+                assert_eq!(
+                    SubnetNodeReputation::<Test>::get(subnet, node),
+                    Some(80 * Q / 100)
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn accuracy_tolerance_changes_only_affect_rounds_after_owner_update_cooldown() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch) = fixture();
+        let initial = MatrixReputation::default();
+        let updated = MatrixReputation {
+            reputation_accuracy_tolerance: Q / 5,
+            ..initial
+        };
+        assert_ok!(update_reputation_config(subnet, updated));
+        for (round_epoch, parameters, expected) in [
+            (epoch, initial, 794_666_666_666_666_668),
+            (epoch + 1, updated, 80 * Q / 100),
+        ] {
+            if round_epoch > epoch {
+                set_block_to_subnet_slot_epoch(round_epoch, subnet);
+                Network::open_matrix_round(subnet, round_epoch);
+            }
+            MatrixRounds::<Test>::mutate(subnet, round_epoch, |round| {
+                let round = round.as_mut().unwrap();
+                assert_eq!(round.reputation, parameters);
+                round.stake.total_weight -= round.stake.weights.insert(1, 0).unwrap();
+            });
+            let round = MatrixRounds::<Test>::get(subnet, round_epoch).unwrap();
+            let mut rows: BTreeMap<_, _> = (1..=4).map(|id| (id, raw_row(&round, id, Q))).collect();
+            rows.insert(1, raw_row(&round, 1, 8 * Q / 10));
+            SubnetNodeReputation::<Test>::insert(subnet, 1, 80 * Q / 100);
+            submit_rows(subnet, round_epoch, &rows);
+            Network::settle_matrix_round(subnet, round_epoch + 1);
+            let result = MatrixResults::<Test>::get(subnet, round_epoch).unwrap();
+            assert_eq!(result.nodes[&1].accuracy, 84 * Q / 100);
+            assert!((2..=4).all(|id| result.nodes[&id].accuracy == Q));
+            assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(expected));
+        }
+    });
+}
+
+#[test]
+fn peer_relative_reputation_settlement_matches_the_agreed_examples_once() {
+    for (assessments, accuracy, expected) in [
+        (vec![(2, Q)], Q, 84 * Q / 100),
+        (
+            vec![(2, 9 * Q / 10), (3, 9 * Q / 10), (4, 95 * Q / 100)],
+            97 * Q / 100,
+            816 * Q / 1000,
+        ),
+        (
+            vec![(2, 95 * Q / 100), (3, 85 * Q / 100)],
+            95 * Q / 100,
+            80 * Q / 100,
+        ),
+        (vec![(2, 0)], 0, 72 * Q / 100),
+    ] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch) = fixture();
+            // A zero-weight scorer can be evaluated without shifting peers' own accuracy.
+            MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
+                let stake = &mut round.as_mut().unwrap().stake;
+                stake.total_weight -= stake.weights.insert(1, 0).unwrap();
+            });
+            let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
+            let mut rows: BTreeMap<_, _> = (1..=4).map(|id| (id, raw_row(&round, id, Q))).collect();
+            rows.insert(1, scores(&assessments));
+            SubnetNodeReputation::<Test>::insert(subnet, 1, 80 * Q / 100);
+            submit_rows(subnet, epoch, &rows);
+            System::reset_events();
+            Network::settle_matrix_round(subnet, epoch + 1);
+            let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
+            assert_eq!(result.nodes[&1].accuracy, accuracy);
+            assert!((2..=4).all(|id| result.nodes[&id].accuracy == Q));
+            assert_eq!(math::reputation_thresholds(&round, &result)[&1], cutoffs(95 * Q / 100, 90 * Q / 100));
+            assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(expected));
+            let events = System::events();
+            let updates = events.iter().filter(|record| matches!(
+                &record.event,
+                RuntimeEvent::Network(Event::NodeReputationUpdate { subnet_id, subnet_node_id: 1, .. }) if *subnet_id == subnet
+            )).count();
+            assert_eq!(updates, usize::from(expected != 80 * Q / 100));
+            Network::settle_matrix_round(subnet, epoch + 1);
+            assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(expected));
+            assert_eq!(System::events(), events);
+        });
+    }
+}
+
+#[test]
+fn peer_relative_gains_precede_service_penalties_and_the_cap_uses_starting_reputation() {
+    // Received-performance penalty, low-weight penalty, max loss, max gain, starting, final.
+    for (absent, low_weight, maximum_loss, maximum_gain, start, expected) in [
+        (true, false, Q / 10, Q / 20, 80 * Q / 100, 756 * Q / 1000),
+        (false, true, Q / 10, Q / 20, 80 * Q / 100, 756 * Q / 1000),
+        (true, true, Q / 10, Q / 20, 80 * Q / 100, 72 * Q / 100),
+        (true, true, 0, Q / 20, 80 * Q / 100, 80 * Q / 100),
+        (false, false, Q / 10, 0, 80 * Q / 100, 80 * Q / 100),
+        (true, false, Q / 10, Q / 20, 99 * Q / 100, 90 * Q / 100),
+        (true, true, Q / 10, 0, 11, 10), // Loss budget is floored; fractional atoms cannot be lost.
+    ] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch) = fixture();
+            MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
+                let round = round.as_mut().unwrap();
+                round.reputation.max_reputation_decrease = maximum_loss;
+                round.reputation.max_reputation_increase = maximum_gain;
+                round.policy.min_subnet_node_reputation = 0;
+                round.policy.min_weight_decrease_reputation_threshold =
+                    if low_weight { Q } else { 0 };
+                round.policy.reputation_factors.absent_decrease = Q / 10;
+                round.policy.reputation_factors.below_min_weight_decrease = Q / 10;
+            });
+            let mut rows = reputation_rows(0);
+            if absent {
+                rows.insert(2, scores(&[(1, 0)]));
+            }
+            SubnetNodeReputation::<Test>::insert(subnet, 1, start);
+            submit_rows(subnet, epoch, &rows);
+            Network::settle_matrix_round(subnet, epoch + 1);
+            let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
+            assert_eq!(result.nodes[&1].accuracy, Q);
+            assert_eq!(result.nodes[&1].performance == 0, absent);
+            assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(expected));
+        });
+    }
+}
+
+#[test]
+fn peer_relative_cap_applies_to_service_only_nodes_and_can_disable_all_decreases() {
+    for maximum_loss in [0, Q / 10, Q] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch) = fixture();
+            MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
+                let round = round.as_mut().unwrap();
+                round.reputation.max_reputation_decrease = maximum_loss;
+                round.policy.reputation_factors.absent_decrease = Q;
+                round.policy.reputation_factors.below_min_weight_decrease = Q;
+                round.policy.min_weight_decrease_reputation_threshold = Q;
+            });
+            SubnetNodeReputation::<Test>::insert(subnet, 1, 80 * Q / 100);
+            submit_rows(subnet, epoch, &BTreeMap::from([(2, scores(&[(1, 0)]))]));
+            Network::settle_matrix_round(subnet, epoch + 1);
+            let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
+            assert!(!result.nodes[&1].has_accuracy_reference);
+            assert!(result.nodes[&1].has_received_assessment);
+            let expected = 80 * Q / 100 - 80 * maximum_loss / 100;
+            assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(expected));
+            assert_eq!(
+                PendingAdmittedNodeRemovals::<Test>::get(subnet).contains(&1),
+                maximum_loss == Q
+            );
+        });
+    }
+}
+
+#[test]
+fn live_reputation_and_removal_state_do_not_rewrite_the_frozen_benchmark() {
+    let settle = |exclude_peers: bool, missing_reputation: bool| {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch) = fixture();
+            MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
+                round
+                    .as_mut()
+                    .unwrap()
+                    .reputation
+                    .reputation_gain_min_accuracy = Q / 10;
+            });
+            SubnetNodeReputation::<Test>::insert(subnet, 1, 80 * Q / 100);
+            submit_rows(subnet, epoch, &reputation_rows(Q / 20));
+            if exclude_peers {
+                PendingAdmittedNodeRemovals::<Test>::mutate(subnet, |nodes| {
+                    nodes.try_insert(3).unwrap();
+                });
+                if missing_reputation {
+                    SubnetNodeReputation::<Test>::remove(subnet, 4);
+                } else {
+                    SubnetNodeReputation::<Test>::insert(subnet, 4, 1);
+                }
+            }
+            Network::settle_matrix_round(subnet, epoch + 1);
+            if missing_reputation {
+                assert!(!SubnetNodeReputation::<Test>::contains_key(subnet, 4));
+            }
+            (
+                SubnetNodeReputation::<Test>::get(subnet, 1),
+                MatrixResults::<Test>::get(subnet, epoch),
+            )
+        })
+    };
+    let baseline = settle(false, false);
+    for missing_reputation in [false, true] {
+        assert_eq!(baseline, settle(true, missing_reputation));
+    }
+}
+
+#[test]
+fn accuracy_reputation_settlement_uses_separate_gain_and_loss_cutoffs_once() {
+    for (distance, accuracy, expected) in [
+        (0, Q, 84 * Q / 100),
+        (Q / 20, 99 * Q / 100, 836 * Q / 1000),
+        (Q / 10, 96 * Q / 100, 824 * Q / 1000),
+        (2 * Q / 5, 36 * Q / 100, 80 * Q / 100),
+        (Q / 2, 0, 72 * Q / 100),
+        (Q, 0, 80 * Q / 100),
     ] {
         new_test_ext().execute_with(|| {
             let (subnet, epoch) = fixture();
@@ -1789,7 +2452,7 @@ fn accuracy_reputation_settlement_rewards_agreement_and_penalizes_disagreement_o
             let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
             assert_eq!(result.outcome, MatrixOutcome::Accepted);
             assert!(result.nodes[&1].has_accuracy_reference);
-            assert_eq!(result.nodes[&1].accuracy, Q - distance);
+            assert_eq!(result.nodes[&1].accuracy, accuracy);
             assert!(result.nodes[&1].performance > 0);
             assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(expected));
             Network::settle_matrix_round(subnet, epoch + 1);
@@ -1799,11 +2462,11 @@ fn accuracy_reputation_settlement_rewards_agreement_and_penalizes_disagreement_o
 }
 
 #[test]
-fn low_turnout_applies_both_accuracy_gains_and_losses() {
-    for (distance, expected) in [
-        (0, 88 * Q / 100),
-        (11 * Q / 20, 74 * Q / 100),
-        (Q, 56 * Q / 100),
+fn low_turnout_uses_peer_evidence_without_an_absolute_accuracy_loss_floor() {
+    for (distance, accuracy, expected) in [
+        (0, Q, 84 * Q / 100),
+        (2 * Q / 5, 36 * Q / 100, 80 * Q / 100),
+        (Q, 0, 80 * Q / 100),
     ] {
         new_test_ext().execute_with(|| {
             let (subnet, epoch) = fixture();
@@ -1821,30 +2484,36 @@ fn low_turnout_applies_both_accuracy_gains_and_losses() {
             Network::settle_matrix_round(subnet, epoch + 1);
             let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
             assert_eq!(result.outcome, MatrixOutcome::Accepted);
-            assert_eq!(result.nodes[&1].accuracy, Q - distance);
+            assert_eq!(result.nodes[&1].accuracy, accuracy);
             assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(expected));
         });
     }
 }
 
 #[test]
-fn accuracy_reputation_clamps_and_preserves_other_penalties_and_removal() {
+fn peer_relative_reputation_caps_total_losses_before_removal() {
     for (distance, previous, min_reputation, minimum_weight, expected) in [
         (0, 99 * Q / 100, 0, 0, Q), // Gain clamps at full reputation.
         (0, 0, 0, 0, 0),            // A proportional gain cannot resurrect zero reputation.
-        (Q, 80 * Q / 100, 60 * Q / 100, 0, 56 * Q / 100), // Removal threshold.
-        (Q, 80 * Q / 100, 0, Q, 504 * Q / 1000), // 30% loss, then 10% low-weight loss.
+        (Q, 80 * Q / 100, 75 * Q / 100, 0, 72 * Q / 100), // Removal threshold.
+        (Q, 80 * Q / 100, 70 * Q / 100, Q, 72 * Q / 100), // Cap prevents removal despite stacked penalties.
+        (0, 5 * Q / 100, Q / 10, 0, 5 * Q / 100),         // Below-minimum nodes cannot recover.
     ] {
         new_test_ext().execute_with(|| {
             let (subnet, epoch) = fixture();
             MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
-                let policy = &mut round.as_mut().unwrap().policy;
+                let round = round.as_mut().unwrap();
+                round.stake.total_weight -= round.stake.weights.insert(1, 0).unwrap();
+                let policy = &mut round.policy;
                 policy.min_subnet_node_reputation = min_reputation;
                 policy.min_weight_decrease_reputation_threshold = minimum_weight;
                 policy.reputation_factors.below_min_weight_decrease = Q / 10;
             });
             SubnetNodeReputation::<Test>::insert(subnet, 1, previous);
-            submit_rows(subnet, epoch, &reputation_rows(distance));
+            let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
+            let mut rows: BTreeMap<_, _> = (1..=4).map(|id| (id, raw_row(&round, id, Q))).collect();
+            rows.insert(1, scores(&[(2, Q - distance)]));
+            submit_rows(subnet, epoch, &rows);
             Network::settle_matrix_round(subnet, epoch + 1);
             assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(expected));
             assert_eq!(
@@ -1863,20 +2532,10 @@ fn accuracy_reputation_clamps_and_preserves_other_penalties_and_removal() {
         Network::settle_matrix_round(subnet, epoch + 1);
         let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
         assert_eq!(result.nodes[&1].performance, 0);
-        // The independent reference for target 2 remains Q, so maximum accuracy
-        // loss and the existing absence loss both apply, in that order.
-        let (_, loss) = math::reputation_rates(
-            &DefaultMatrixConfig::<Test>::get(),
-            result.nodes[&1].accuracy,
-        );
-        let policy = MatrixRounds::<Test>::get(subnet, epoch).unwrap().policy;
+        // Maximum accuracy loss and absence loss cannot exceed the total-round cap.
         assert_eq!(
             SubnetNodeReputation::<Test>::get(subnet, 1),
-            Some(Network::decrease_rep(
-                Network::decrease_rep(Q, loss, None),
-                policy.reputation_factors.absent_decrease,
-                None
-            ))
+            Some(9 * Q / 10)
         );
     });
 }
@@ -1931,30 +2590,45 @@ fn cancelled_rounds_do_not_penalize_missing_reveals() {
 fn matrix_reputation_config_is_validated_and_frozen_for_each_round() {
     new_test_ext().execute_with(|| {
         let (subnet, epoch) = fixture();
-        let initial = MatrixRounds::<Test>::get(subnet, epoch).unwrap().parameters;
-        for (tolerance, decrease, increase) in
-            [(Q, 0, 0), (u128::MAX, 0, 0), (0, Q + 1, 0), (0, 0, Q + 1)]
-        {
+        let initial = MatrixRounds::<Test>::get(subnet, epoch).unwrap().reputation;
+        for (minimum, decrease, increase) in [
+            (0, 0, 0),
+            (Q, 0, 0),
+            (u128::MAX, 0, 0),
+            (Q / 2, Q + 1, 0),
+            (Q / 2, 0, Q + 1),
+        ] {
             assert_noop!(
-                update_reputation_config(MatrixParameters {
-                    reputation_tolerance: tolerance,
-                    max_reputation_decrease: decrease,
-                    max_reputation_increase: increase,
-                    ..initial
-                }),
+                update_reputation_config(
+                    subnet,
+                    MatrixReputation {
+                        reputation_gain_min_accuracy: minimum,
+                        max_reputation_decrease: decrease,
+                        max_reputation_increase: increase,
+                        ..initial
+                    }
+                ),
                 Error::<Test>::InvalidPercent
             );
         }
-        let updated = MatrixParameters {
-            reputation_tolerance: Q / 2,
-            max_reputation_decrease: Q,
-            max_reputation_increase: Q / 4,
+        let updated = MatrixReputation {
+            reputation_gain_min_accuracy: 80 * Q / 100,
+            reputation_gain_peer_factor: 90 * Q / 100,
+            reputation_accuracy_tolerance: Q / 5,
+            max_reputation_decrease: Q / 20,
+            max_reputation_increase: Q / 50,
             ..initial
         };
-        assert_ok!(update_reputation_config(updated));
-        assert_eq!(MatrixConfig::<Test>::get(), updated);
+        assert_ok!(update_reputation_config(subnet, updated));
         assert_eq!(
-            MatrixRounds::<Test>::get(subnet, epoch).unwrap().parameters,
+            SubnetMatrixReputation::<Test>::get(subnet)
+                .pending
+                .unwrap()
+                .reputation,
+            updated
+        );
+        assert_eq!(
+            MatrixRounds::<Test>::get(subnet, epoch).unwrap().reputation,
             initial
         );
         SubnetNodeReputation::<Test>::insert(subnet, 1, 80 * Q / 100);
@@ -1962,43 +2636,138 @@ fn matrix_reputation_config_is_validated_and_frozen_for_each_round() {
         Network::settle_matrix_round(subnet, epoch + 1);
         assert_eq!(
             SubnetNodeReputation::<Test>::get(subnet, 1),
-            Some(88 * Q / 100)
+            Some(84 * Q / 100)
         );
         Network::open_matrix_round(subnet, epoch + 1);
         assert_eq!(
             MatrixRounds::<Test>::get(subnet, epoch + 1)
                 .unwrap()
-                .parameters,
+                .reputation,
             updated
         );
         set_block_to_subnet_slot_epoch(epoch + 1, subnet);
-        assert_ok!(update_reputation_config(initial));
-        assert_eq!(MatrixConfig::<Test>::get(), initial);
+        assert_ok!(update_reputation_config(subnet, initial));
+        assert_eq!(
+            SubnetMatrixReputation::<Test>::get(subnet)
+                .pending
+                .unwrap()
+                .reputation,
+            initial
+        );
         assert_eq!(
             MatrixRounds::<Test>::get(subnet, epoch + 1)
                 .unwrap()
-                .parameters,
+                .reputation,
             updated
         );
         submit_rows(subnet, epoch + 1, &reputation_rows(0));
         Network::settle_matrix_round(subnet, epoch + 2);
-        assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(Q));
+        assert_eq!(
+            SubnetNodeReputation::<Test>::get(subnet, 1),
+            Some(8568 * Q / 10000)
+        );
     });
 }
 
 #[test]
-fn malformed_reputation_parameters_cancel_the_round_without_reputation_changes() {
+fn peer_relative_reputation_thresholds_and_total_loss_limit_use_round_snapshots() {
+    let initial = MatrixReputation::default();
+    // Later owner changes must affect only new rounds. Keep the same raw
+    // accuracy (97%), perfect peers and starting reputation (80%) in both rounds.
+    for (updated, service_penalties, expected_current, expected_next) in [
+        (
+            MatrixReputation {
+                reputation_gain_min_accuracy: 97 * Q / 100,
+                ..initial
+            },
+            false,
+            816 * Q / 1000, // Original 95% threshold: 2% gain.
+            80 * Q / 100,   // New 97% threshold: neutral.
+        ),
+        (
+            MatrixReputation {
+                reputation_gain_peer_factor: 0,
+                ..initial
+            },
+            false,
+            816 * Q / 1000,
+            828 * Q / 1000, // Absolute 90% floor: 3.5% gain.
+        ),
+        (
+            MatrixReputation {
+                max_reputation_decrease: 0,
+                ..initial
+            },
+            true,
+            72 * Q / 100, // Original cap permits a total loss of 10%.
+            80 * Q / 100, // New zero cap prevents a net loss from service penalties.
+        ),
+    ] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch) = fixture();
+            assert_ok!(Network::set_matrix_reputation_bounds(
+                governance_origin(),
+                full_reputation_bounds()
+            ));
+            assert_ok!(update_reputation_config(subnet, updated));
+            for (round_epoch, expected) in [(epoch, expected_current), (epoch + 1, expected_next)] {
+                if round_epoch > epoch {
+                    set_block_to_subnet_slot_epoch(round_epoch, subnet);
+                    Network::open_matrix_round(subnet, round_epoch);
+                }
+                MatrixRounds::<Test>::mutate(subnet, round_epoch, |round| {
+                    let round = round.as_mut().unwrap();
+                    assert_eq!(
+                        round.reputation,
+                        if round_epoch == epoch {
+                            initial
+                        } else {
+                            updated
+                        }
+                    );
+                    // Node 1's scores must not change its peers' perfect accuracy.
+                    round.stake.total_weight -= round.stake.weights.insert(1, 0).unwrap();
+                    if service_penalties {
+                        round.policy.min_weight_decrease_reputation_threshold = Q;
+                        round.policy.reputation_factors.absent_decrease = Q / 10;
+                        round.policy.reputation_factors.below_min_weight_decrease = Q / 10;
+                    }
+                });
+                let round = MatrixRounds::<Test>::get(subnet, round_epoch).unwrap();
+                let mut rows: BTreeMap<_, _> =
+                    (1..=4).map(|id| (id, raw_row(&round, id, Q))).collect();
+                if service_penalties {
+                    for row in rows.values_mut() {
+                        for score in row.iter_mut().filter(|score| score.subnet_node_id == 1) {
+                            score.score = 0;
+                        }
+                    }
+                }
+                rows.insert(
+                    1,
+                    scores(&[(2, 9 * Q / 10), (3, 9 * Q / 10), (4, 95 * Q / 100)]),
+                );
+                SubnetNodeReputation::<Test>::insert(subnet, 1, 80 * Q / 100);
+                submit_rows(subnet, round_epoch, &rows);
+                Network::settle_matrix_round(subnet, round_epoch + 1);
+                let result = MatrixResults::<Test>::get(subnet, round_epoch).unwrap();
+                assert_eq!(result.nodes[&1].accuracy, 97 * Q / 100);
+                assert!((2..=4).all(|id| result.nodes[&id].accuracy == Q));
+                assert_eq!(SubnetNodeReputation::<Test>::get(subnet, 1), Some(expected));
+            }
+        });
+    }
+}
+
+#[test]
+fn malformed_matrix_parameters_cancel_the_round_without_reputation_changes() {
     for invalid in [
         MatrixParameters {
-            reputation_tolerance: Q,
+            accuracy_error_threshold: 0,
             ..DefaultMatrixConfig::<Test>::get()
         },
         MatrixParameters {
-            max_reputation_decrease: Q + 1,
-            ..DefaultMatrixConfig::<Test>::get()
-        },
-        MatrixParameters {
-            max_reputation_increase: Q + 1,
+            accuracy_error_threshold: Q + 1,
             ..DefaultMatrixConfig::<Test>::get()
         },
     ] {
@@ -2031,7 +2800,7 @@ fn global_matrix_config_is_independent_of_subnet_registration() {
         drop(Balances::deposit_creating(&owner, 1_000_000 * Q));
         let mut data = default_registration_subnet_data(
             0,
-            MaxSubnetNodes::<Test>::get(),
+            MaxAttestationSubnetNodes::<Test>::get(),
             b"matrix-config".to_vec(),
             0,
             4,
@@ -2044,12 +2813,10 @@ fn global_matrix_config_is_independent_of_subnet_registration() {
         ));
         let subnet = TotalSubnetUids::<Test>::get();
         let parameters = MatrixParameters {
-            reputation_tolerance: 0,
-            max_reputation_decrease: Q,
-            max_reputation_increase: 0,
+            accuracy_weight: Q / 4,
             ..DefaultMatrixConfig::<Test>::get()
         };
-        assert_ok!(update_reputation_config(parameters));
+        assert_ok!(Network::set_matrix_config(governance_origin(), parameters));
         assert_eq!(MatrixConfig::<Test>::get(), parameters);
         System::assert_last_event(Event::<Test>::MatrixConfigUpdated { parameters }.into());
     });
@@ -2133,7 +2900,7 @@ fn missing_and_abstaining_rows_earn_performance_rewards_without_nonparticipation
             let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
             let mut rows: BTreeMap<_, _> = (1..=3).map(|id| (id, raw_row(&round, id, 1))).collect();
             if abstain {
-                rows.insert(4, MatrixScores::default());
+                rows.insert(4, MatrixScores::<Test>::default());
             }
             SubnetNodeReputation::<Test>::insert(subnet, 4, 80 * Q / 100);
             let before = NodeSubnetStake::<Test>::get(4, subnet);
@@ -2167,19 +2934,13 @@ fn governance_validates_every_matrix_policy_field_without_writes() {
             };
         }
         invalid!(accuracy_weight, Q + 1);
-        invalid!(reputation_tolerance, Q);
-        invalid!(max_reputation_decrease, Q + 1);
-        invalid!(max_reputation_increase, Q + 1);
-        invalid!(reputation_increase_exponent, 0);
-        invalid!(reputation_decrease_exponent, 0);
+        invalid!(validator_node_count_decay, Q + 1);
+        invalid!(validator_stake_weight_power, Q + 1);
+        invalid!(accuracy_error_threshold, 0);
+        invalid!(accuracy_error_threshold, Q + 1);
+        invalid!(accuracy_error_threshold, u128::MAX);
         invalid!(commit_phase_percentage, 0);
         invalid!(commit_phase_percentage, Q);
-        invalid!(performance_threshold, Q);
-        invalid!(probation_promotion_reputation, Q + 1);
-        invalid!(min_nodes, MATRIX_MIN_NODES - 1);
-        invalid!(min_nodes, MATRIX_MAX_NODES + 1);
-        invalid!(max_nodes, MATRIX_MIN_NODES - 1);
-        invalid!(max_nodes, MATRIX_MAX_NODES + 1);
         for parameters in invalids {
             assert_noop!(
                 Network::set_matrix_config(governance_origin(), parameters),
@@ -2197,9 +2958,17 @@ fn governance_validates_every_matrix_policy_field_without_writes() {
             Error::<Test>::InvalidMatrixEpochLength
         );
         assert_eq!(MatrixConfig::<Test>::get(), initial);
+        for threshold in [1, Q] {
+            let parameters = MatrixParameters {
+                accuracy_error_threshold: threshold,
+                ..initial
+            };
+            assert_ok!(Network::set_matrix_config(governance_origin(), parameters));
+            assert_eq!(MatrixConfig::<Test>::get(), parameters);
+        }
         // Governance is network-wide and does not require any subnet to exist.
         let parameters = MatrixParameters {
-            reputation_increase_exponent: u32::MAX,
+            accuracy_weight: 0,
             ..initial
         };
         assert_ok!(Network::set_matrix_config(governance_origin(), parameters));
@@ -2208,36 +2977,35 @@ fn governance_validates_every_matrix_policy_field_without_writes() {
 }
 
 #[test]
-fn configured_curve_powers_control_both_directions_and_have_bounded_cost() {
-    let initial = DefaultMatrixConfig::<Test>::get();
-    for (exponent, expected_gain, expected_loss) in [
-        (1, Q / 20, 3 * Q / 20),
-        (2, Q / 40, 3 * Q / 40),
-        (3, Q / 80, 3 * Q / 80),
-        (u32::MAX, 0, 0),
-    ] {
-        let parameters = MatrixParameters {
-            reputation_increase_exponent: exponent,
-            reputation_decrease_exponent: exponent,
-            ..initial
-        };
-        assert_eq!(
-            math::reputation_rates(&parameters, 95 * Q / 100),
-            (expected_gain, 0)
-        );
-        assert_eq!(
-            math::reputation_rates(&parameters, 45 * Q / 100),
-            (0, expected_loss)
-        );
-        assert_eq!(
-            math::reputation_rates(&parameters, Q),
-            (initial.max_reputation_increase, 0)
-        );
-        assert_eq!(
-            math::reputation_rates(&parameters, 0),
-            (0, initial.max_reputation_decrease)
-        );
-    }
+fn linear_reputation_rates_round_down_without_rounding_the_ratio_first() {
+    let parameters = MatrixReputation {
+        max_reputation_increase: Q,
+        max_reputation_decrease: Q,
+        ..MatrixReputation::default()
+    };
+    assert_eq!(
+        math::reputation_rates(&parameters, Q - 2, cutoffs(Q - 3, 0)),
+        (Q / 3, 0)
+    );
+    assert_eq!(
+        math::reputation_rates(&parameters, 2, cutoffs(Q - 1, 3)),
+        (0, Q / 3)
+    );
+    let tiny = MatrixReputation {
+        max_reputation_increase: 1,
+        max_reputation_decrease: 1,
+        ..parameters
+    };
+    assert_eq!(
+        math::reputation_rates(&tiny, Q - 1, cutoffs(Q / 2, 0)),
+        (0, 0)
+    );
+    assert_eq!(
+        math::reputation_rates(&tiny, 1, cutoffs(Q - 1, Q / 2)),
+        (0, 0)
+    );
+    assert_eq!(math::reputation_rates(&tiny, Q, cutoffs(Q - 1, 0)), (1, 0));
+    assert_eq!(math::reputation_rates(&tiny, 0, cutoffs(Q - 1, 1)), (0, 1));
 }
 
 #[test]
@@ -2247,10 +3015,15 @@ fn global_timing_and_population_limits_are_used_by_new_rounds() {
         let initial = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
         let parameters = MatrixParameters {
             commit_phase_percentage: Q / 4,
-            max_nodes: 3,
             ..initial.parameters
         };
         assert_ok!(Network::set_matrix_config(governance_origin(), parameters));
+        assert_ok!(Network::set_subnet_node_limits(
+            governance_origin(),
+            3,
+            256,
+            3
+        ));
         assert_eq!(Network::subnet_node_capacity(subnet), 3);
         assert_eq!(MatrixRounds::<Test>::get(subnet, epoch).unwrap(), initial);
         // Lowering admission capacity does not invalidate already-admitted nodes.
@@ -2259,13 +3032,11 @@ fn global_timing_and_population_limits_are_used_by_new_rounds() {
         assert_eq!(next.nodes.len(), 4);
         assert_eq!(next.reveal_block - next.start_block, EpochLength::get() / 4);
         assert_eq!(next.parameters, parameters);
-        assert_ok!(Network::set_matrix_config(
+        assert_ok!(Network::set_subnet_node_limits(
             governance_origin(),
-            MatrixParameters {
-                min_nodes: 5,
-                max_nodes: 6,
-                ..parameters
-            }
+            5,
+            256,
+            6
         ));
         assert_eq!(Network::subnet_node_capacity(subnet), 6);
         assert_eq!(
@@ -2287,12 +3058,14 @@ fn configured_performance_threshold_and_promotion_reputation_are_snapshotted() {
             SubnetNodesData::<Test>::mutate(subnet, 4, |node| {
                 node.classification.node_class = SubnetNodeClass::Probation;
             });
-            let parameters = MatrixParameters {
+            let parameters = MatrixReputation {
                 performance_threshold: Q / 2,
                 probation_promotion_reputation: 80 * Q / 100,
-                ..MatrixConfig::<Test>::get()
+                ..MatrixReputation::default()
             };
-            assert_ok!(Network::set_matrix_config(governance_origin(), parameters));
+            assert_ok!(update_reputation_config(subnet, parameters));
+            let epoch = epoch + 1;
+            set_block_to_subnet_slot_epoch(epoch, subnet);
             SubnetNodeReputation::<Test>::insert(subnet, 4, 80 * Q / 100);
             SubnetNodeProbationProgress::<Test>::insert(
                 subnet,
@@ -2302,9 +3075,9 @@ fn configured_performance_threshold_and_promotion_reputation_are_snapshotted() {
             Network::open_matrix_round(subnet, epoch);
             let frozen = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
             // Later configuration must not alter either threshold for this round.
-            assert_ok!(Network::set_matrix_config(
-                governance_origin(),
-                DefaultMatrixConfig::<Test>::get()
+            assert_ok!(update_reputation_config(
+                subnet,
+                MatrixReputation::default()
             ));
             submit_rows(
                 subnet,
@@ -2336,4 +3109,429 @@ fn configured_performance_threshold_and_promotion_reputation_are_snapshotted() {
             );
         });
     }
+}
+
+fn full_reputation_bounds() -> MatrixReputationBounds {
+    MatrixReputationBounds {
+        min: MatrixReputation {
+            reputation_gain_min_accuracy: 1,
+            reputation_gain_peer_factor: 0,
+            reputation_accuracy_tolerance: 0,
+            max_reputation_decrease: 0,
+            max_reputation_increase: 0,
+            performance_threshold: 0,
+            probation_promotion_reputation: 0,
+        },
+        max: MatrixReputation {
+            reputation_gain_min_accuracy: Q - 1,
+            reputation_gain_peer_factor: Q - 1,
+            reputation_accuracy_tolerance: Q,
+            max_reputation_decrease: Q,
+            max_reputation_increase: Q,
+            performance_threshold: Q - 1,
+            probation_promotion_reputation: Q,
+        },
+    }
+}
+
+#[test]
+fn matrix_reputation_authority_is_separate_from_algorithm_and_bounds() {
+    new_test_ext().execute_with(|| {
+        let (subnet, _) = fixture();
+        let owner = SubnetOwner::<Test>::get(subnet).unwrap();
+        let reputation = MatrixReputation::default();
+        for (index, origin) in [
+            RuntimeOrigin::signed(account(98765)),
+            RuntimeOrigin::root(),
+            governance_origin(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let expected = if index == 0 {
+                Error::<Test>::NotSubnetOwner.into()
+            } else {
+                sp_runtime::DispatchError::BadOrigin
+            };
+            assert_noop!(
+                Network::owner_set_matrix_reputation(origin, subnet, reputation),
+                expected
+            );
+        }
+        for origin in [
+            RuntimeOrigin::signed(owner.clone()),
+            RuntimeOrigin::root(),
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(3, 5)),
+        ] {
+            assert_noop!(
+                Network::set_matrix_reputation_bounds(
+                    origin.clone(),
+                    MatrixReputationBounds::default()
+                ),
+                sp_runtime::DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Network::set_matrix_config(origin, DefaultMatrixConfig::<Test>::get()),
+                sp_runtime::DispatchError::BadOrigin
+            );
+        }
+        assert_ok!(update_reputation_config(subnet, reputation));
+        assert_noop!(
+            Network::owner_set_matrix_reputation(
+                RuntimeOrigin::signed(owner.clone()),
+                u32::MAX,
+                reputation
+            ),
+            Error::<Test>::NotSubnetOwner
+        );
+        SubnetsData::<Test>::mutate(subnet, |value| {
+            value.as_mut().unwrap().consensus_mechanism = ConsensusMechanism::Attestation
+        });
+        assert_noop!(
+            update_reputation_config(subnet, reputation),
+            Error::<Test>::InvalidConsensusMechanism
+        );
+        SubnetsData::<Test>::mutate(subnet, |value| {
+            value.as_mut().unwrap().consensus_mechanism = ConsensusMechanism::Matrix
+        });
+        NetworkPaused::<Test>::put(true);
+        assert!(update_reputation_config(subnet, reputation).is_err());
+    });
+}
+
+#[test]
+fn owner_reputation_limits_are_inclusive_and_enforced_for_every_field() {
+    new_test_ext().execute_with(|| {
+        let (subnet, _) = fixture();
+        let bounds = MatrixReputationLimits::<Test>::get();
+        let initial = MatrixReputation::default();
+        assert!(bounds.contains(&initial));
+        macro_rules! check {
+            ($field:ident) => {{
+                for value in [bounds.min.$field, bounds.max.$field] {
+                    assert_ok!(update_reputation_config(
+                        subnet,
+                        MatrixReputation {
+                            $field: value,
+                            ..initial
+                        }
+                    ));
+                }
+                let mut rejected = vec![bounds.max.$field + 1];
+                if bounds.min.$field > 0 {
+                    rejected.push(bounds.min.$field - 1);
+                }
+                for value in rejected {
+                    let policy = MatrixReputation {
+                        $field: value,
+                        ..initial
+                    };
+                    let expected = if policy.is_valid() {
+                        Error::<Test>::MatrixReputationOutOfBounds
+                    } else {
+                        Error::<Test>::InvalidPercent
+                    };
+                    assert_noop!(update_reputation_config(subnet, policy), expected);
+                }
+            }};
+        }
+        check!(reputation_gain_min_accuracy);
+        check!(reputation_gain_peer_factor);
+        check!(reputation_accuracy_tolerance);
+        check!(max_reputation_decrease);
+        check!(max_reputation_increase);
+        check!(performance_threshold);
+        check!(probation_promotion_reputation);
+    });
+}
+
+#[test]
+fn collective_reputation_bounds_validate_every_range_without_subnet_scans() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        let initial = MatrixReputationLimits::<Test>::get();
+        macro_rules! inverted {
+            ($field:ident) => {{
+                let mut bounds = initial;
+                bounds.min.$field = bounds.max.$field + 1;
+                assert_noop!(
+                    Network::set_matrix_reputation_bounds(governance_origin(), bounds),
+                    Error::<Test>::InvalidMatrixReputationBounds
+                );
+            }};
+        }
+        inverted!(reputation_gain_min_accuracy);
+        inverted!(reputation_gain_peer_factor);
+        inverted!(reputation_accuracy_tolerance);
+        inverted!(max_reputation_decrease);
+        inverted!(max_reputation_increase);
+        inverted!(performance_threshold);
+        inverted!(probation_promotion_reputation);
+        for (minimum, maximum) in [(0, Q / 2), (Q / 2, Q)] {
+            let mut bounds = initial;
+            bounds.min.reputation_gain_min_accuracy = minimum;
+            bounds.max.reputation_gain_min_accuracy = maximum;
+            assert_noop!(
+                Network::set_matrix_reputation_bounds(governance_origin(), bounds),
+                Error::<Test>::InvalidMatrixReputationBounds
+            );
+        }
+        assert_eq!(MatrixReputationLimits::<Test>::get(), initial);
+        assert_ok!(Network::set_matrix_reputation_bounds(
+            governance_origin(),
+            full_reputation_bounds()
+        ));
+        let fixed = MatrixReputationBounds {
+            min: initial.min,
+            max: initial.min,
+        };
+        assert_ok!(Network::set_matrix_reputation_bounds(
+            governance_origin(),
+            fixed
+        ));
+        // Fresh subnet defaults must obey current limits even when those exclude compiled defaults.
+        assert_eq!(
+            Network::matrix_reputation_for_epoch(9999, 0),
+            Some(initial.min)
+        );
+        System::assert_last_event(
+            Event::<Test>::MatrixReputationBoundsUpdated { bounds: fixed }.into(),
+        );
+    });
+}
+
+#[test]
+fn tightened_collective_bounds_apply_to_pending_and_current_policy_but_not_open_rounds() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch) = fixture();
+        let old_round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
+        let requested = MatrixReputation {
+            reputation_accuracy_tolerance: Q / 5,
+            ..MatrixReputation::default()
+        };
+        assert_ok!(update_reputation_config(subnet, requested));
+        let mut bounds = MatrixReputationLimits::<Test>::get();
+        bounds.max.reputation_accuracy_tolerance = 7 * Q / 100;
+        bounds.max.max_reputation_increase = Q / 100;
+        assert_ok!(Network::set_matrix_reputation_bounds(
+            governance_origin(),
+            bounds
+        ));
+        assert_eq!(MatrixRounds::<Test>::get(subnet, epoch).unwrap(), old_round);
+        assert_noop!(
+            update_reputation_config(subnet, requested),
+            Error::<Test>::MatrixReputationOutOfBounds
+        );
+        assert_eq!(
+            Network::matrix_reputation_for_epoch(subnet, epoch)
+                .unwrap()
+                .reputation_accuracy_tolerance,
+            7 * Q / 100
+        );
+        SubnetNodeReputation::<Test>::insert(subnet, 1, 80 * Q / 100);
+        submit(subnet, epoch, &[1, 2, 3, 4]);
+        Network::settle_matrix_round(subnet, epoch + 1);
+        assert_eq!(
+            SubnetNodeReputation::<Test>::get(subnet, 1),
+            Some(84 * Q / 100)
+        );
+        set_block_to_subnet_slot_epoch(epoch + 1, subnet);
+        Network::open_matrix_round(subnet, epoch + 1);
+        let next = MatrixRounds::<Test>::get(subnet, epoch + 1).unwrap();
+        assert_eq!(next.reputation.reputation_accuracy_tolerance, 7 * Q / 100);
+        assert_eq!(next.reputation.max_reputation_increase, Q / 100);
+        assert_eq!(next.parameters, old_round.parameters);
+        // Requested values are retained; effective policy is the bounded snapshot.
+        assert_eq!(
+            SubnetMatrixReputation::<Test>::get(subnet)
+                .pending
+                .unwrap()
+                .reputation,
+            requested
+        );
+    });
+}
+
+#[test]
+fn owner_reputation_cooldown_is_per_subnet_and_configuration_is_removed_with_subnet() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch) = fixture();
+        let initial = MatrixReputation::default();
+        let updated = MatrixReputation {
+            reputation_accuracy_tolerance: Q / 5,
+            ..initial
+        };
+        SubnetOwnerFactorCooldownEpochs::<Test>::put(3);
+        assert_ok!(update_reputation_config(subnet, updated));
+        let owner = SubnetOwner::<Test>::get(subnet).unwrap();
+        System::assert_last_event(
+            Event::<Test>::MatrixReputationUpdateScheduled {
+                subnet_id: subnet,
+                owner: owner.clone(),
+                reputation: updated,
+                effective_subnet_epoch: epoch + 3,
+            }
+            .into(),
+        );
+        assert_eq!(
+            Network::matrix_reputation_for_epoch(subnet, epoch + 2),
+            Some(initial)
+        );
+        assert_eq!(
+            Network::matrix_reputation_for_epoch(subnet, epoch + 3),
+            Some(updated)
+        );
+        assert_eq!(
+            Network::matrix_reputation_for_epoch(subnet + 1, epoch + 3),
+            Some(initial)
+        );
+        // A replacement restarts the delay and cannot pull a future change forward.
+        set_block_to_subnet_slot_epoch(epoch + 1, subnet);
+        let replacement = MatrixReputation {
+            reputation_accuracy_tolerance: 15 * Q / 100,
+            ..initial
+        };
+        assert_ok!(update_reputation_config(subnet, replacement));
+        assert_eq!(
+            Network::matrix_reputation_for_epoch(subnet, epoch + 3),
+            Some(initial)
+        );
+        assert_eq!(
+            Network::matrix_reputation_for_epoch(subnet, epoch + 4),
+            Some(replacement)
+        );
+        // Canonical ownership, rather than validator identity, controls the setter.
+        SubnetOwner::<Test>::insert(subnet, account(98765));
+        assert_noop!(
+            Network::owner_set_matrix_reputation(RuntimeOrigin::signed(owner), subnet, initial),
+            Error::<Test>::NotSubnetOwner
+        );
+        SubnetOwnerFactorCooldownEpochs::<Test>::put(0);
+        assert_ok!(update_reputation_config(subnet, updated));
+        assert_eq!(
+            SubnetMatrixReputation::<Test>::get(subnet)
+                .pending
+                .unwrap()
+                .effective_subnet_epoch,
+            epoch + 2
+        );
+        Network::do_remove_subnet(subnet, SubnetRemovalReason::Owner);
+        assert!(!SubnetMatrixReputation::<Test>::contains_key(subnet));
+    });
+}
+
+#[test]
+fn malformed_reputation_snapshots_cancel_and_invalid_limits_prevent_new_rounds() {
+    for invalid in [
+        MatrixReputation {
+            reputation_gain_min_accuracy: 0,
+            ..MatrixReputation::default()
+        },
+        MatrixReputation {
+            reputation_gain_peer_factor: Q,
+            ..MatrixReputation::default()
+        },
+        MatrixReputation {
+            reputation_accuracy_tolerance: Q + 1,
+            ..MatrixReputation::default()
+        },
+        MatrixReputation {
+            max_reputation_decrease: Q + 1,
+            ..MatrixReputation::default()
+        },
+        MatrixReputation {
+            max_reputation_increase: Q + 1,
+            ..MatrixReputation::default()
+        },
+        MatrixReputation {
+            performance_threshold: Q,
+            ..MatrixReputation::default()
+        },
+        MatrixReputation {
+            probation_promotion_reputation: Q + 1,
+            ..MatrixReputation::default()
+        },
+    ] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch) = fixture();
+            assert_noop!(
+                update_reputation_config(subnet, invalid),
+                Error::<Test>::InvalidPercent
+            );
+            submit(subnet, epoch, &[1, 2, 3, 4]);
+            MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
+                round.as_mut().unwrap().reputation = invalid
+            });
+            SubnetNodeReputation::<Test>::insert(subnet, 1, 80 * Q / 100);
+            Network::settle_matrix_round(subnet, epoch + 1);
+            assert_eq!(
+                MatrixResults::<Test>::get(subnet, epoch).unwrap().outcome,
+                MatrixOutcome::Cancelled
+            );
+            assert_eq!(
+                SubnetNodeReputation::<Test>::get(subnet, 1),
+                Some(80 * Q / 100)
+            );
+            MatrixReputationLimits::<Test>::mutate(|limits| limits.min = invalid);
+            Network::open_matrix_round(subnet, epoch + 1);
+            assert!(!MatrixRounds::<Test>::contains_key(subnet, epoch + 1));
+        });
+    }
+}
+
+#[test]
+fn admission_limit_updates_preserve_committed_scores_and_open_round_settlement() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch) = fixture();
+        let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
+        let rows = uniform(&round);
+        for (&id, row) in &rows {
+            let hotkey = Network::get_subnet_node_associated_hotkey(subnet, id).unwrap();
+            let hash = Network::matrix_commitment(subnet, epoch, id, &round, row, &[id as u8; 32]);
+            assert_ok!(Network::commit_matrix_scores(
+                RuntimeOrigin::signed(hotkey),
+                subnet,
+                epoch,
+                id,
+                hash
+            ));
+        }
+        let full_row = raw_row(&pure_round(64), 1, Q / 2);
+        MatrixRows::<Test>::insert((999, epoch, 1), &full_row);
+        assert_ok!(Network::set_subnet_node_limits(
+            governance_origin(),
+            3,
+            256,
+            3
+        ));
+        // Historical storage must decode even when its row is longer than the new admission cap.
+        assert_eq!(MatrixRows::<Test>::get((999, epoch, 1)), Some(full_row));
+        assert_eq!(
+            MatrixRounds::<Test>::get(subnet, epoch),
+            Some(round.clone())
+        );
+        System::set_block_number(round.reveal_block);
+        for (&id, row) in &rows {
+            let hotkey = Network::get_subnet_node_associated_hotkey(subnet, id).unwrap();
+            assert_ok!(Network::reveal_matrix_scores(
+                RuntimeOrigin::signed(hotkey),
+                subnet,
+                epoch,
+                id,
+                row.clone(),
+                [id as u8; 32]
+            ));
+        }
+        assert_ok!(Network::set_subnet_node_limits(
+            governance_origin(),
+            5,
+            256,
+            8
+        ));
+        Network::settle_matrix_round(subnet, epoch + 1);
+        assert_eq!(
+            MatrixResults::<Test>::get(subnet, epoch).unwrap().outcome,
+            MatrixOutcome::Accepted
+        );
+    });
 }

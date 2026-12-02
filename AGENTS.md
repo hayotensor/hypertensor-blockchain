@@ -287,21 +287,55 @@ Implement the following in the subnet application:
 Optional `args` and `attest_data` are bounded application-defined bytes; define
 their encoding and verification in the subnet protocol. They do not cause the
 runtime to execute a custom scoring algorithm. Registration requires an explicit
-`consensus_mechanism`: `Attestation` or `Matrix`. Before activation an owner may
-change that choice with `owner_set_consensus_mechanism`. Matrix uses per-node commit/reveal, shared
+`consensus_mechanism`: `Attestation` or `Matrix`. This choice is permanent from
+registration; no owner or collective call changes it. Both mechanisms use the shared
+`MinSubnetNodes` (default 3). Admitted-node caps are independent:
+`MaxAttestationSubnetNodes` defaults to 256 and `MaxMatrixSubnetNodes` to 64.
+The supermajority collective sets all three through
+`set_subnet_node_limits(min, max_attestation, max_matrix)`, or changes one cap through
+`set_max_attestation_subnet_nodes(value)` / `set_max_matrix_subnet_nodes(value)`.
+Each individual setter preserves the shared minimum and the other cap. Registration and queue
+admission use the subnet's chosen cap; queued nodes have their own queue limit.
+Matrix uses per-node commit/reveal, shared
 validator-delegate voting weights, and a configurable accuracy/performance blend.
-Active Matrix nodes also gain or lose reputation through configurable quadratic
-accuracy curves, with parameters snapshotted per round. The collective sets the
-network-wide `MatrixParameters` through `set_matrix_config(parameters)` using
+Active Matrix nodes lose reputation only when raw accuracy is more than the configured
+absolute tolerance (default 10 percentage points) below the other usable scorers' median.
+Equal low accuracies cause no accuracy loss. Gains separately require accuracy above
+both a 90% minimum and 95% of the peer median, with the gain cutoff raised to the loss
+cutoff if necessary. The interval between cutoffs is neutral. Peers count equally;
+missing accuracy evidence is excluded and real zeros count. With no usable peers,
+there is no accuracy loss. `reputation_accuracy_tolerance`, `reputation_gain_min_accuracy`,
+and `reputation_gain_peer_factor` configure these cutoffs through the separate
+`MatrixReputation` owner policy. The owner signs `owner_set_matrix_reputation(subnet_id,
+reputation)` with all seven reputation fields within `MatrixReputationLimits`.
+Changes are scheduled in `SubnetMatrixReputation` after the existing owner factor
+cooldown (at least one subnet epoch). The collective controls inclusive per-field
+limits with `set_matrix_reputation_bounds(bounds)`; new rounds clamp both owner
+requests and defaults to current limits, while open rounds retain their snapshots.
+Performance threshold and Probation promotion reputation are also owner settings.
+Maximum gain defaults to 5% of starting reputation. After gains and service
+penalties, total loss is capped at 10% of starting reputation. All parameters are
+snapshotted per round. The collective sets the
+algorithm-only, network-wide `MatrixParameters` through `set_matrix_config(parameters)` using
 `SuperMajorityCollectiveOrigin` (4/5 in this runtime). `MatrixConfig` is one global
 storage value: updates write immediately, with no pending configuration or subnet
-overrides. New rounds snapshot the updated settings; existing rounds retain theirs. Matrix accepts any eligible nonempty revealed rows regardless of
+overrides. Administrative implementations live in `pallets/network/src/admin/admin.rs`.
+Matrix voting-weight transformations also come from `MatrixConfig`:
+`validator_node_count_decay` and `validator_stake_weight_power` are collective-controlled
+Q18 values in `[0, Q]`, both defaulting to `Q`. The owner voting-weight calls apply
+only to Attestation. Matrix rejects owner updates to Attestation-specific reputation
+penalties; inclusion, service-absence and below-minimum-weight factors remain shared.
+New rounds snapshot the algorithm and effective reputation separately; existing
+rounds retain theirs. Matrix accepts any eligible nonempty revealed rows regardless of
 turnout, voting stake share, or validator-identity count. Accuracy references exclude
 only the scorer's node; sibling nodes remain included.
 Partial lists contain absolute Q18 scores in [0, Q]; omissions are not zeros. Received
 performance averages only the positive-weight nodes that assessed that target. Accuracy
-is one minus mean absolute error over targets with another positive-weight assessment;
-there is no coverage penalty. Empty lists abstain; nonempty zero-only lists are assessments.
+is the mean per-target quadratic quality `max(0, 1 - (error / τ)²)` over targets
+with another positive-weight assessment. The Q18 `accuracy_error_threshold` (τ)
+defaults to 0.5, must satisfy `0 < τ <= 1`, and is snapshotted from `MatrixConfig`;
+`set_matrix_config` updates it through the same collective origin. There is no soft
+tail or coverage penalty. Empty lists abstain; nonempty zero-only lists are assessments.
 Assessed Active nodes can receive performance rewards without submitting scores. Missing/empty rows have
 no accuracy component and no automatic non-participation penalty. An explicit
 zero assessment differs from no assessment; `has_received_assessment` records this
@@ -314,12 +348,15 @@ The consensus-worker instructions below describe Attestation.
 ### Registration and activation sequence
 
 1. Register the bootstrap validator identities first. For Attestation, use at least
-   `MinSubnetNodes` distinct IDs in the registration map, each with a positive
-   node allowance. Normal consensus needs at least three distinct validator
+   three distinct IDs in the registration map, each with a positive node allowance,
+   and at least `MinSubnetNodes` node allowances in total. Normal consensus needs at least three distinct validator
    identities; many nodes controlled by one identity do not satisfy this.
-   For Matrix, the map must instead provide at least `max(3, MinSubnetNodes)` node
+   For Matrix, the map must instead provide at least `MinSubnetNodes` node
    allowances in total, with positive allowances for every listed validator. One
    validator may supply all of them; activation checks admitted node population.
+   Attestation activation additionally checks that actual eligible nodes represent
+   at least three distinct validators, excluding nodes pending removal. Whitelist
+   entries alone do not satisfy this requirement.
 2. Read `RequireSubnetRegistrationWhitelist`, `SubnetRegistrationWhitelist`,
    `MaxSubnets`, available slots, registration cost state, stake bounds, delegate
    percentage bounds, and registration/enactment lengths. If registration is
@@ -374,7 +411,7 @@ finish funding the subnet, but new node registrations are blocked.
 **Activation is not a harmless readiness probe.** During registration, unmet
 requirements return an error. During enactment, a delegate-stake shortfall alone
 returns `SubnetActivationConditionsNotMetYet`, preserving the subnet for funding
-and retry before the deadline. Insufficient reputation or node count still removes
+and retry before the deadline. Insufficient reputation, node count, or Attestation identity count still removes
 the subnet and returns dispatch success, even if delegation is also insufficient.
 After enactment expires, activation can also remove it. Periodic maintenance can
 remove expired or underqualified subnets. Read the state before calling and verify

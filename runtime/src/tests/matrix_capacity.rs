@@ -30,7 +30,7 @@ fn matrix_signed_transaction_overhead() {
             "matrix_normal_length,{}",
             BlockLength::get().max.get(DispatchClass::Normal)
         );
-        let scores: pallet_network::MatrixScores = (2..=64)
+        let scores: pallet_network::MatrixScores<Runtime> = (2..=64)
             .map(|subnet_node_id| pallet_network::SubnetNodeConsensusData {
                 subnet_node_id,
                 score: pallet_network::PERCENTAGE_FACTOR_U128,
@@ -153,7 +153,7 @@ fn matrix_current_signed_block_capacity() {
             );
             let before = System::block_weight().total();
             let subnet = 1;
-            let nodes = n::MATRIX_MAX_NODES;
+            let nodes = n::MaxMatrixSubnetNodes::<Runtime>::get();
             n::SubnetsData::<Runtime>::insert(
                 subnet,
                 n::SubnetData {
@@ -176,6 +176,7 @@ fn matrix_current_signed_block_capacity() {
                 })
                 .collect();
             let round = n::MatrixRound {
+                reputation: n::MatrixReputation::default(),
                 start_block: 0,
                 reveal_block: if reveal { block } else { block + 10 },
                 end_block: block + 20,
@@ -200,7 +201,7 @@ fn matrix_current_signed_block_capacity() {
             let mut accepted = 0;
             let mut rejected = false;
             for node in 1..=nodes {
-                let scores: n::MatrixScores = (1..=nodes)
+                let scores: n::MatrixScores<Runtime> = (1..=nodes)
                     .filter(|id| *id != node)
                     .map(|subnet_node_id| n::SubnetNodeConsensusData {
                         subnet_node_id,

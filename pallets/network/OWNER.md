@@ -6,9 +6,9 @@ Subnet ownership is an on-chain role. Every owner-only extrinsic requires the cu
 
 ## Becoming a Subnet Owner
 
-A user becomes a subnet owner by registering a subnet. During registration, the registering account becomes the owner of the new subnet and defines the subnet's initial configuration, including its name, repository, description, bootnodes, stake limits, delegate reward split, and initial validator registration rules. Registration requires an explicit `consensus_mechanism` choice of `Attestation` or `Matrix` in `RegistrationSubnetData`; this is stored in `SubnetData` immediately. Owners can change the selection before activation using `owner_set_consensus_mechanism`.
+A user becomes a subnet owner by registering a subnet. During registration, the registering account becomes the owner of the new subnet and defines the subnet's initial configuration, including its name, repository, description, bootnodes, stake limits, delegate reward split, and initial validator registration rules. Registration requires an explicit `consensus_mechanism` choice of `Attestation` or `Matrix` in `RegistrationSubnetData`; this is stored in `SubnetData` immediately. The selection is permanent from registration and cannot be changed by an owner or collective call.
 
-After registration, the subnet enters its registration and enactment flow. The owner is responsible for bringing the subnet to a state where it can activate, including ensuring that enough nodes and delegate stake are available. An activation attempt is not allowed until `MinSubnetRegistrationEpochs` has elapsed. After that point, an unmet activation condition during the registration period returns an error and leaves the subnet registered. During enactment, a delegate-stake shortfall alone returns `SubnetActivationConditionsNotMetYet` and preserves the subnet for funding and retry before the deadline. Insufficient reputation or node count still removes it, even if delegation is also insufficient; new nodes cannot register during enactment. An activation attempt after the enactment deadline still removes the subnet regardless of funding. A successful activation makes the subnet `Active` immediately and schedules its first consensus round for its assigned slot in the following general epoch.
+After registration, the subnet enters its registration and enactment flow. The owner is responsible for bringing the subnet to a state where it can activate, including ensuring that enough nodes and delegate stake are available. An activation attempt is not allowed until `MinSubnetRegistrationEpochs` has elapsed. After that point, an unmet activation condition during the registration period returns an error and leaves the subnet registered. During enactment, a delegate-stake shortfall alone returns `SubnetActivationConditionsNotMetYet` and preserves the subnet for funding and retry before the deadline. Insufficient reputation, node count, or Attestation validator identities still removes it, even if delegation is also insufficient; new nodes cannot register during enactment. An activation attempt after the enactment deadline still removes the subnet regardless of funding. A successful activation makes the subnet `Active` immediately and schedules its first consensus round for its assigned slot in the following general epoch.
 
 An account can also become a subnet owner when the current owner transfers ownership to it and the receiving account accepts the transfer.
 
@@ -22,7 +22,9 @@ Matrix algorithm settings are network-wide and controlled by collective governan
 through `set_matrix_config(parameters)`. Subnet owners cannot change `MatrixConfig`.
 Updates are immediate in global storage, and each new round snapshots the settings.
 See [the Matrix guide](src/consensus/matrix/README.md) for the algorithm. Owners still
-choose the subnet's consensus mechanism at registration or before activation.
+choose the subnet's consensus mechanism at registration; that choice is permanent.
+Matrix voting-weight decay and power are part of `MatrixConfig`. The similarly
+named owner calls apply only to Attestation subnets and reject Matrix subnets.
 
 ## Owner Features
 
@@ -48,7 +50,7 @@ This protects both parties from accidental transfers. Until the pending owner ac
 
 ### Node Registration and Queue Settings
 
-Owners can configure how nodes enter and progress through the subnet. These controls include the registration queue duration, queue immunity period, target node registrations per epoch, maximum queued registrations (`MaxRegisteredNodes`), churn limits, and churn multipliers. `MaxRegisteredNodes` caps the active subnet's registration-queue length; the separate network `MaxSubnetNodes` value caps admitted Probation and Active nodes.
+Owners can configure how nodes enter and progress through the subnet. These controls include the registration queue duration, queue immunity period, target node registrations per epoch, maximum queued registrations (`MaxRegisteredNodes`), churn limits, and churn multipliers. `MaxRegisteredNodes` caps the active subnet's registration-queue length; the independent network `MaxAttestationSubnetNodes` (default 256) and `MaxMatrixSubnetNodes` (default 64) values cap admitted Probation and Active nodes according to the subnet’s permanent consensus mechanism. Both mechanisms share `MinSubnetNodes` (default 3). Only the supermajority collective can update these through `set_subnet_node_limits(min, max_attestation, max_matrix)`, or change either maximum independently with `set_max_attestation_subnet_nodes(value)` and `set_max_matrix_subnet_nodes(value)`. Lowered caps prevent further admissions without evicting existing nodes.
 
 Together, these settings shape how quickly the subnet admits new nodes, how much protection queued nodes receive before evaluation, and how much turnover the subnet allows. They help owners balance growth, stability, and competition among node operators.
 
@@ -86,6 +88,11 @@ These controls allow subnet owners to define how strict or permissive their subn
 ### Reputation Factors
 
 Owners can update subnet reputation factors. These factors determine how node reputation changes in response to behavior such as being absent, being included, falling below weight expectations, failing to attest, or participating outside consensus.
+
+Inclusion, service-absence, and below-minimum-weight factors apply to both mechanisms.
+Non-attestor, non-consensus-attestor, missing-proposer, and rejected-proposer factors
+apply only to Attestation. Matrix owners cannot set those fields, including in a
+mixed update. Attestation owners cannot call `owner_set_matrix_reputation`.
 
 Reputation factors are a core part of subnet quality control. They define the incentives and penalties that shape long-term node behavior. Updates are bounded and scheduled after at least one subnet epoch through `SubnetOwnerFactorCooldownEpochs`.
 
@@ -157,7 +164,7 @@ collective. These are network factors rather than owner-controlled node factors.
 
 ### Consensus and Attestation Settings
 
-Owners can adjust two subnet-specific inputs to stake-weighted attestation: validator node-count
+Owners of Attestation subnets can adjust two subnet-specific inputs: validator node-count
 decay and the validator stake-weight power. Node-count decay can diminish each node's allocated
 validator delegate-stake weight when the validator owns multiple nodes in the subnet. Stake-weight
 power is then applied as an exponent to normalized node weights. Both default to `1e18`: no
@@ -169,6 +176,11 @@ distinct-validator-identity attestation percentage. That minimum is converted to
 identity count and is distinct from the 87.5% supermajority gate used to authorize subjective score
 data for reputation. A round also needs at least three eligible validator identities to pass the
 minimum identity quorum.
+
+Activation checks this identity minimum against the actual eligible nodes, excluding
+pending removals. Three nodes belonging to one validator cannot activate an Attestation
+subnet, even if its registration whitelist lists additional validators. Matrix instead
+requires the shared minimum admitted node count and permits one validator to supply it.
 
 ### Node Burn Rate Settings
 

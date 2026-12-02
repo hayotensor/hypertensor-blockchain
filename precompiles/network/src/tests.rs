@@ -19,7 +19,7 @@ fn manifest_covers_every_native_extrinsic_and_only_signed_calls_have_selectors()
             .map(|c| c["index"].as_u64().unwrap())
             .collect()
     );
-    assert_eq!(entries.len(), 155);
+    assert_eq!(entries.len(), 158);
     let mut implemented = 0;
     for e in &entries {
         let marker = format!("#[pallet::call_index({})]", e["index"]);
@@ -228,4 +228,54 @@ fn matrix_governance_configuration_has_no_signed_owner_selector() {
         .unwrap();
     assert_eq!(config["domain"], "Governance");
     assert!(config.get("signature").is_none());
+}
+
+#[test]
+fn matrix_reputation_abi_preserves_all_owner_fields_and_bounds_stay_native() {
+    let reputation = abi::MatrixReputation {
+        reputationGainMinAccuracy: 1,
+        reputationGainPeerFactor: 2,
+        reputationAccuracyTolerance: 3,
+        maxReputationDecrease: 4,
+        maxReputationIncrease: 5,
+        performanceThreshold: 6,
+        probationPromotionReputation: 7,
+    };
+    assert_eq!(
+        convert::matrix_reputation(&reputation),
+        pallet_network::MatrixReputation {
+            reputation_gain_min_accuracy: 1,
+            reputation_gain_peer_factor: 2,
+            reputation_accuracy_tolerance: 3,
+            max_reputation_decrease: 4,
+            max_reputation_increase: 5,
+            performance_threshold: 6,
+            probation_promotion_reputation: 7,
+        }
+    );
+    let call = abi::ISubnets::ISubnetsCalls::ownerSetMatrixReputation(
+        abi::ISubnets::ownerSetMatrixReputationCall {
+            subnetId: 42,
+            reputation,
+        },
+    );
+    let encoded = call.abi_encode();
+    let decoded = abi::ISubnets::ISubnetsCalls::abi_decode(&encoded).unwrap();
+    assert_eq!(decoded, call);
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../coverage.json")).unwrap();
+    let bounds = entries
+        .iter()
+        .find(|entry| entry["name"] == "set_matrix_reputation_bounds")
+        .unwrap();
+    assert_eq!(bounds["domain"], "Governance");
+    assert!(bounds.get("signature").is_none());
+}
+
+#[test]
+fn consensus_mechanism_has_no_owner_update_selector() {
+    let hash = pallet_revive::keccak_256(b"ownerSetConsensusMechanism(uint32,uint8)");
+    assert!(!abi::ISubnets::ISubnetsCalls::valid_selector(
+        hash[..4].try_into().unwrap()
+    ));
 }

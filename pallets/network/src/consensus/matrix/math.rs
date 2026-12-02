@@ -28,7 +28,10 @@ pub(crate) fn normalize(values: &BTreeMap<u32, U256>) -> BTreeMap<u32, u128> {
     result
 }
 
-pub(crate) fn calculate(round: &MatrixRound, rows: &BTreeMap<u32, MatrixScores>) -> MatrixResult {
+pub(crate) fn calculate<S: Get<u32>>(
+    round: &MatrixRound,
+    rows: &BTreeMap<u32, BoundedVec<SubnetNodeConsensusData, S>>,
+) -> MatrixResult {
     let q = PERCENTAGE_FACTOR_U128;
     let informative: BTreeMap<_, _> = rows
         .iter()
@@ -70,9 +73,11 @@ pub(crate) fn calculate(round: &MatrixRound, rows: &BTreeMap<u32, MatrixScores>)
             },
         );
     }
+    let tau = round.parameters.accuracy_error_threshold;
+    let tau_squared = U256::from(tau) * U256::from(tau);
     for (&id, row) in &informative {
         let scorer_weight = round.stake.weights.get(&id).copied().unwrap_or(0);
-        let mut error = 0u128;
+        let mut quality_sum = 0u128;
         let mut comparable = 0u128;
         for score in *row {
             let target = score.subnet_node_id;
@@ -84,15 +89,22 @@ pub(crate) fn calculate(round: &MatrixRound, rows: &BTreeMap<u32, MatrixScores>)
             }
             let sum = columns[&target] - U256::from(scorer_weight) * U256::from(score.score);
             let reference = (sum / U256::from(denominator)).as_u128();
-            error += score.score.abs_diff(reference);
+            let error = score.score.abs_diff(reference);
+            if error < tau {
+                // floor(Q * max(0, 1 - (error / tau)^2)), with one division.
+                // Q * tau^2 <= Q^3 fits U256; the at-most-64 quality sum fits u128.
+                let error_squared = U256::from(error) * U256::from(error);
+                quality_sum +=
+                    (U256::from(q) * (tau_squared - error_squared) / tau_squared).as_u128();
+            }
             comparable += 1;
         }
-        // Scores have a common absolute Q18 scale. Mean absolute error compares
-        // overlapping targets without penalizing different sector sizes. A zero
-        // reference is meaningful; only missing external weight is unavailable.
+        // Apply the curve and zero cutoff per target before averaging. Targets
+        // beyond the cutoff still count in the mean; omitted/uncomparable targets
+        // do not. A zero reference is meaningful, as with any weighted assessment.
         let has_accuracy_reference = comparable > 0;
         let accuracy = if has_accuracy_reference {
-            q - error / comparable
+            quality_sum / comparable
         } else {
             0
         };
@@ -149,58 +161,85 @@ pub(crate) fn calculate(round: &MatrixRound, rows: &BTreeMap<u32, MatrixScores>)
     }
 }
 
-/// Q18 power-curve rate with bounded integer arithmetic. The binary algorithm
-/// takes at most 32 iterations for a u32 exponent, independent of its magnitude.
-fn power_rate(maximum: u128, gap: u128, span: u128, mut exponent: u32) -> u128 {
-    let q = U256::from(PERCENTAGE_FACTOR_U128);
-    if exponent == 2 {
-        // Exact single-division evaluation for the common quadratic case.
-        return (U256::from(maximum) * U256::from(gap) * U256::from(gap)
-            / (U256::from(span) * U256::from(span)))
-        .as_u128();
-    }
-    let mut base = U256::from(gap) * q / U256::from(span);
-    let mut power = q;
-    while exponent > 0 {
-        if exponent & 1 == 1 {
-            power = power * base / q;
-        }
-        exponent >>= 1;
-        if exponent > 0 {
-            base = base * base / q;
-        }
-    }
-    (U256::from(maximum) * power / q).as_u128()
+/// Separate accuracy cutoffs leave a neutral band between losses and gains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReputationThresholds {
+    pub gain: u128,
+    pub loss: u128,
 }
 
-/// Q18 (increase, decrease) rates for a valid independent accuracy reference.
-/// Each direction uses its snapshotted governance-selected exponent.
-pub(crate) fn reputation_rates(parameters: &MatrixParameters, accuracy: u128) -> (u128, u128) {
+/// Freeze each scorer's thresholds from round evidence before any reputation
+/// updates. All Active scorers with a usable reference count equally, including
+/// zero accuracy, zero voting stake and siblings. Live removal state is irrelevant.
+pub(crate) fn reputation_thresholds(
+    round: &MatrixRound,
+    result: &MatrixResult,
+) -> BTreeMap<u32, ReputationThresholds> {
+    let mut scorers: Vec<_> = round
+        .nodes
+        .iter()
+        .filter(|node| node.classification.node_class == SubnetNodeClass::Active)
+        .filter_map(|node| {
+            result
+                .nodes
+                .get(&node.id)
+                .filter(|metrics| metrics.has_accuracy_reference)
+                .map(|metrics| (metrics.accuracy, node.id))
+        })
+        .collect();
+    scorers.sort_unstable(); // Accuracy, then node ID: one deterministic sort for all medians.
+    let peers = scorers.len().saturating_sub(1);
+    scorers
+        .iter()
+        .enumerate()
+        .map(|(index, &(_, id))| {
+            // Index into the sorted peer list without copying or sorting it per node.
+            let peer = |rank: usize| scorers[rank + usize::from(rank >= index)].0;
+            let median = if peers == 0 {
+                0 // No peer accuracy: no accuracy loss; gains still require high accuracy.
+            } else if peers % 2 == 1 {
+                peer(peers / 2)
+            } else {
+                (peer(peers / 2 - 1) + peer(peers / 2)) / 2
+            };
+            let relative = (U256::from(round.reputation.reputation_gain_peer_factor)
+                * U256::from(median)
+                / U256::from(PERCENTAGE_FACTOR_U128))
+            .as_u128();
+            let loss = median.saturating_sub(round.reputation.reputation_accuracy_tolerance);
+            let gain = round
+                .reputation
+                .reputation_gain_min_accuracy
+                .max(relative)
+                .max(loss);
+            (id, ReputationThresholds { gain, loss })
+        })
+        .collect()
+}
+
+/// Linear Q18 (increase, decrease) rates outside the neutral band. Only divide
+/// when the numerator is positive: zero loss and full-scale gain cutoffs are safe.
+pub(crate) fn reputation_rates(
+    parameters: &MatrixReputation,
+    accuracy: u128,
+    thresholds: ReputationThresholds,
+) -> (u128, u128) {
     let q = PERCENTAGE_FACTOR_U128;
-    let distance = q.saturating_sub(accuracy);
-    let tolerance = parameters.reputation_tolerance;
-    if distance == 0 {
-        // Zero tolerance still rewards a perfect match without dividing by zero.
-        (parameters.max_reputation_increase, 0)
-    } else if distance < tolerance {
+    if accuracy > thresholds.gain {
         (
-            power_rate(
-                parameters.max_reputation_increase,
-                tolerance - distance,
-                tolerance,
-                parameters.reputation_increase_exponent,
-            ),
+            (U256::from(parameters.max_reputation_increase)
+                * U256::from(accuracy - thresholds.gain)
+                / U256::from(q - thresholds.gain))
+            .as_u128(),
             0,
         )
-    } else if distance > tolerance {
+    } else if accuracy < thresholds.loss {
         (
             0,
-            power_rate(
-                parameters.max_reputation_decrease,
-                distance - tolerance,
-                q - tolerance,
-                parameters.reputation_decrease_exponent,
-            ),
+            (U256::from(parameters.max_reputation_decrease)
+                * U256::from(thresholds.loss - accuracy)
+                / U256::from(thresholds.loss))
+            .as_u128(),
         )
     } else {
         (0, 0)

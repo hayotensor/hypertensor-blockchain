@@ -23,6 +23,11 @@ fn elected_round() -> (u32, u32, u32) {
 
 fn elected_round_with_nodes(nodes: u32) -> (u32, u32, u32) {
     increase_epochs(50);
+    if nodes > MaxAttestationSubnetNodes::<Test>::get() {
+        assert_ok!(Network::set_max_attestation_subnet_nodes(
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)), nodes
+        ));
+    }
     let name = b"reward-failure-liveness".to_vec();
     build_activated_subnet(name.clone(), 0, nodes, 10_000 * TOKEN, 100 * TOKEN);
     let subnet = SubnetName::<Test>::get(name).unwrap();

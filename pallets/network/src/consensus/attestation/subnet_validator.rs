@@ -838,7 +838,10 @@ impl<T: Config> Pallet<T> {
         max_slash_amount: u128,
         snapshotted_validator_node_stake_balance: u128,
     ) -> Weight {
-        let mut weight = Weight::zero();
+        let mut weight = Self::subnet_lifecycle_read_weight();
+        if !Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation) {
+            return weight;
+        }
         let db_weight = T::DbWeight::get();
 
         let identity_reputation_shortfall = identity_reputation_shortfall

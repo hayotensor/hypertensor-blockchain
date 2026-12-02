@@ -153,6 +153,12 @@ impl<T: Config> Pallet<T> {
         consensus_submission_data: ConsensusSubmissionData<T>,
         rewards_data: RewardsData,
     ) -> Weight {
+        let selector = Self::subnet_lifecycle_read_weight();
+        if weight_meter.try_consume(selector).is_err()
+            || !Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation)
+        {
+            return Weight::zero();
+        }
         let mut deferred_operations = Vec::new();
         Self::distribute_rewards_with_deferred_operations(
             weight_meter,

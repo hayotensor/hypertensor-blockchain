@@ -7,20 +7,20 @@ use crate::{
     ConsensusValidatorNodeCountDecayUpdateInterval,
     ConsensusValidatorStakeWeightPowerUpdateInterval, DefaultOverwatchSubnetWeight,
     DelegateStakeCooldownEpochs, DelegateStakeSubnetRemovalInterval, DelegateStakeWeightFactor,
-    Error, InConsensusSubnetReputationFactor, LessThanMinNodesSubnetReputationFactor, MaxBootnodes,
-    MaxChurnLimit, MaxChurnLimitMultiplier, MaxConsensusValidatorStakeWeightPower,
-    MaxDelegateStakePercentage, MaxMaxRegisteredNodes, MaxMinSubnetNodeReputation, MaxNodeBurnRate,
-    MaxNodeReputationFactor, MaxOverwatchNodes, MaxProbationRounds, MaxQueueEpochs,
-    MaxRewardRateDecrease, MaxSlashAmount, MaxSubnetBootnodeAccess,
-    MaxSubnetDelegateStakeRewardsPercentageChange, MaxSubnetMinStake,
-    MaxSubnetNodeMinWeightDecreaseReputationThreshold, MaxSubnetNodes, MaxSubnets,
-    MaxSwapQueueCallsPerBlock, MaxUnbondings, MinActiveNodeStakeEpochs, MinChurnLimit,
-    MinChurnLimitMultiplier, MinConsensusValidatorStakeWeightPower, MinDelegateStakeDeposit,
-    MinDelegateStakePercentage, MinMaxRegisteredNodes, MinMinSubnetNodeReputation, MinNodeBurnRate,
-    MinNodeReputationFactor, MinProbationRounds, MinQueueEpochs, MinRegistrationCost,
-    MinSubnetDelegateStakeBalance, MinSubnetMinStake, MinSubnetNodes, MinSubnetRegistrationEpochs,
-    MinSubnetReputation, NetworkMaxStakeBalance, NetworkPauseStartBlock,
-    NewRegistrationCostMultiplier, NodeDelegateStakeCooldownEpochs, NodeRewardRateUpdatePeriod,
+    Error, InConsensusSubnetReputationFactor, LessThanMinNodesSubnetReputationFactor,
+    MaxAttestationSubnetNodes, MaxBootnodes, MaxChurnLimit, MaxChurnLimitMultiplier,
+    MaxConsensusValidatorStakeWeightPower, MaxDelegateStakePercentage, MaxMatrixSubnetNodes,
+    MaxMaxRegisteredNodes, MaxMinSubnetNodeReputation, MaxNodeBurnRate, MaxNodeReputationFactor,
+    MaxOverwatchNodes, MaxProbationRounds, MaxQueueEpochs, MaxRewardRateDecrease, MaxSlashAmount,
+    MaxSubnetBootnodeAccess, MaxSubnetDelegateStakeRewardsPercentageChange, MaxSubnetMinStake,
+    MaxSubnetNodeMinWeightDecreaseReputationThreshold, MaxSubnets, MaxSwapQueueCallsPerBlock,
+    MaxUnbondings, MinActiveNodeStakeEpochs, MinChurnLimit, MinChurnLimitMultiplier,
+    MinConsensusValidatorStakeWeightPower, MinDelegateStakeDeposit, MinDelegateStakePercentage,
+    MinMaxRegisteredNodes, MinMinSubnetNodeReputation, MinNodeBurnRate, MinNodeReputationFactor,
+    MinProbationRounds, MinQueueEpochs, MinRegistrationCost, MinSubnetDelegateStakeBalance,
+    MinSubnetMinStake, MinSubnetNodes, MinSubnetRegistrationEpochs, MinSubnetReputation,
+    NetworkMaxStakeBalance, NetworkPauseStartBlock, NewRegistrationCostMultiplier,
+    NodeDelegateStakeCooldownEpochs, NodeRewardRateUpdatePeriod,
     NotInConsensusSubnetReputationFactor, OverwatchCommitCutoffPercent,
     OverwatchEpochLengthMultiplier, OverwatchEpochStartBlock, OverwatchMinStakeBalance,
     OverwatchStakeWeightFactor, OverwatchValidatorWhitelist, OverwatchWeightFactor,
@@ -1407,48 +1407,54 @@ fn test_set_overwatch_min_stake_balance() {
 }
 
 #[test]
-fn test_set_min_max_subnet_node() {
+fn test_set_subnet_node_limits() {
     new_test_ext().execute_with(|| {
         System::set_block_number(System::block_number() + 1);
 
         let min: u32 = 5;
         let max = <Test as crate::Config>::MaxSubnetNodesUpperBound::get();
 
-        assert_ok!(Network::set_min_max_subnet_node(
+        assert_ok!(Network::set_subnet_node_limits(
             RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
             min,
-            max
+            max,
+            64
         ));
 
         assert_eq!(MinSubnetNodes::<Test>::get(), min);
-        assert_eq!(MaxSubnetNodes::<Test>::get(), max);
+        assert_eq!(MaxAttestationSubnetNodes::<Test>::get(), max);
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::SetMinMaxSubnetNodes(min, max)
+            Event::SubnetNodeLimitsUpdated {
+                min,
+                max_attestation: max,
+                max_matrix: 64
+            }
         );
     });
 }
 
 #[test]
-fn test_set_min_max_subnet_node_rejects_above_runtime_upper_bound() {
+fn test_set_subnet_node_limits_rejects_above_runtime_upper_bound() {
     new_test_ext().execute_with(|| {
         System::set_block_number(System::block_number() + 1);
 
         let previous_min = MinSubnetNodes::<Test>::get();
-        let previous_max = MaxSubnetNodes::<Test>::get();
+        let previous_max = MaxAttestationSubnetNodes::<Test>::get();
         let upper_bound = <Test as crate::Config>::MaxSubnetNodesUpperBound::get();
 
         assert_err!(
-            Network::set_min_max_subnet_node(
+            Network::set_subnet_node_limits(
                 RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
                 5,
                 upper_bound + 1,
+                64,
             ),
             Error::<Test>::InvalidMaxSubnetNodes
         );
 
         assert_eq!(MinSubnetNodes::<Test>::get(), previous_min);
-        assert_eq!(MaxSubnetNodes::<Test>::get(), previous_max);
+        assert_eq!(MaxAttestationSubnetNodes::<Test>::get(), previous_max);
     });
 }
 
@@ -2488,4 +2494,143 @@ fn probation_round_bounds_reject_zero_reversed_and_unauthorized_updates() {
             before
         );
     });
+}
+
+#[test]
+fn node_limits_require_collective_and_valid_ranges_for_both_mechanisms() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        for origin in [
+            RuntimeOrigin::signed(account(1)),
+            RuntimeOrigin::root(),
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(3, 5)),
+        ] {
+            assert_noop!(
+                Network::set_subnet_node_limits(origin, 3, 256, 64),
+                sp_runtime::DispatchError::BadOrigin
+            );
+        }
+        for (min, attestation, matrix) in [(0, 256, 64), (2, 256, 64), (4, 3, 64), (4, 256, 3)] {
+            assert_noop!(
+                Network::set_subnet_node_limits(
+                    RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+                    min,
+                    attestation,
+                    matrix,
+                ),
+                Error::<Test>::InvalidValues
+            );
+        }
+        for (attestation, matrix) in [(513, 64), (256, 65)] {
+            assert_noop!(
+                Network::set_subnet_node_limits(
+                    RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+                    3,
+                    attestation,
+                    matrix,
+                ),
+                Error::<Test>::InvalidMaxSubnetNodes
+            );
+        }
+        assert_ok!(Network::set_subnet_node_limits(
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+            3,
+            3,
+            3,
+        ));
+        assert_eq!(MinSubnetNodes::<Test>::get(), 3);
+        assert_eq!(MaxAttestationSubnetNodes::<Test>::get(), 3);
+        assert_eq!(MaxMatrixSubnetNodes::<Test>::get(), 3);
+    });
+}
+
+#[test]
+fn collective_node_cap_setters_update_only_the_selected_cap() {
+    for matrix in [false, true] {
+        new_test_ext().execute_with(|| {
+            System::set_block_number(1);
+            assert_ok!(Network::set_subnet_node_limits(
+                RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+                5,
+                256,
+                64,
+            ));
+            let upper = if matrix {
+                <Test as crate::Config>::MaxMatrixSubnetNodesUpperBound::get()
+            } else {
+                <Test as crate::Config>::MaxSubnetNodesUpperBound::get()
+            };
+            for value in [5, upper] {
+                let origin = RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5));
+                if matrix {
+                    assert_ok!(Network::set_max_matrix_subnet_nodes(origin, value));
+                    assert_eq!(MaxMatrixSubnetNodes::<Test>::get(), value);
+                    assert_eq!(MaxAttestationSubnetNodes::<Test>::get(), 256);
+                    assert_eq!(
+                        *network_events().last().unwrap(),
+                        Event::MaxMatrixSubnetNodesUpdated { value }
+                    );
+                } else {
+                    assert_ok!(Network::set_max_attestation_subnet_nodes(origin, value));
+                    assert_eq!(MaxAttestationSubnetNodes::<Test>::get(), value);
+                    assert_eq!(MaxMatrixSubnetNodes::<Test>::get(), 64);
+                    assert_eq!(
+                        *network_events().last().unwrap(),
+                        Event::MaxAttestationSubnetNodesUpdated { value }
+                    );
+                }
+                assert_eq!(MinSubnetNodes::<Test>::get(), 5);
+            }
+        });
+    }
+}
+
+#[test]
+fn collective_node_cap_setters_enforce_origin_and_current_bounds_atomically() {
+    for matrix in [false, true] {
+        new_test_ext().execute_with(|| {
+            System::set_block_number(1);
+            crate::SubnetOwner::<Test>::insert(1, account(1));
+            assert_ok!(Network::set_subnet_node_limits(
+                RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+                5,
+                256,
+                64,
+            ));
+            let set = |origin, value| {
+                if matrix {
+                    Network::set_max_matrix_subnet_nodes(origin, value)
+                } else {
+                    Network::set_max_attestation_subnet_nodes(origin, value)
+                }
+            };
+            for origin in [
+                RuntimeOrigin::signed(account(1)),
+                RuntimeOrigin::none(),
+                RuntimeOrigin::root(),
+                RuntimeOrigin::from(pallet_collective::RawOrigin::Members(3, 5)),
+            ] {
+                assert_noop!(set(origin, 6), sp_runtime::DispatchError::BadOrigin);
+            }
+            let upper = if matrix {
+                <Test as crate::Config>::MaxMatrixSubnetNodesUpperBound::get()
+            } else {
+                <Test as crate::Config>::MaxSubnetNodesUpperBound::get()
+            };
+            for (value, error) in [
+                (0, Error::<Test>::InvalidValues),
+                (4, Error::<Test>::InvalidValues),
+                (upper + 1, Error::<Test>::InvalidMaxSubnetNodes),
+                (u32::MAX, Error::<Test>::InvalidMaxSubnetNodes),
+            ] {
+                assert_noop!(
+                    set(
+                        RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+                        value
+                    ),
+                    error
+                );
+            }
+        });
+    }
 }

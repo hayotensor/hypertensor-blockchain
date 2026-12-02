@@ -825,6 +825,9 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn is_chosen_validator(subnet_id: u32, subnet_node_id: u32, subnet_epoch: u32) -> bool {
+        if !Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation) {
+            return false;
+        }
         match SubnetElectedValidator::<T>::try_get(subnet_id, subnet_epoch) {
             Ok(round) => {
                 let mut is_chosen_validator = false;

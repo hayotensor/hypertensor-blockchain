@@ -64,6 +64,7 @@ fn mandatory_reward_and_election_envelope_fits_the_hook_budget() {
 }
 
 fn seed_election_candidates(subnet_id: u32, candidates: &[u32]) {
+    super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
     SubnetNodeElectionSlots::<Test>::insert(subnet_id, candidates.to_vec());
     for (index, node) in candidates.iter().enumerate() {
         crate::NodeElectionSlotIndex::<Test>::insert(subnet_id, node, index as u32);
@@ -966,6 +967,7 @@ fn missing_proposal_threshold_crossing_persists_pending_marker_and_event() {
     new_test_ext().execute_with(|| {
         System::set_block_number(1);
         let subnet_id = 53;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let subnet_node_id = 1;
         insert_subnet_node(
             530,
@@ -1244,6 +1246,7 @@ fn more_than_four_threshold_crossings_withhold_without_redistribution() {
     new_test_ext().execute_with(|| {
         System::set_block_number(1);
         let subnet_id = 71;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let owner = account(710_000);
         let percentage_factor = Network::percentage_factor_as_u128();
         let minimum_reputation = test_percent(9, 10);
@@ -1401,6 +1404,7 @@ fn pending_proposer_forfeits_every_node_related_allocation_without_redistributio
     new_test_ext().execute_with(|| {
         System::set_block_number(1);
         let subnet_id = 72;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let proposer_node_id: u32 = 1;
         let healthy_node_ids = [2, 3];
         let owner = account(720_000);

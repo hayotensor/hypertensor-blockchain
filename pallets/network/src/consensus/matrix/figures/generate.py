@@ -19,9 +19,12 @@ from matplotlib.ticker import PercentFormatter
 import numpy as np
 
 Q = 10**18
-TOLERANCE = Q // 10
-MAX_GAIN = Q // 10
-MAX_LOSS = 3 * Q // 10
+ACCURACY_ERROR_THRESHOLD = Q // 2
+GAIN_MIN_ACCURACY = 9 * Q // 10
+GAIN_PEER_FACTOR = 95 * Q // 100
+ACCURACY_TOLERANCE = Q // 10
+MAX_GAIN = Q // 20
+MAX_LOSS = Q // 10
 MIN_REPUTATION = Q // 10
 ROOT = Path(__file__).resolve().parent
 COLORS = {"gain": "#047857", "loss": "#c2410c", "blue": "#2563eb", "purple": "#7c3aed", "ink": "#172033"}
@@ -46,21 +49,29 @@ def normalize(values):
     return shares
 
 
-def rates(distance, tolerance=TOLERANCE, maximum_gain=MAX_GAIN, maximum_loss=MAX_LOSS):
-    """Q18 rates, preserving the runtime's one-division quadratic rounding."""
-    if distance == 0:
-        return maximum_gain, 0
-    if distance < tolerance:
-        return maximum_gain * (tolerance - distance)**2 // tolerance**2, 0
-    if distance > tolerance:
-        return 0, maximum_loss * (distance - tolerance)**2 // (Q - tolerance)**2
+def thresholds(peer_median):
+    loss = max(0, peer_median - ACCURACY_TOLERANCE)
+    gain = max(GAIN_MIN_ACCURACY, GAIN_PEER_FACTOR * peer_median // Q, loss)
+    return gain, loss
+
+
+def rates(accuracy, cutoff, maximum_gain=MAX_GAIN, maximum_loss=MAX_LOSS):
+    """Linear Q18 rates with one division, matching the runtime's rounding."""
+    gain, loss = cutoff
+    if accuracy > gain:
+        return maximum_gain * (accuracy - gain) // (Q - gain), 0
+    if accuracy < loss:
+        return 0, maximum_loss * (loss - accuracy) // loss
     return 0, 0
 
 
-def next_reputation(previous, distance):
-    gain, loss = rates(distance)
+def next_reputation(previous, accuracy, cutoff, penalties=()):
+    gain, loss = rates(accuracy, cutoff)
     value = min(Q, previous + previous * gain // Q)
-    return value - value * loss // Q
+    value -= value * loss // Q
+    for penalty in penalties:
+        value -= value * penalty // Q
+    return max(value, previous - previous * MAX_LOSS // Q)
 
 
 def worked_example():
@@ -80,7 +91,9 @@ def worked_example():
             others = [v for v in stake if v != node and v != target]
             reference[target] = sum(stake[v] * rows[v][target] for v in others) // sum(stake[v] for v in others)
         references[node] = reference
-        accuracy[node] = Q - sum(abs(value - references[node][target]) for target, value in rows[node].items()) // len(reference)
+        errors = [abs(value - reference[target]) for target, value in rows[node].items()]
+        tau_squared = ACCURACY_ERROR_THRESHOLD**2
+        accuracy[node] = sum(Q * max(0, tau_squared - error**2) // tau_squared for error in errors) // len(reference)
     # Every node in this example has an external weighted assessment. The runtime
     # also includes assessed Active workers who do not submit rows (accuracy zero).
     eligible = [node for node in stake if any(stake[v] > 0 for v in rows if v != node)]
@@ -90,7 +103,7 @@ def worked_example():
     # Independent exact-rational checks for the worked example (within Q18 rounding).
     for node, expected in {"A": Fraction(11, 25), "B": Fraction(4, 5), "C": Fraction(11, 40)}.items():
         assert performance[node] == expected * Q
-    for node, expected in {"A": Fraction(9, 10), "B": Fraction(7, 10), "C": Fraction(4, 5)}.items():
+    for node, expected in {"A": Fraction(23, 25), "B": Fraction(3, 5), "C": Fraction(17, 25)}.items():
         assert abs(Fraction(accuracy[node], Q) - expected) <= Fraction(1, Q)
     assert sum(weight.values()) == Q
     return {"stake": stake, "rows": rows, "references": references, "performance": performance,
@@ -158,75 +171,71 @@ def emissions_figure(example, preview_dir):
 
 
 def rate_figure(preview_dir):
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5.0), layout="constrained")
-    for ax, end in zip(axes, [100, 15]):
-        distances = [i * Q // 1000 for i in range(end * 10 + 1)]
-        x = np.array(distances) / Q
-        y = np.array([(lambda r: r[0] - r[1])(rates(d)) / Q for d in distances])
-        ax.plot(x, y, color=COLORS["blue"], linewidth=2.5)
-        ax.fill_between(x, y, 0, where=y >= 0, color=COLORS["gain"], alpha=0.18)
-        ax.fill_between(x, y, 0, where=y <= 0, color=COLORS["loss"], alpha=0.16)
+    x = np.linspace(0, 1, 1001)
+    fig, axes = plt.subplots(1, 2, figsize=(12.2, 5.1), layout="constrained")
+    for median, color in [(Q, COLORS["blue"]), (9 * Q // 10, COLORS["purple"]), (3 * Q // 10, COLORS["loss"])]:
+        cutoff = thresholds(median)
+        y = np.array([(lambda pair: pair[0] - pair[1])(rates(round(a * Q), cutoff)) / Q for a in x])
+        for ax in axes:
+            ax.plot(x, y, color=color, linewidth=2.4,
+                    label=f"Peer median {median / Q:.0%}; loss < {cutoff[1] / Q:.0%}, gain > {cutoff[0] / Q:.0%}")
+            for boundary in cutoff:
+                ax.axvline(boundary / Q, color=color, linestyle="--", linewidth=0.8, alpha=0.6)
+    for ax in axes:
         ax.axhline(0, color="#64748b", linewidth=0.8)
-        ax.axvline(0.1, color="#64748b", linestyle="--", linewidth=1.2)
         ax.xaxis.set_major_formatter(PercentFormatter(1))
         ax.yaxis.set_major_formatter(PercentFormatter(1))
-        ax.set_xlabel("Disagreement d = 1 − accuracy")
-        ax.set_ylabel("Change as a fraction of current reputation")
+        ax.set_xlabel("Raw scoring accuracy")
+        ax.set_ylabel("Rate as a fraction of starting reputation")
         ax.grid(alpha=0.15)
-    axes[0].set_title("The complete reputation curve")
+        ax.legend(loc="upper left", fontsize=10)
+    axes[0].set_title("Linear accuracy gains and losses")
     axes[0].set_xlim(0, 1)
-    axes[0].set_ylim(-0.33, 0.13)
-    for d, label, xytext in [(0, "+10%", (0.05, 0.105)), (0.55, "−7.5%", (0.60, -0.07)), (1, "−30%", (0.79, -0.29))]:
-        gain, loss = rates(round(d * Q))
-        axes[0].plot(d, (gain - loss) / Q, "o", color=COLORS["blue"])
-        axes[0].annotate(label, (d, (gain - loss) / Q), xytext=xytext, arrowprops={"arrowstyle": "-", "color": "#64748b"})
-    axes[1].set_title("Close-up around the 10% tolerance")
-    axes[1].set_xlim(0, 0.15)
-    axes[1].set_ylim(-0.008, 0.12)
-    axes[1].annotate("5% disagreement\n→ +2.5% reputation", (0.05, 0.025), (0.064, 0.065), fontsize=11,
-                     arrowprops={"arrowstyle": "->", "color": "#64748b"})
-    axes[1].annotate("10%: no accuracy change", (0.1, 0), (0.035, 0.011), fontsize=10,
-                     arrowprops={"arrowstyle": "->", "color": "#64748b"})
-    save(fig, "reputation-rates", "Default tolerance 10%, maximum gain 10%, maximum loss 30%. Signed rates are fractions of current reputation; other penalties are excluded.", preview_dir)
+    axes[0].set_ylim(-0.11, 0.075)
+    axes[1].set_title("Close-up around the neutral bands")
+    axes[1].set_xlim(0.80, 1.005)
+    axes[1].set_ylim(-0.025, 0.075)
+    save(fig, "reputation-rates", "Losses start ten percentage points below the peer median. Gains require the greater of 90% accuracy and 95% of the peer median. Linear maximum gain 5%, maximum loss 10%. Service penalties excluded from this rate plot.", preview_dir)
 
 
 def history_figure(preview_dir):
     fig, ax = plt.subplots(figsize=(11.3, 5.6), layout="constrained")
-    cases = [(0, COLORS["gain"], "0% disagreement: +10% / round"),
-             (Q // 20, COLORS["blue"], "5% disagreement: +2.5% / round"),
-             (Q // 10, "#64748b", "10% disagreement: unchanged"),
-             (11 * Q // 20, "#d97706", "55% disagreement: −7.5% / round"),
-             (Q, COLORS["loss"], "100% disagreement: −30% / round")]
+    cutoff = thresholds(Q)
+    cases = [(Q, COLORS["gain"], "100% accuracy: +5% / round"),
+             (97 * Q // 100, COLORS["blue"], "97% accuracy: +2% / round"),
+             (95 * Q // 100, "#64748b", "95% accuracy: unchanged"),
+             (45 * Q // 100, "#d97706", "45% accuracy: −5% / round"),
+             (0, COLORS["loss"], "0% accuracy: −10% / round")]
     removals = {}
-    for distance, color, label in cases:
+    for accuracy, color, label in cases:
         history = [4 * Q // 5]
-        for _ in range(30):
+        for _ in range(45):
             if history[-1] < MIN_REPUTATION:
                 break
-            history.append(next_reputation(history[-1], distance))
+            history.append(next_reputation(history[-1], accuracy, cutoff))
         x = list(range(len(history)))
         y = [v / Q for v in history]
         ax.plot(x, y, color=color, linewidth=2.3, label=label,
-                linestyle="--" if distance == Q // 10 else "-")
+                linestyle="--" if cutoff[1] <= accuracy <= cutoff[0] else "-")
         if history[-1] < MIN_REPUTATION:
             ax.plot(x[-1], y[-1], marker="X", markersize=10, color=color)
             ax.annotate(f"Removal scheduled\nafter round {x[-1]}", (x[-1], y[-1]),
-                        (x[-1] - 2, y[-1] + 0.16), fontsize=10,
+                        (x[-1] - 4, y[-1] + 0.17), fontsize=10,
                         arrowprops={"arrowstyle": "->", "color": color})
-            removals[str(distance)] = x[-1]
+            removals[str(accuracy)] = x[-1]
     ax.axhline(0.1, color="#64748b", linewidth=1, linestyle=":")
     ax.text(0.4, 0.115, "Default minimum reputation: 10%", fontsize=10, color="#475569")
-    ax.set_title("Repeated qualifying rounds, starting at 80% reputation\nConstant disagreement; no other penalties; curves stop at removal", pad=14)
-    ax.set_xlabel("Completed rounds that qualify for reputation updates")
+    ax.set_title("Repeated qualifying rounds, starting at 80% reputation\nFixed perfect peer median; no service penalties; trajectories stop at removal", pad=14)
+    ax.set_xlabel("Completed rounds with usable accuracy evidence")
     ax.set_ylabel("Node reputation")
-    ax.set_xlim(0, 30)
+    ax.set_xlim(0, 45)
     ax.set_ylim(0, 1.07)
     ax.yaxis.set_major_formatter(PercentFormatter(1))
     ax.grid(alpha=0.15)
     ax.legend(loc="center right", fontsize=10, framealpha=0.97)
-    assert removals[str(Q)] == 6
-    assert removals[str(11 * Q // 20)] == 27
-    save(fig, "reputation-over-rounds", "Illustration with default parameters and minimum reputation. No other penalties, policy changes or pauses. Removal happens strictly below 10%; no subsequent reputation trajectory is projected.", preview_dir)
+    assert removals[str(0)] == 20
+    assert removals[str(45 * Q // 100)] == 41
+    save(fig, "reputation-over-rounds", "Illustration with default peer-relative loss tolerance and separate gain policy, fixed perfect peers, and a 10% removal minimum. No service penalties, policy changes or pauses; removal occurs strictly below the minimum.", preview_dir)
     return removals
 
 
@@ -234,19 +243,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preview-dir", type=Path)
     args = parser.parse_args()
-    for distance, expected in [(0, (Q // 10, 0)), (Q // 20, (Q // 40, 0)),
-                               (Q // 10, (0, 0)), (11 * Q // 20, (0, 3 * Q // 40)), (Q, (0, 3 * Q // 10))]:
-        assert rates(distance) == expected
-    assert rates(0, tolerance=0) == (Q // 10, 0)
+    cutoff = thresholds(Q)
+    assert cutoff == (95 * Q // 100, 90 * Q // 100)
+    assert thresholds(0) == (90 * Q // 100, 0)
+    assert rates(3 * Q // 10, thresholds(3 * Q // 10)) == (0, 0)
+    assert rates(0, thresholds(0)) == (0, 0)
+    examples = []
+    for accuracy, expected in [(Q, (Q // 20, 0)), (97 * Q // 100, (Q // 50, 0)),
+                               (95 * Q // 100, (0, 0)), (45 * Q // 100, (0, Q // 20)), (0, (0, Q // 10))]:
+        assert rates(accuracy, cutoff) == expected
+        examples.append({"accuracy": accuracy, "gain_rate": expected[0], "loss_rate": expected[1],
+                         "reputation_from_80_percent": next_reputation(4 * Q // 5, accuracy, cutoff)})
+    assert next_reputation(4 * Q // 5, Q, cutoff, [Q // 10]) == 756 * Q // 1000
+    assert next_reputation(4 * Q // 5, Q, cutoff, [Q // 10, Q // 10]) == 72 * Q // 100
     example = worked_example()
     scoring_figure(example, args.preview_dir)
     emissions_figure(example, args.preview_dir)
     rate_figure(args.preview_dir)
     removals = history_figure(args.preview_dir)
     payload = {"description": "Documentation examples, not benchmark measurements", "q18": Q,
-               "parameters": {"reputation_tolerance": TOLERANCE, "max_reputation_increase": MAX_GAIN,
+               "parameters": {"accuracy_error_threshold": ACCURACY_ERROR_THRESHOLD},
+               "reputation": {"reputation_gain_min_accuracy": GAIN_MIN_ACCURACY, "reputation_gain_peer_factor": GAIN_PEER_FACTOR,
+                              "reputation_accuracy_tolerance": ACCURACY_TOLERANCE,
+                              "max_reputation_increase": MAX_GAIN,
                               "max_reputation_decrease": MAX_LOSS, "minimum_reputation": MIN_REPUTATION},
-               "worked_example": example, "illustrative_removal_rounds": removals}
+               "worked_example": example, "reputation_examples_with_perfect_peers": examples,
+               "illustrative_removal_rounds_by_accuracy": removals}
     (ROOT / "examples.json").write_text(json.dumps(payload, indent=2) + "\n")
     for node in example["stake"]:
         print(node, {key: round(example[key][node] * 100 / Q, 6) for key in ["performance", "accuracy", "accuracy_share", "performance_share", "weight"]})

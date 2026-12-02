@@ -1,6 +1,6 @@
 use super::mock::*;
 use crate::inflation::Inflation;
-use crate::{MaxSubnetNodes, MaxSubnets, TotalAdmittedNodes};
+use crate::{MaxAttestationSubnetNodes, MaxSubnets, TotalAdmittedNodes};
 
 const TOKEN: u128 = 1_000_000_000_000_000_000;
 
@@ -89,12 +89,12 @@ fn epoch_emissions_are_independent_of_subnet_node_utilization() {
         let expected = Network::get_epoch_emissions(epoch);
 
         MaxSubnets::<Test>::put(0);
-        MaxSubnetNodes::<Test>::put(0);
+        MaxAttestationSubnetNodes::<Test>::put(0);
         TotalAdmittedNodes::<Test>::put(0);
         assert_eq!(Network::get_epoch_emissions(epoch), expected);
 
         MaxSubnets::<Test>::put(u32::MAX);
-        MaxSubnetNodes::<Test>::put(u32::MAX);
+        MaxAttestationSubnetNodes::<Test>::put(u32::MAX);
         TotalAdmittedNodes::<Test>::put(u32::MAX);
         assert_eq!(Network::get_epoch_emissions(epoch), expected);
     });

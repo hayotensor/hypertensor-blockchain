@@ -212,24 +212,24 @@ L 439.880229 54.792623
    <g id="patch_3">
     <path d="M 74.282241 318.998582 
 L 120.366021 318.998582 
-L 120.366021 177.459676 
-L 74.282241 177.459676 
+L 120.366021 161.161256 
+L 74.282241 161.161256 
 z
 " clip-path="url(#pcc74796c62)" style="fill: #2563eb"/>
    </g>
    <g id="patch_4">
     <path d="M 202.292741 318.998582 
 L 248.376521 318.998582 
-L 248.376521 208.912766 
-L 202.292741 208.912766 
+L 248.376521 216.061196 
+L 202.292741 216.061196 
 z
 " clip-path="url(#pcc74796c62)" style="fill: #2563eb"/>
    </g>
    <g id="patch_5">
     <path d="M 330.303241 318.998582 
 L 376.387021 318.998582 
-L 376.387021 193.186221 
-L 330.303241 193.186221 
+L 376.387021 202.336211 
+L 330.303241 202.336211 
 z
 " clip-path="url(#pcc74796c62)" style="fill: #2563eb"/>
    </g>
@@ -477,48 +477,48 @@ L 865.19952 54.792623
    <g id="patch_15">
     <path d="M 499.601532 318.998582 
 L 599.083978 318.998582 
-L 599.083978 248.229129 
-L 499.601532 248.229129 
+L 599.083978 240.079919 
+L 499.601532 240.079919 
 z
 " clip-path="url(#p944bc1dc9a)" style="fill: #2563eb"/>
    </g>
    <g id="patch_16">
     <path d="M 623.954589 318.998582 
 L 723.437035 318.998582 
-L 723.437035 263.955674 
-L 623.954589 263.955674 
+L 723.437035 267.529889 
+L 623.954589 267.529889 
 z
 " clip-path="url(#p944bc1dc9a)" style="fill: #2563eb"/>
    </g>
    <g id="patch_17">
     <path d="M 748.307646 318.998582 
 L 847.790092 318.998582 
-L 847.790092 256.092402 
-L 748.307646 256.092402 
+L 847.790092 260.667397 
+L 748.307646 260.667397 
 z
 " clip-path="url(#p944bc1dc9a)" style="fill: #2563eb"/>
    </g>
    <g id="patch_18">
-    <path d="M 499.601532 248.229129 
-L 599.083978 248.229129 
-L 599.083978 193.419783 
-L 499.601532 193.419783 
+    <path d="M 499.601532 240.079919 
+L 599.083978 240.079919 
+L 599.083978 185.270574 
+L 499.601532 185.270574 
 z
 " clip-path="url(#p944bc1dc9a)" style="fill: #7c3aed"/>
    </g>
    <g id="patch_19">
-    <path d="M 623.954589 263.955674 
-L 723.437035 263.955674 
-L 723.437035 164.302319 
-L 623.954589 164.302319 
+    <path d="M 623.954589 267.529889 
+L 723.437035 267.529889 
+L 723.437035 167.876533 
+L 623.954589 167.876533 
 z
 " clip-path="url(#p944bc1dc9a)" style="fill: #7c3aed"/>
    </g>
    <g id="patch_20">
-    <path d="M 748.307646 256.092402 
-L 847.790092 256.092402 
-L 847.790092 221.836561 
-L 748.307646 221.836561 
+    <path d="M 748.307646 260.667397 
+L 847.790092 260.667397 
+L 847.790092 226.411556 
+L 748.307646 226.411556 
 z
 " clip-path="url(#p944bc1dc9a)" style="fill: #7c3aed"/>
    </g>
@@ -533,13 +533,13 @@ L 865.19952 318.998582
 " style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_29">
-    <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="549.342755" y="187.758227" transform="rotate(-0 549.342755 187.758227)">33.27%</text>
+    <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="549.342755" y="179.609017" transform="rotate(-0 549.342755 179.609017)">35.43%</text>
    </g>
    <g id="text_30">
-    <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="673.695812" y="158.640762" transform="rotate(-0 673.695812 158.640762)">40.99%</text>
+    <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="673.695812" y="162.214977" transform="rotate(-0 673.695812 162.214977)">40.04%</text>
    </g>
    <g id="text_31">
-    <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="798.048869" y="216.175004" transform="rotate(-0 798.048869 216.175004)">25.74%</text>
+    <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="798.048869" y="220.749999" transform="rotate(-0 798.048869 220.749999)">24.53%</text>
    </g>
    <g id="text_32">
     <text style="font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="673.695812" y="18.597656" transform="rotate(-0 673.695812 18.597656)">Blend into the final emission share</text>

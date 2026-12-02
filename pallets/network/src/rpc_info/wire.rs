@@ -504,6 +504,10 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         subnet_epoch: u32,
     ) -> Result<Option<rpc::ConsensusRoundInfo>, rpc::NetworkQueryError> {
+        // Removed subnets retain readable history; a live Matrix subnet has no Attestation round.
+        if Self::is_matrix_subnet(subnet_id) {
+            return Ok(None);
+        }
         let Some(round) = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch) else {
             return Ok(None);
         };
@@ -648,7 +652,8 @@ impl<T: Config> Pallet<T> {
         // A short global pause may resume in the same local epoch. Its historical election and
         // proposal remain queryable, but must no longer advertise actionable consensus work.
         let actionable_epoch = current_epoch.filter(|epoch| {
-            !NetworkPaused::<T>::get()
+            subnet.consensus_mechanism == ConsensusMechanism::Attestation
+                && !NetworkPaused::<T>::get()
                 && !Self::consensus_round_precedes_network_resume(subnet_id, *epoch)
         });
         let elected_validator_subnet_node_id = actionable_epoch.and_then(|epoch| {

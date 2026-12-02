@@ -2,6 +2,31 @@
 
 Date: 2026-08-30
 
+## Matrix hybrid reputation (2026-12-01)
+
+Active Matrix reputation uses a linear gain/loss rule around a hybrid raw-accuracy
+threshold. The benchmark sorts at most 64 usable scorers once, then looks up each
+median with that scorer excluded. A starting-reputation loss budget caps the final
+result after service penalties. The configuration replaces one u128 tolerance and
+two u32 exponents with two u128 values, growing each round snapshot by 8 bytes.
+The reputation power/exponentiation helper is removed. The added
+`capacity_matrix_reputation_cap` fixture exercises full-roster gains, both service
+penalties, capped losses, reputation writes, credits, and the next round snapshot.
+The capacity runner includes this case by default; the analyzer requires it and
+includes its time and proof costs when determining the mandatory-slot bound.
+Historical capacity timings predate this rule; fixture tests do not recalibrate
+the provisional production reservations.
+
+## Matrix quadratic scoring accuracy (2026-12-01)
+
+Per-target accuracy now uses `max(0, 1 - (error / τ)²)` before averaging over
+comparable assessments. The global `accuracy_error_threshold` defaults to Q18 0.5
+and adds 16 bytes to `MatrixParameters` and each round snapshot. Settlement squares
+τ once per calculation; each error below τ adds bounded U256 multiplication and
+one division, while errors at or beyond τ contribute zero. There is no soft tail.
+The 64-node bound and provisional weight reservations are unchanged. Historical
+capacity timings predate this curve and do not calibrate its computation cost.
+
 ## Network-wide Matrix governance (2026-11-26)
 
 Matrix policy is a single global storage value updated immediately through the
@@ -50,6 +75,27 @@ capacity scenario is replaced with accepted sparse-stake and no-scores scenarios
 the capacity runner/analyzer now expect these scenarios. Historical raw results
 and generated weights are unchanged. The historical campaigns below predate these
 changes; fresh Wasm calibration is still required before increasing the 64-node cap.
+
+## Matrix owner reputation policy (2026-12-01)
+
+Matrix algorithm and reputation parameters now have separate types and authorities.
+Owner updates and collective bound/configuration updates use the existing provisional
+Matrix dispatch envelope. Opening a round reads one subnet schedule and global bounds;
+its explicit database allowance grows by two reads. Splitting the snapshot fields
+does not increase its encoded parameter bytes. Removing a subnet clears one additional
+schedule key, included in cleanup write accounting. Runtime and capacity fixture tests
+exercise these paths but do not recalibrate the provisional execution/proof weights.
+
+## Matrix peer-relative reputation tolerance (2026-12-01)
+
+Accuracy reputation now computes separate gain and loss cutoffs from the same
+single peer sort. The new Q18 `reputation_accuracy_tolerance` adds 16 bytes to
+`MatrixParameters`, each round snapshot, and the native configuration call/event.
+The minimum accuracy and peer factor are explicitly named for gains. Cutoff
+calculation adds bounded subtraction/max operations and one extra u128 per
+in-memory threshold; storage writes and removal staging are unchanged. Existing
+Matrix weights remain provisional. Capacity fixture tests validate execution and
+configured envelopes, not a new timing/proof calibration of this policy.
 
 ## Matrix accuracy reputation (2026-11-26)
 
@@ -652,3 +698,44 @@ accounting correction.
 See the [measurement audit](../../.maintain/election-snapshot-audit.md) for exact
 commands, artifact paths, Wasm hashes, capacity measurements, extrinsic headroom,
 merge safeguards, and the pruning finding.
+
+## Consensus-specific node limits (2026-12-01)
+
+`MaxAttestationSubnetNodes` (default 256) and `MaxMatrixSubnetNodes` (default 64)
+replace the shared operational maximum and the Matrix algorithm's population fields.
+`MinSubnetNodes` is shared, defaults to 3, and governance cannot lower it below 3.
+The collective's `set_subnet_node_limits` validates and writes all three together.
+Its existing weight envelope includes an additional database write and conservative
+4 KiB proof allowance for the Matrix storage key. Subnet registration reserves two
+additional reads and 8 KiB proof for mechanism-cap validation. Matrix slot reservation
+includes the additional universal-minimum read. These are provisional additions,
+not regenerated hardware measurements.
+
+Queue maintenance reads the mechanism-specific cap using the already-loaded subnet
+record in the slot path. The standalone queue helper charges one additional subnet
+read; the final-write reservation test includes that read. Runtime encoding/weight
+ceilings remain 512 shared nodes and 64 Matrix nodes. Operational reductions affect
+admissions, without reducing the encoding bound for stored score rows or open rounds.
+The research runner lifts `NetworkMaxMatrixSubnetNodesUpperBound` only in its isolated
+runtime checkout; fixtures set `MaxMatrixSubnetNodes` to the tested population.
+
+The owner mechanism-update call and its contract selector have been removed.
+
+The independent collective setters `set_max_attestation_subnet_nodes` and
+`set_max_matrix_subnet_nodes` each validate against the current shared minimum and
+update only their own cap. They conservatively reuse the combined setter's weight
+envelope plus one database read and 4 KiB proof for the minimum lookup. Separate
+benchmark fixtures verify both operations; these allowances are not hardware calibration.
+## Consensus mechanism isolation
+
+Mechanism checks add bounded `SubnetsData` reads to owner updates, Attestation
+submission/election/settlement/penalty helpers, Matrix settlement, and voluntary
+node exit. Dispatch and hook reservations add the existing lifecycle read envelope;
+the activation identity scan reserves the full bounded election envelope. The
+direct operational helper selects the Matrix envelope for Matrix round opening.
+Queue admission also reserves the actual subnet/lifecycle, population, and
+mechanism-cap reads for every attempted admission. Bootstrap registration charges
+the same helper envelope. The queue caller can no longer supply a mechanism.
+These are conservative additions to existing measured weights, not new hardware
+benchmark measurements. Benchmark smoke tests and the runtime capacity tests must
+continue to cover these paths before reducing any reservation.

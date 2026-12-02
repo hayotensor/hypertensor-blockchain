@@ -15,8 +15,45 @@
 
 use super::*;
 use frame_support::pallet_prelude::DispatchError;
+use frame_support::weights::Weight;
 
 impl<T: Config> Pallet<T> {
+    pub(crate) fn consensus_node_capacity(mechanism: ConsensusMechanism) -> u32 {
+        match mechanism {
+            ConsensusMechanism::Attestation => MaxAttestationSubnetNodes::<T>::get(),
+            ConsensusMechanism::Matrix => MaxMatrixSubnetNodes::<T>::get(),
+        }
+    }
+
+    pub(crate) fn subnet_node_capacity(subnet_id: u32) -> u32 {
+        SubnetsData::<T>::get(subnet_id)
+            .map(|subnet| Self::consensus_node_capacity(subnet.consensus_mechanism))
+            .unwrap_or(0)
+    }
+
+    /// Mechanism/lifecycle lookup plus admitted-population and capacity storage reads.
+    pub(crate) fn admission_capacity_read_weight() -> Weight {
+        Self::subnet_lifecycle_read_weight()
+            .saturating_add(T::DbWeight::get().reads(2))
+            .saturating_add(Weight::from_parts(0, 8_192))
+    }
+
+    pub(crate) fn ensure_consensus_mechanism_supported(
+        mechanism: ConsensusMechanism,
+    ) -> DispatchResult {
+        if mechanism == ConsensusMechanism::Matrix {
+            ensure!(
+                T::EpochLength::get() >= 2,
+                Error::<T>::InvalidMatrixEpochLength
+            );
+        }
+        ensure!(
+            MinSubnetNodes::<T>::get() <= Self::consensus_node_capacity(mechanism),
+            Error::<T>::MaxSubnetNodes
+        );
+        Ok(())
+    }
+
     pub fn get_available_subnet_slot() -> Result<u32, DispatchError> {
         let epoch_length = T::EpochLength::get();
         // Network-wide hook work owns the leading designated slots; subnet work may only use the
@@ -351,19 +388,36 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn can_subnet_be_active(subnet_id: u32) -> (bool, Option<SubnetRemovalReason>) {
+        let Some(subnet) = SubnetsData::<T>::get(subnet_id) else {
+            return (false, None);
+        };
         if SubnetReputation::<T>::get(subnet_id) < MinSubnetReputation::<T>::get() {
             return (false, Some(SubnetRemovalReason::MinReputation));
         }
 
-        // Matrix requires at least three admitted nodes even if the network minimum
-        // is lowered. Attestation keeps the network minimum unchanged.
-        let mut minimum_nodes = MinSubnetNodes::<T>::get();
-        if Self::is_matrix_subnet(subnet_id) {
-            minimum_nodes = minimum_nodes.max(MatrixConfig::<T>::get().min_nodes);
-        }
+        // Both consensus mechanisms use the same admitted-node minimum.
+        let minimum_nodes = MinSubnetNodes::<T>::get();
         // In registration, this equals total electable nodes.
         if TotalAdmittedSubnetNodes::<T>::get(subnet_id) < minimum_nodes {
             return (false, Some(SubnetRemovalReason::MinSubnetNodes));
+        }
+
+        if subnet.consensus_mechanism == ConsensusMechanism::Attestation {
+            let mut identities = BTreeSet::new();
+            for node in Self::effective_consensus_validator_ids(subnet_id)
+                .into_iter()
+                .take(T::MaxSubnetNodesUpperBound::get() as usize)
+            {
+                if let Some(validator) = SubnetNodeValidatorId::<T>::get(subnet_id, node) {
+                    identities.insert(validator);
+                }
+                if identities.len() >= Self::MIN_CONSENSUS_VALIDATOR_IDENTITIES as usize {
+                    break;
+                }
+            }
+            if !Self::has_minimum_consensus_validator_identity_set(identities.len() as u32) {
+                return (false, Some(SubnetRemovalReason::MinValidatorIdentities));
+            }
         }
 
         let subnet_delegate_stake_balance = TotalSubnetDelegateStakeBalance::<T>::get(subnet_id);

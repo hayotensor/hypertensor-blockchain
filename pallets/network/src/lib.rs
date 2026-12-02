@@ -319,6 +319,11 @@ pub mod pallet {
         #[pallet::constant]
         type MaxSubnetNodesUpperBound: Get<u32>;
 
+        /// Stable encoding and benchmark ceiling for Matrix rosters and score rows.
+        /// Governance changes the operational cap through MaxMatrixSubnetNodes.
+        #[pallet::constant]
+        type MaxMatrixSubnetNodesUpperBound: Get<u32>;
+
         /// Hard cumulative ceiling on all subnet nodes owned by one validator identity.
         ///
         /// Besides limiting protocol concentration, this bounds validator-wide storage values and
@@ -717,7 +722,17 @@ pub mod pallet {
         CollectiveRemoveOverwatchNode(u32),
         SetMinSubnetRegistrationEpochs(u32),
         SetSubnetRegistrationEpochs(u32),
-        SetMinMaxSubnetNodes(u32, u32),
+        SubnetNodeLimitsUpdated {
+            min: u32,
+            max_attestation: u32,
+            max_matrix: u32,
+        },
+        MaxAttestationSubnetNodesUpdated {
+            value: u32,
+        },
+        MaxMatrixSubnetNodesUpdated {
+            value: u32,
+        },
         SetTxRateLimit(u32),
 
         // Consensus / Validation and Attestation
@@ -1033,12 +1048,17 @@ pub mod pallet {
             balance: u128,
             reason: SwapRefundReason,
         },
-        ConsensusMechanismSelected {
-            subnet_id: u32,
-            mechanism: ConsensusMechanism,
-        },
         MatrixConfigUpdated {
             parameters: MatrixParameters,
+        },
+        MatrixReputationBoundsUpdated {
+            bounds: MatrixReputationBounds,
+        },
+        MatrixReputationUpdateScheduled {
+            subnet_id: u32,
+            owner: T::AccountId,
+            reputation: MatrixReputation,
+            effective_subnet_epoch: u32,
         },
         MatrixRoundOpened {
             subnet_id: u32,
@@ -1372,6 +1392,8 @@ pub mod pallet {
         /// The active node election index is missing or disagrees with its slot vector.
         InvalidNodeElectionSlotIndex,
         InvalidConsensusMechanism,
+        InvalidMatrixReputationBounds,
+        MatrixReputationOutOfBounds,
         InvalidMatrixEpochLength,
         InvalidMatrixScores,
         MatrixRoundNotFound,
@@ -2391,6 +2413,8 @@ pub mod pallet {
         EnactmentPeriod,
         MaxSubnets,
         Owner,
+        /// Attestation activation requires three distinct eligible validator identities.
+        MinValidatorIdentities,
     }
 
     /// Internal result of a weight-guarded preliminary subnet-removal attempt.
@@ -3038,10 +3062,14 @@ pub mod pallet {
     }
 
     /// This type value is referenced in:
-    /// - MaxSubnetNodes
+    /// - MaxAttestationSubnetNodes
     #[pallet::type_value]
-    pub fn DefaultMaxSubnetNodes() -> u32 {
+    pub fn DefaultMaxAttestationSubnetNodes() -> u32 {
         256
+    }
+    #[pallet::type_value]
+    pub fn DefaultMaxMatrixSubnetNodes() -> u32 {
+        64
     }
     /// This type value is referenced in:
     /// - SubnetMinStakeBalance
@@ -3980,10 +4008,17 @@ pub mod pallet {
     #[pallet::storage]
     pub type MinSubnetNodes<T> = StorageValue<_, u32, ValueQuery, DefaultMinSubnetNodes>;
 
-    /// Maximim nodes in a subnet at any given time
+    /// Maximum admitted nodes in an Attestation subnet; queued nodes have a separate limit.
     #[pallet::storage]
-    #[pallet::getter(fn max_subnet_nodes)]
-    pub type MaxSubnetNodes<T> = StorageValue<_, u32, ValueQuery, DefaultMaxSubnetNodes>;
+    #[pallet::getter(fn max_attestation_subnet_nodes)]
+    pub type MaxAttestationSubnetNodes<T> =
+        StorageValue<_, u32, ValueQuery, DefaultMaxAttestationSubnetNodes>;
+
+    /// Maximum admitted nodes in a Matrix subnet; queued nodes have a separate limit.
+    #[pallet::storage]
+    #[pallet::getter(fn max_matrix_subnet_nodes)]
+    pub type MaxMatrixSubnetNodes<T> =
+        StorageValue<_, u32, ValueQuery, DefaultMaxMatrixSubnetNodes>;
 
     /// Min ChurnLimit a subnet can set
     #[pallet::storage]
@@ -4883,22 +4918,30 @@ pub mod pallet {
     pub fn DefaultMatrixConfig<T: Config>() -> MatrixParameters {
         MatrixParameters {
             accuracy_weight: PERCENTAGE_FACTOR_U128 / 2,
-            reputation_tolerance: PERCENTAGE_FACTOR_U128 / 10,
-            max_reputation_decrease: 3 * PERCENTAGE_FACTOR_U128 / 10,
-            max_reputation_increase: PERCENTAGE_FACTOR_U128 / 10,
-            reputation_increase_exponent: 2,
-            reputation_decrease_exponent: 2,
+            accuracy_error_threshold: PERCENTAGE_FACTOR_U128 / 2,
             commit_phase_percentage: PERCENTAGE_FACTOR_U128 / 2,
-            performance_threshold: 0,
-            probation_promotion_reputation: PERCENTAGE_FACTOR_U128,
-            min_nodes: MATRIX_MIN_NODES,
-            max_nodes: MATRIX_MAX_NODES,
+            validator_node_count_decay: PERCENTAGE_FACTOR_U128,
+            validator_stake_weight_power: PERCENTAGE_FACTOR_U128,
         }
     }
-    /// Network-wide Matrix policy. Governance writes immediately; rounds snapshot it at opening.
+    /// Network-wide Matrix algorithm. Governance writes immediately; rounds snapshot at opening.
     #[pallet::storage]
     pub type MatrixConfig<T: Config> =
         StorageValue<_, MatrixParameters, ValueQuery, DefaultMatrixConfig<T>>;
+
+    #[pallet::type_value]
+    pub fn DefaultMatrixReputationBounds() -> MatrixReputationBounds {
+        MatrixReputationBounds::default()
+    }
+    /// Collective limits, enforced for owner updates and each newly opened round.
+    #[pallet::storage]
+    pub type MatrixReputationLimits<T> =
+        StorageValue<_, MatrixReputationBounds, ValueQuery, DefaultMatrixReputationBounds>;
+
+    /// Requested current/pending owner policy. Round opening clamps to collective limits.
+    #[pallet::storage]
+    pub type SubnetMatrixReputation<T> =
+        StorageMap<_, Identity, u32, MatrixReputationSchedule, ValueQuery>;
 
     #[pallet::storage]
     pub type MatrixRounds<T> =
@@ -4925,7 +4968,7 @@ pub mod pallet {
             NMapKey<Identity, u32>,
             NMapKey<Identity, u32>,
         ),
-        MatrixScores,
+        MatrixScores<T>,
         OptionQuery,
     >;
 
@@ -6308,7 +6351,9 @@ pub mod pallet {
         /// * `subnet_data` - Registration data including the required consensus mechanism.
         ///
         #[pallet::call_index(6)]
-        #[pallet::weight(T::WeightInfo::register_subnet())]
+        #[pallet::weight(T::WeightInfo::register_subnet()
+            .saturating_add(T::DbWeight::get().reads(2))
+            .saturating_add(Weight::from_parts(0, 2 * 4_096)))]
         pub fn register_subnet(
             origin: OriginFor<T>,
             max_cost: u128,
@@ -6337,6 +6382,8 @@ pub mod pallet {
         #[pallet::call_index(7)]
         #[pallet::weight(
             T::WeightInfo::activate_subnet()
+                // Bound the distinct-identity readiness scan by the full election envelope.
+                .saturating_add(Pallet::<T>::attestation_election_weight(T::MaxSubnetNodesUpperBound::get()))
                 .saturating_add(Pallet::<T>::subnet_residual_metadata_cleanup_weight(*subnet_id))
                 .saturating_add(
                 Pallet::<T>::pending_node_removal_marker_clear_weight()
@@ -6676,6 +6723,7 @@ pub mod pallet {
         #[pallet::call_index(44)]
         #[pallet::weight(
             T::WeightInfo::register_subnet_node()
+                .saturating_add(Pallet::<T>::admission_capacity_read_weight())
                 .max(T::WeightInfo::register_subnet_node_immediate())
                 .saturating_add(T::WeightInfo::clean_validator_subnet_nodes())
         )]
@@ -6948,6 +6996,7 @@ pub mod pallet {
             T::WeightInfo::remove_subnet_node().saturating_add(
                 Pallet::<T>::remove_subnet_node_branch_weight(*subnet_id, *subnet_node_id)
             ).saturating_add(T::WeightInfo::clean_validator_subnet_nodes())
+                .saturating_add(Pallet::<T>::subnet_lifecycle_read_weight())
                 .saturating_add(Pallet::<T>::pending_node_removal_marker_clear_weight())
                 .saturating_add(
                     Pallet::<T>::pending_node_cleanup_dispatch_weight(
@@ -7456,7 +7505,7 @@ pub mod pallet {
         #[pallet::call_index(70)]
         #[pallet::weight(
             T::WeightInfo::attest()
-                .saturating_add(Pallet::<T>::subnet_lifecycle_read_weight())
+                .saturating_add(Pallet::<T>::subnet_lifecycle_read_weight().saturating_mul(2))
                 .saturating_add(
                     Pallet::<T>::pending_node_cleanup_dispatch_weight(*subnet_id, *subnet_node_id)
                 )
@@ -8030,11 +8079,19 @@ pub mod pallet {
             Self::do_set_overwatch_min_stake_balance(value)
         }
 
+        /// Set the shared node minimum and each mechanism's independent admission cap.
+        /// The minimum is at least three and no greater than either cap. Existing nodes
+        /// and open rounds remain valid when a cap is lowered.
         #[pallet::call_index(132)]
-        #[pallet::weight(T::WeightInfo::set_min_max_subnet_node())]
-        pub fn set_min_max_subnet_node(origin: OriginFor<T>, min: u32, max: u32) -> DispatchResult {
+        #[pallet::weight(T::WeightInfo::set_subnet_node_limits())]
+        pub fn set_subnet_node_limits(
+            origin: OriginFor<T>,
+            min: u32,
+            max_attestation: u32,
+            max_matrix: u32,
+        ) -> DispatchResult {
             T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_min_max_subnet_node(min, max)
+            Self::do_set_subnet_node_limits(min, max_attestation, max_matrix)
         }
 
         #[pallet::call_index(133)]
@@ -8327,7 +8384,8 @@ pub mod pallet {
         }
 
         #[pallet::call_index(169)]
-        #[pallet::weight(T::WeightInfo::owner_update_reputation_factors())]
+        #[pallet::weight(T::WeightInfo::owner_update_reputation_factors()
+            .saturating_add(Pallet::<T>::subnet_lifecycle_read_weight()))]
         pub fn owner_update_reputation_factors(
             origin: OriginFor<T>,
             subnet_id: u32,
@@ -8338,7 +8396,8 @@ pub mod pallet {
         }
 
         #[pallet::call_index(170)]
-        #[pallet::weight(T::WeightInfo::owner_update_consensus_validator_node_count_decay())]
+        #[pallet::weight(T::WeightInfo::owner_update_consensus_validator_node_count_decay()
+            .saturating_add(Pallet::<T>::subnet_lifecycle_read_weight()))]
         pub fn owner_update_consensus_validator_node_count_decay(
             origin: OriginFor<T>,
             subnet_id: u32,
@@ -8396,7 +8455,8 @@ pub mod pallet {
         }
 
         #[pallet::call_index(179)]
-        #[pallet::weight(T::WeightInfo::owner_update_consensus_validator_stake_weight_power())]
+        #[pallet::weight(T::WeightInfo::owner_update_consensus_validator_stake_weight_power()
+            .saturating_add(Pallet::<T>::subnet_lifecycle_read_weight()))]
         pub fn owner_update_consensus_validator_stake_weight_power(
             origin: OriginFor<T>,
             subnet_id: u32,
@@ -8498,20 +8558,7 @@ pub mod pallet {
             Self::do_set_subnet_net_flow_k(value)
         }
 
-        /// Select a consensus mechanism while the subnet is Registered.
-        #[pallet::call_index(188)]
-        #[pallet::weight(Pallet::<T>::matrix_submission_weight())]
-        pub fn owner_set_consensus_mechanism(
-            origin: OriginFor<T>,
-            subnet_id: u32,
-            mechanism: ConsensusMechanism,
-        ) -> DispatchResult {
-            let owner = ensure_signed(origin)?;
-            Self::is_paused()?;
-            Self::do_owner_set_consensus_mechanism(owner, subnet_id, mechanism)
-        }
-
-        /// Set network-wide Matrix policy immediately. Open rounds retain their snapshots.
+        /// Set network-wide Matrix algorithm parameters. Open rounds retain their snapshots.
         #[pallet::call_index(189)]
         #[pallet::weight(Pallet::<T>::matrix_submission_weight())]
         pub fn set_matrix_config(
@@ -8551,7 +8598,7 @@ pub mod pallet {
             subnet_id: u32,
             subnet_epoch: u32,
             subnet_node_id: u32,
-            scores: MatrixScores,
+            scores: MatrixScores<T>,
             salt: [u8; 32],
         ) -> DispatchResultWithPostInfo {
             let hotkey = ensure_signed(origin)?;
@@ -8564,6 +8611,53 @@ pub mod pallet {
                 scores,
                 salt,
             )
+        }
+
+        /// Schedule this subnet's Matrix reputation policy within collective limits.
+        #[pallet::call_index(192)]
+        #[pallet::weight(Pallet::<T>::matrix_submission_weight())]
+        pub fn owner_set_matrix_reputation(
+            origin: OriginFor<T>,
+            subnet_id: u32,
+            reputation: MatrixReputation,
+        ) -> DispatchResult {
+            let owner = ensure_signed(origin)?;
+            Self::is_paused()?;
+            Self::do_owner_set_matrix_reputation(owner, subnet_id, reputation)
+        }
+
+        /// Set inclusive owner-policy limits. New rounds enforce them; open rounds stay frozen.
+        #[pallet::call_index(193)]
+        #[pallet::weight(Pallet::<T>::matrix_submission_weight())]
+        pub fn set_matrix_reputation_bounds(
+            origin: OriginFor<T>,
+            bounds: MatrixReputationBounds,
+        ) -> DispatchResult {
+            T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
+            Self::do_set_matrix_reputation_bounds(bounds)
+        }
+
+        /// Set only the Attestation admission cap, between the shared minimum and runtime ceiling.
+        #[pallet::call_index(194)]
+        #[pallet::weight(T::WeightInfo::set_subnet_node_limits()
+            .saturating_add(T::DbWeight::get().reads(1))
+            .saturating_add(Weight::from_parts(0, 4_096)))]
+        pub fn set_max_attestation_subnet_nodes(
+            origin: OriginFor<T>,
+            value: u32,
+        ) -> DispatchResult {
+            T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
+            Self::do_set_max_attestation_subnet_nodes(value)
+        }
+
+        /// Set only the Matrix admission cap, between the shared minimum and runtime ceiling.
+        #[pallet::call_index(195)]
+        #[pallet::weight(T::WeightInfo::set_subnet_node_limits()
+            .saturating_add(T::DbWeight::get().reads(1))
+            .saturating_add(Weight::from_parts(0, 4_096)))]
+        pub fn set_max_matrix_subnet_nodes(origin: OriginFor<T>, value: u32) -> DispatchResult {
+            T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
+            Self::do_set_max_matrix_subnet_nodes(value)
         }
     }
 
@@ -8618,8 +8712,8 @@ pub mod pallet {
         ///
         /// ## 6. Initial Node Operators (Whitelist)
         ///
-        /// - **Minimum Count**: Attestation requires `MinSubnetNodes` validator identities;
-        ///   Matrix requires enough node allowances for `max(3, MinSubnetNodes)` nodes,
+        /// - **Minimum Count**: Attestation requires three validator identities and enough node allowances;
+        ///   Matrix requires enough node allowances for `MinSubnetNodes` nodes,
         ///   which may belong to a single validator identity
         /// - **Registration Slots**: Each coldkey must be allocated at least 1 registration slot
         /// - During registration period, only these coldkeys can register nodes
@@ -8725,7 +8819,6 @@ pub mod pallet {
             Self::ensure_subnet_registration_metadata_bounded(&subnet_registration_data)?;
             Self::ensure_consensus_mechanism_supported(
                 subnet_registration_data.consensus_mechanism,
-                0,
             )?;
 
             // Ensure name is unique
@@ -8802,31 +8895,23 @@ pub mod pallet {
                 Error::<T>::InvalidMinDelegateStakePercentage
             );
 
-            // Matrix counts node registration slots, not distinct validator identities.
-            // Attestation retains its existing minimum validator-map cardinality.
-            let initial_count = if subnet_registration_data.consensus_mechanism
+            // Node population and Attestation identity quorum are separate requirements.
+            let initial_node_slots = subnet_registration_data
+                .initial_validators
+                .values()
+                .fold(0u32, |total, slots| total.saturating_add(*slots));
+            let enough_identities = subnet_registration_data.consensus_mechanism
                 == ConsensusMechanism::Matrix
-            {
-                subnet_registration_data
-                    .initial_validators
-                    .values()
-                    .fold(0u32, |total, slots| total.saturating_add(*slots))
-            } else {
-                subnet_registration_data.initial_validators.len() as u32
-            };
-            let minimum_initial_count = if subnet_registration_data.consensus_mechanism
-                == ConsensusMechanism::Matrix
-            {
-                MinSubnetNodes::<T>::get().max(MatrixConfig::<T>::get().min_nodes)
-            } else {
-                MinSubnetNodes::<T>::get()
-            };
+                || Self::has_minimum_consensus_validator_identity_set(
+                    subnet_registration_data.initial_validators.len() as u32,
+                );
             ensure!(
                 subnet_registration_data
                     .initial_validators
                     .values()
                     .all(|&value| value >= 1)
-                    && initial_count >= minimum_initial_count,
+                    && initial_node_slots >= MinSubnetNodes::<T>::get()
+                    && enough_identities,
                 Error::<T>::InvalidSubnetRegistrationInitialColdkeys
             );
 
@@ -9492,6 +9577,7 @@ pub mod pallet {
             SubnetNodeMinWeightDecreaseReputationThreshold::<T>::remove(subnet_id);
             PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::remove(subnet_id);
             SubnetReputationFactorSchedules::<T>::remove(subnet_id);
+            SubnetMatrixReputation::<T>::remove(subnet_id);
             SubnetNetFlows::<T>::remove(subnet_id);
             SubnetDelegateStakeEmas::<T>::remove(subnet_id);
             SubnetRewardCapacitor::<T>::remove(subnet_id);
@@ -9501,9 +9587,9 @@ pub mod pallet {
                 weight = weight.saturating_add(T::DbWeight::get().writes(1));
             }
 
-            // The cleanup above removes 49 keyed values. `take` additionally reads and removes
+            // The cleanup above removes 50 keyed values. `take` additionally reads and removes
             // SubnetIdFriendlyUid; the reverse FriendlyUidSubnetId write remains conditional.
-            weight = weight.saturating_add(T::DbWeight::get().reads_writes(1, 50));
+            weight = weight.saturating_add(T::DbWeight::get().reads_writes(1, 51));
 
             // Remove from slot
             Self::free_slot_of_subnet(subnet_id);
@@ -9964,11 +10050,7 @@ pub mod pallet {
             );
 
             if subnet.state == SubnetState::Registered {
-                let limit = MaxSubnetNodes::<T>::get();
-                let limit = match subnet.consensus_mechanism {
-                    ConsensusMechanism::Attestation => limit,
-                    ConsensusMechanism::Matrix => limit.min(MatrixConfig::<T>::get().max_nodes),
-                };
+                let limit = Self::consensus_node_capacity(subnet.consensus_mechanism);
                 ensure!(
                     TotalAdmittedSubnetNodes::<T>::get(subnet_id) < limit,
                     Error::<T>::MaxSubnetNodes
@@ -10177,6 +10259,21 @@ pub mod pallet {
             queue: bool,
         ) -> bool {
             let db_weight = T::DbWeight::get();
+            if weight_meter
+                .try_consume(Self::admission_capacity_read_weight())
+                .is_err()
+            {
+                return false;
+            }
+            let Some(subnet) = SubnetsData::<T>::get(subnet_id) else {
+                return false;
+            };
+            if subnet.state != subnet_state
+                || TotalAdmittedSubnetNodes::<T>::get(subnet_id)
+                    >= Self::consensus_node_capacity(subnet.consensus_mechanism)
+            {
+                return false;
+            }
 
             // Admission is valid only for bootstrap registration in a Registered subnet
             // or queue processing in an Active subnet.
@@ -10286,8 +10383,18 @@ pub mod pallet {
                 "initial subnet UID counter must leave room for the first allocated subnet"
             );
             assert!(
-                DefaultMaxSubnetNodes::get() <= T::MaxSubnetNodesUpperBound::get(),
-                "default max subnet nodes must not exceed the runtime upper bound"
+                DefaultMaxAttestationSubnetNodes::get() <= T::MaxSubnetNodesUpperBound::get(),
+                "default Attestation node cap must not exceed the runtime upper bound"
+            );
+            assert!(
+                DefaultMinSubnetNodes::get() >= 3
+                    && DefaultMinSubnetNodes::get() <= DefaultMaxAttestationSubnetNodes::get()
+                    && DefaultMinSubnetNodes::get() <= DefaultMaxMatrixSubnetNodes::get()
+                    && DefaultMaxMatrixSubnetNodes::get()
+                        <= T::MaxMatrixSubnetNodesUpperBound::get()
+                    && T::MaxMatrixSubnetNodesUpperBound::get()
+                        <= T::MaxSubnetNodesUpperBound::get(),
+                "node limits must respect the universal minimum and runtime encoding ceilings"
             );
             assert!(
                 T::MaximumHooksWeight::get() != Weight::zero()

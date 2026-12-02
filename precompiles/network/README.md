@@ -152,16 +152,34 @@ Subnet registration requires `SubnetRegistration.consensusMechanism`: `0` for
 Attestation or `1` for Matrix. Other values revert. The field is part of the
 registration tuple and changes the `registerSubnet` selector; clients must use
 the current interface. Native callers supply `consensus_mechanism` in
-`RegistrationSubnetData`. The selected value is stored in the subnet record.
+`RegistrationSubnetData`. The selected value is stored permanently in the subnet record;
+there is no native or contract mechanism-update call.
 
 Consensus calls enforce the subnet's selected mechanism through native dispatch:
 `proposeAttestation` and `attest` reject Matrix subnets;
 `commitMatrixScores` and `revealMatrixScores` reject Attestation subnets. Mechanism
 mismatches return the native `InvalidConsensusMechanism` error.
 
-Matrix parameters are governed by the native `set_matrix_config(parameters)` call,
+Node limits use shared `MinSubnetNodes` (default 3) and independent
+`MaxAttestationSubnetNodes` (256) / `MaxMatrixSubnetNodes` (64) storage. Only the
+native collective calls update them: `set_subnet_node_limits(min, max_attestation,
+max_matrix)` changes all three together; `set_max_attestation_subnet_nodes(value)`
+and `set_max_matrix_subnet_nodes(value)` change only their respective caps.
+These calls require 4/5 approval and have no signed contract selectors. Registration and queue admission select the subnet's mechanism cap.
+
+Matrix algorithm parameters are governed by the native `set_matrix_config(parameters)` call,
 requiring `SuperMajorityCollectiveOrigin` (4/5 council approval in this runtime).
 There is no signed owner precompile selector for this operation. `MatrixConfig`
 is network-wide, writes immediately, and has no pending or per-subnet override.
 Existing rounds retain their snapshots. Matrix has no participation quorum setting.
 See the [Matrix reputation rules](../../pallets/network/src/consensus/matrix/README.md#accuracy-based-reputation).
+
+Subnet owners configure reputation separately through
+`ownerSetMatrixReputation(uint32,MatrixReputation)` in `ISubnets` (native
+`owner_set_matrix_reputation`). Its seven Q18 fields are defined in `NetworkTypes.sol`.
+Native dispatch requires the exact subnet owner, a Matrix subnet, an unpaused
+network, and values within the collective bounds. The existing owner factor cooldown
+(at least one subnet epoch) applies; open rounds keep their snapshots.
+`set_matrix_reputation_bounds(bounds)` is collective-only and has no precompile
+selector. Read `MatrixReputationLimits`, `SubnetMatrixReputation`, and the round's
+`reputation` snapshot through native metadata-backed storage queries.

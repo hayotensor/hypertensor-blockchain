@@ -92,10 +92,24 @@ for removal does not receive that round's node reward.
 
 ## Algorithm parameters
 
-These are inputs to the calculation, frozen for each round. `MatrixParameters`
-are network-wide: updating the global value is immediate, with no pending state
-or subnet overrides. New rounds snapshot the current value; an open round keeps
-its original parameters. The round's actual snapshot is authoritative.
+`MatrixParameters` contains only algorithm settings: accuracy/performance reward
+blend, accuracy error threshold, commit timing, and voting-weight transformations. The collective
+updates network-wide `MatrixConfig` through `set_matrix_config(parameters)`.
+Owners cannot change these settings. Updates write immediately; new rounds snapshot
+the current value and open rounds keep their original parameters.
+
+Mechanism-specific entry points reject the other mechanism before changing state.
+This includes owner controls, proposal/attestation and commit/reveal calls, round
+opening, settlement, and Attestation proposer penalties. Shared membership, stake,
+service-reputation, and reward-credit helpers remain available to both mechanisms.
+`tests/consensus_mechanism_gates.rs` covers these boundaries, including retained
+foreign round records and removed subnets. `tests/registration_consensus.rs` checks
+simultaneous Attestation and Matrix subnets with different caps through bootstrap
+registration, queue admission, and activation.
+
+Reputation is separate: each owner schedules a `MatrixReputation` for its subnet,
+subject to collective `MatrixReputationLimits`. Both policies are frozen in each
+round: `parameters` for the algorithm and `reputation` for reputation behavior.
 
 All proportions use Q18: `Q = 1_000_000_000_000_000_000` represents `100%`.
 These are integer proportions, not token amounts. For example, `Q / 10` is 10%.
@@ -103,22 +117,22 @@ These are integer proportions, not token amounts. For example, `Q / 10` is 10%.
 | Quantity | Default | Role in the algorithm |
 | --- | --- | --- |
 | Accuracy allocation | 50% | Accuracy's share of the emission blend; the remainder is performance |
-| Minimum subnet population | 3 admitted nodes | Minimum target roster; no minimum number of revealers or identities |
-| Reputation tolerance | 10% | Disagreement boundary between the gain and loss curves |
-| Maximum reputation decrease | 30% | Maximum accuracy-based loss as a fraction of current reputation |
-| Maximum reputation increase | 10% | Maximum accuracy-based gain as a fraction of current reputation |
-| Reputation increase exponent | 2 | Shape of the gain curve; any positive `u32` integer |
-| Reputation decrease exponent | 2 | Shape of the loss curve; independent of the gain exponent |
+| Error giving zero accuracy (`accuracy_error_threshold`, τ) | 0.5 | Absolute score error at which per-target quadratic accuracy reaches zero; `0 < τ <= 1` |
 | Commit-phase percentage | 50% | Fraction of an epoch reserved for commits; both phases must contain at least one block |
-| Performance threshold | 0 | Performance must be strictly above this value for recovery, Probation progress, and positive-work counting |
-| Probation promotion reputation | 100% | Reputation required alongside qualifying Probation rounds |
-| Maximum admitted nodes | 64 | Admission ceiling, bounded by the supported roster maximum |
+| Validator node-count decay | 100% | `validator_node_count_decay` in `[0, Q]`; `Q` disables sibling-node decay |
+| Validator stake-weight power | 100% | `validator_stake_weight_power` in `[0, Q]`; `Q` preserves linear stake and zero equalizes positive weights |
 
 The shared policy snapshot also supplies minimum node reputation (default 10%),
 other reputation factors, minimum emission-weight
 threshold, Probation requirement, reward splits, and stake-weight transformations.
 Using one immutable snapshot keeps all participants subject to the same rules for
 the entire round.
+
+To change τ, submit `set_matrix_config(parameters)` with `accuracy_error_threshold`
+set to the desired Q18 value, together with the other Matrix parameters. The default
+0.5 is `500_000_000_000_000_000`. This uses `SuperMajorityCollectiveOrigin` (4/5
+collective approval in this runtime); ordinary signed accounts cannot update it.
+Zero and values above Q are rejected. An update affects newly opened rounds only.
 
 ## Who scores and who receives scores
 
@@ -137,12 +151,34 @@ assessed by others while they establish a track record.
 To submit scores, an Active node must be in the snapshotted eligible node map; Active
 classification alone does not bypass that requirement. That map records each
 node's validator for authorization and stake allocation, without requiring
-distinct validators. The minimum population is **3 admitted nodes** (or the
-network minimum if higher). The current Matrix cap is
-**64 admitted nodes** at the default configuration, including both Active and
-Probation targets, or the network node limit if lower. The configurable admission
-limit cannot exceed the supported 64-node roster bound. Lowering it blocks new
-admissions without evicting existing nodes or invalidating their rounds. With `N` targets, each eligible scorer can submit from `0` to `N - 1`
+distinct validators. Both mechanisms use the shared `MinSubnetNodes`, default
+**3 admitted nodes**. Population limits are separate from `MatrixParameters`:
+
+| Storage | Default | Applies to |
+| --- | ---: | --- |
+| `MinSubnetNodes` | 3 | Registration requirements and activation for both mechanisms; Matrix round opening |
+| `MaxAttestationSubnetNodes` | 256 | Admitted Active and Probation nodes in Attestation subnets |
+| `MaxMatrixSubnetNodes` | 64 | Admitted Active and Probation nodes in Matrix subnets |
+
+The supermajority collective calls `set_subnet_node_limits(min, max_attestation,
+max_matrix)` to update these atomically. It can also update one cap through
+`set_max_attestation_subnet_nodes(value)` or `set_max_matrix_subnet_nodes(value)`,
+preserving the shared minimum and the other cap. These individual calls emit
+`MaxAttestationSubnetNodesUpdated` or `MaxMatrixSubnetNodesUpdated` with the new value.
+All three calls require 4/5 collective approval in this runtime.
+The minimum must be at least 3 and no
+greater than either maximum. Bootstrap registration and queue admission consult
+only the subnet's own mechanism cap. Queued nodes retain their separate queue limit.
+The consensus mechanism is permanent from registration; there is no setter.
+
+Lowering a maximum blocks further admissions without evicting existing nodes or
+invalidating their rounds. Raising the minimum applies to activation and future
+rounds; an already-open round can still reveal and settle. Runtime encoding and
+weight ceilings bound the configurable maxima: 512 for Attestation and 64 for Matrix.
+`MatrixScores<T>` uses the stable runtime ceiling, so changing admission storage
+cannot make existing rows undecodable or change a committed score vector.
+
+With `N` targets, each eligible scorer can submit from `0` to `N - 1`
 entries. The maximum matrix contains `N × (N - 1)` scores, but full coverage is
 not required. Different sectors can score different target sets.
 
@@ -158,6 +194,11 @@ resulting node weights at the start of the round.
 
 Matrix calls the same `snapshot_consensus_attestor_weights` helper used by
 Attestation. It does not maintain a second stake-weight calculation.
+For Matrix, the collective controls `validator_node_count_decay` and
+`validator_stake_weight_power` in `MatrixConfig`, each in `[0, Q]` and defaulting
+to `Q`. The Attestation owner settings do not affect Matrix. Effective policy
+queries and new round snapshots use the collective configuration; open rounds
+retain their voting weights and policy.
 
 With the default transformations:
 
@@ -182,7 +223,7 @@ The shared helper can apply two transformations. Using 0–1
 notation for their settings:
 
 1. **Node-count decay:** allocated weight is divided by `n^(1 - c)` when applicable,
-   where `c` is `consensus_validator_node_count_decay` and `n` is the validator's
+   where `c` is `MatrixParameters.validator_node_count_decay` and `n` is the validator's
    node count in this subnet, at least the number included in the snapshot.
    Default `c = 1` means no decay. This discourages concentrating many nodes under
    one identity when decay is enabled.
@@ -440,27 +481,43 @@ independent ownership or proof against collusion.
 
 ### 4. Measure accuracy over comparable targets
 
-When `C_i` is nonempty:
+When `C_i` is nonempty, apply the quadratic curve to **each target's absolute error**,
+then average the resulting qualities. In Q18 integer arithmetic:
 
 ```text
-d_i = floor(sum(j in C_i, abs(q_ij - r_ij)) / count(C_i))
-A_i = Q - d_i
+τ    = accuracy_error_threshold
+e_ij = abs(q_ij - r_ij)
+a_ij = 0,                                      if e_ij >= τ
+a_ij = floor(Q × (τ² - e_ij²) / τ²),            otherwise
+A_i  = floor(sum(j in C_i, a_ij) / count(C_i))
 ```
 
-This is **mean absolute error**. Each comparable target contributes equally to
-the scorer's accuracy, while its reference is stake-weighted. Both disagreement
-`d_i` and accuracy `A_i` range from zero to Q.
+In ordinary decimal units, the per-target formula is `max(0, 1 - (error / τ)²)`.
+Each comparable target contributes equally to the scorer's accuracy, while its
+reference is stake-weighted. Targets at or beyond τ contribute zero and still
+count in the mean. Curving the mean error instead would give different results.
+There is no soft knee or tail. The runtime squares τ once per calculation and
+uses integer multiplication and division, with no floating point or exponentiation.
 
-| Submitted comparable scores | Independent references | Disagreement | Accuracy |
+With the default τ of 0.5:
+
+| Submitted comparable scores | Independent references | Absolute errors | Accuracy |
 | --- | --- | ---: | ---: |
-| `(0.7)` | `(0.7)` | 0% | 100% |
-| `(0.7)` | `(0.5)` | 20% | 80% |
-| `(0.8, 0.2)` | `(0.5, 0.5)` | 30% | 70% |
-| `(1, 1)` | `(0, 0)` | 100% | 0% |
+| `(0.7)` | `(0.7)` | 0 | 100% |
+| `(0.7)` | `(0.5)` | 0.2 | 84% |
+| `(0.8, 0.2)` | `(0.5, 0.5)` | 0.3, 0.3 | 64% |
+| `(0.5)` | `(0)` | 0.5 | 0% |
+| `(0, 0.6)` | `(0, 0)` | 0, 0.6 | 50% |
+| `(1, 1)` | `(0, 0)` | 1, 1 | 0% |
+
+Lowering τ makes the curve stricter. For example, error 0.185 gives 86.31%
+accuracy at τ=0.5, but zero at τ=0.1. This parameter is an absolute score gap,
+not an error relative to the reference value. Raw accuracy is subsequently
+normalized across eligible nodes to form the accuracy contribution to weights.
 
 With no comparable targets, record `accuracy = 0` and
 `has_accuracy_reference = false`; no accuracy reputation gain or loss applies.
-A node with comparable targets and maximum disagreement instead has
+A node whose comparable targets all have errors at or beyond τ instead has
 `has_accuracy_reference = true` and accuracy zero, so the loss curve applies.
 
 There is **no coverage multiplier or penalty for omitted targets**. A node that
@@ -571,30 +628,33 @@ P_C = (50 × 20% + 30 × 40%) / (50 + 30) = 27.5%
 
 To judge A's scoring, exclude A's own row. For target B, C supplies 80%; for
 target C, B supplies 40%. The reference is `(80%, 40%)`, without rescaling.
-A submitted `(80%, 20%)`, giving mean disagreement `(0% + 20%) / 2 = 10%`
-and accuracy `90%`.
+A submitted `(80%, 20%)`, giving absolute errors `(0, 0.2)`. At τ=0.5 the
+per-target qualities are `100%` and `84%`, so its accuracy is `92%`.
 
 Perform the same calculation for B and C, normalize each factor over the three
 participants, and apply the default blend:
 
 | Node | Received performance | Accuracy | Normalized performance share | Normalized accuracy share | Final emission share |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| A | 44.00% | 90.0000% | 29.0429% | 37.5000% | **33.2715%** |
-| B | 80.00% | 70.0000% | 52.8053% | 29.1667% | **40.9860%** |
-| C | 27.50% | 80.0000% | 18.1518% | 33.3333% | **25.7426%** |
+| A | 44.00% | 92.0000% | 29.0429% | 41.8182% | **35.4305%** |
+| B | 80.00% | 60.0000% | 52.8053% | 27.2727% | **40.0390%** |
+| C | 27.50% | 68.0000% | 18.1518% | 30.9091% | **24.5305%** |
 
 ![Accuracy and performance shares normalized independently, followed by their 50/50 blend into final emission weights.](figures/emission-weights.svg)
 
 For a **node reward budget** of 1,000 TENSOR, gross node-related allocations are
-approximately `332.7145`, `409.8597`, and `257.4257` TENSOR. This budget is after
+approximately `354.3054`, `400.3900`, and `245.3045` TENSOR. This budget is after
 the shared owner/subnet-delegate split; it is not necessarily the subnet's entire
 allocation. Individual allocations then use the existing validator delegate and
 beneficiary splits. Actual amounts are calculated in atomic units and rounded down.
 
 The final weight is a relative reward share. Raw accuracy is a different quantity:
-A's 90% accuracy means 10% disagreement, exactly the default neutral reputation
-boundary. B has the highest emission share, but its 30% disagreement causes an
-accuracy reputation decrease.
+The peer medians for A, B, and C are 64%, 80%, and 76%, so their loss cutoffs
+are 54%, 70%, and 66%. All three gain cutoffs are 90%. A's 92% raw accuracy earns
+a 1% reputation gain; B's 60% produces an accuracy loss of approximately 1.4286%;
+C's 68% falls in the neutral band and leaves its reputation unchanged.
+These rates precede service penalties and the total-loss cap. Reputation uses raw
+quadratic accuracy, not the normalized accuracy share or final emission weight.
 
 ## Rewards and settlement
 
@@ -664,127 +724,187 @@ not redistributed to peers. Atomic rounding dust is not issued.
 
 ## Accuracy-based reputation
 
-### The rule in everyday terms
+### Peer comparison and accuracy tolerance
 
-An eligible Active node earns a larger reputation increase the closer its scoring
-is to the independent reference. Beyond the tolerance, disagreement causes a loss
-that follows the configured power curve (quadratic by default). At the boundary,
-there is no accuracy adjustment.
+Active Matrix nodes use their raw quadratic scoring accuracy, not their normalized
+reward share. Accuracy losses begin only when a node falls more than the configured
+absolute tolerance below the median accuracy of its peers. The default tolerance
+is **10 percentage points**: a peer median of 30% gives a loss cutoff of 20%.
+There is no absolute minimum accuracy for avoiding losses. Equal low accuracies,
+including genuine zeros, cause no accuracy-related reputation change.
 
-This replaces the old positive-performance reputation increase for Active Matrix
-nodes. There is no simultaneous inclusion bonus that offsets an accuracy penalty.
-Probation nodes cannot score, so they retain their existing performance-based
-recovery instead.
+Gains have a separate threshold: the greatest of the configured minimum gain
+accuracy (default **90%**), **95%** of the peer median, and the loss cutoff.
+Keeping the gain threshold at least as high as the loss cutoff prevents overlap
+under any valid configuration. Low accuracy alone never earns a gain just because
+all peers also have low accuracy. The interval between cutoffs is neutral.
 
-### Formulas
+The benchmark includes every snapshotted Active scorer with a usable independent
+accuracy reference. Each node counts once, regardless of voting stake or validator
+ownership. Genuine zero accuracy counts; missing references and abstentions do not.
+Receiving assessments or earning a reward is not required to join the benchmark.
+There is no additional target-overlap or scoring-volume requirement.
 
-For this explanation, express proportions on a `0–1` scale:
+Exclude the node itself when taking its peer median. For an even peer count, average
+the two middle values and round down. With no peers, the loss cutoff is zero and
+the gain threshold is the configured minimum gain accuracy. Sort the evidence once
+and compute all thresholds before changing any reputation. Live removals, missing
+reputation entries, and below-minimum reputations do not rewrite the frozen
+benchmark, although those nodes cannot receive recovery.
 
-- `d = 1 - accuracy`: disagreement.
-- `t = reputation_tolerance`: the boundary.
-- `I = max_reputation_increase`: maximum relative gain.
-- `D = max_reputation_decrease`: maximum relative loss.
-- `p_gain`, `p_loss`: independent positive integer curve exponents (both default to 2).
-- `R`: current reputation.
+### Linear gains and losses
 
-```text
-If d < t:
-    gain_rate = I × ((t - d) / t)^p_gain
-    R_after_accuracy = min(1, R × (1 + gain_rate))
-
-If d > t:
-    loss_rate = D × ((d - t) / (1 - t))^p_loss
-    R_after_accuracy = R × (1 - loss_rate)
-
-If d = t:
-    R_after_accuracy = R
-```
-
-The default squared term makes a small boundary violation inexpensive and a large
-one much more consequential. An exponent of 1 is linear; larger exponents flatten
-changes near the boundary while preserving the endpoint maximum. For gains, moving closer to a perfect match increases
-the rate smoothly up to the configured maximum.
-
-The implementation stores Q18 integers. With the default exponent of 2, its
-exact rate calculation uses:
+In 0–1 notation, let `A` be raw accuracy, `B` the other scorers' median accuracy
+(zero when unavailable), `d` the absolute tolerance, `a_gain` the minimum gain
+accuracy, `c` the gain peer factor, `G` the maximum gain, `D` the maximum loss,
+and `R_start` the reputation at the beginning of this round's adjustment:
 
 ```text
-gain_rate_Q = floor(I_Q × (t_Q - d_Q)² / t_Q²)
-loss_rate_Q = floor(D_Q × (d_Q - t_Q)² / (Q - t_Q)²)
-delta      = floor(R_Q × applicable_rate_Q / Q)
+L = max(0, B - d)
+H = max(a_gain, c × B, L)
+
+If A > H:
+    gain_rate = G × (A - H) / (1 - H)
+    R_after_accuracy = min(1, R_start × (1 + gain_rate))
+Else if A < L:
+    loss_rate = D × (L - A) / L
+    R_after_accuracy = R_start × (1 - loss_rate)
+Else:
+    R_after_accuracy = R_start
 ```
 
-Only the applicable branch is evaluated. U256 intermediates avoid product overflow;
-the rate is floored once, then the reputation delta is floored. Extremely small
-adjustments can therefore round to zero. Other exponents use Q18 binary
-exponentiation with intermediate flooring and at most 32 iterations, even for
-`u32::MAX`. The graphs below illustrate the default exponent of 2.
+Defaults are `d = 0.10`, `a_gain = 0.90`, `c = 0.95`, `G = 0.05`, and `D = 0.10`.
+Exactly at either cutoff there is no change. Both directions are linear outside
+the neutral band; no consecutive-round requirement or temporal averaging applies.
+With the default gain settings, perfect accuracy receives the maximum gain.
+Zero accuracy receives the maximum accuracy loss only when the loss cutoff is
+positive. The same `D` also caps the total loss after service penalties.
 
-### Graph: gain and loss rates
+The implementation uses Q18 integers with U256 products:
 
-![Default reputation curve over 0–100% disagreement and a close-up near the 10% tolerance. Perfect agreement gains 10%; 55% disagreement loses 7.5%; maximal disagreement loses 30%.](figures/reputation-rates.svg)
+```text
+L_Q = saturating_sub(B_Q, d_Q)
+H_Q = max(a_gain_Q, floor(c_Q × B_Q / Q), L_Q)
+gain_rate_Q = floor(G_Q × (A_Q - H_Q) / (Q - H_Q)), if A_Q > H_Q
+loss_rate_Q = floor(D_Q × (L_Q - A_Q) / L_Q),       if A_Q < L_Q
+delta = floor(R_start_Q × applicable_rate_Q / Q)
+```
 
-The vertical axis is a **fraction of current reputation**, not percentage points
-of the full reputation scale. For instance, a 10% gain on 80% reputation adds
-8 percentage points and produces 88%. A 30% loss removes 24 points and produces 56%.
+Only the applicable branch runs. A zero loss cutoff can never enter the loss
+branch, and a full-scale gain cutoff can never enter the gain branch, so neither
+endpoint divides by zero. Rates and reputation deltas are rounded down separately;
+a very small adjustment can therefore be zero.
 
-| Disagreement | Accuracy | Accuracy-only rate | Reputation starting at 80% |
-| ---: | ---: | ---: | ---: |
-| 0% | 100% | +10% | 88% |
-| 2.5% | 97.5% | +5.625% | 84.5% |
-| 5% | 95% | +2.5% | 82% |
-| 7.5% | 92.5% | +0.625% | 80.5% |
-| 10% | 90% | 0% | 80% |
-| 32.5% | 67.5% | −1.875% | 78.5% |
-| 55% | 45% | −7.5% | 74% |
-| 77.5% | 22.5% | −16.875% | 66.5% |
-| 100% | 0% | −30% | 56% |
+### Examples and figures
 
-These examples exclude the other reputation penalties described below.
+With a perfect peer median, the loss cutoff is **90%** and the gain cutoff is
+**95%**. These examples start at 80% reputation and exclude service penalties:
 
-### Graph: repeated qualifying rounds
+| Raw accuracy | Accuracy adjustment rate | Resulting reputation |
+| ---: | ---: | ---: |
+| 100% | +5% | 84% |
+| 97% | +2% | 81.6% |
+| 95% | 0% | 80% |
+| 90% | 0% | 80% |
+| 72% | −2% | 78.4% |
+| 45% | −5% | 76% |
+| 0% | −10% | 72% |
 
-![Reputation trajectories starting at 80%, using the default curves. Perfect agreement reaches the 100% cap; sustained 100% disagreement crosses the 10% removal threshold after six rounds. Curves stop when removal is scheduled.](figures/reputation-over-rounds.svg)
+The rates are fractions of starting reputation, not percentage points on the
+full reputation scale. A peer median of 90% gives an 80% loss cutoff and a 90%
+gain cutoff; raw accuracy of 95% then earns a 2.5% gain. Without usable peers,
+there is no accuracy loss, but that same gain requirement applies.
 
-The graph assumes a constant disagreement in every accepted round, a usable
-reference, and no other penalties or policy changes. It counts rounds with usable
-accuracy evidence, not elapsed epochs. Cancelled rounds and rounds without an
-accuracy reference do not advance these accuracy curves.
+For three Active positive-weight scorers where A scores both peers 0.02, B scores
+both peers 0.03, and C scores both peers 0.30, default accuracy and reputation
+adjustments are:
 
-At maximal disagreement, `80% × 0.7^6` is about `9.41%`, so the sixth qualifying
-round crosses the default 10% minimum and schedules removal. Sustained 55%
-disagreement crosses it after 27 rounds under these assumptions. The graph does
-not continue predicting reputation after removal, when the node no longer participates.
+| Node | Raw accuracy | Other scorers' median | Loss cutoff | Accuracy adjustment rate |
+| --- | ---: | ---: | ---: | ---: |
+| A | 84.30% | 77.57% | 67.57% | 0% |
+| B | 85.40% | 77.02% | 67.02% | 0% |
+| C | 69.74% | 84.85% | 74.85% | approximately −0.683% |
 
-### When the accuracy curve applies
+Equal 30% accuracies leave all reputations unchanged. Accuracies of 30%, 29%, and
+28% also leave all unchanged. With 30%, 30%, and 10%, only the 10% scorer loses
+reputation, at 5% of its starting value. Separate service penalties can still apply.
 
-All these conditions must hold:
+![Separate accuracy loss and gain cutoffs with a neutral band, including a low peer median.](figures/reputation-rates.svg)
 
-1. The round is valid and accepted.
-2. The node is Active in the snapshot and is not pending removal.
-3. Its reputation entry exists and its starting reputation is at least the
-   snapshotted minimum.
-4. It supplied a valid, nonempty revealed row with a usable reference from other nodes.
+![Illustrative reputation histories with a fixed perfect peer median, starting at 80%. Trajectories stop when removal is scheduled.](figures/reputation-over-rounds.svg)
 
-An unavailable independent reference is not treated as maximum disagreement.
-A reference made of actual zero assessments is available and participates normally.
-It causes neither an accuracy gain nor an accuracy loss. The result's
-`has_accuracy_reference` flag makes that distinction visible. Other applicable
-penalties still apply.
+With a fixed perfect peer median and no service penalties, zero accuracy takes
+80% reputation below the default 10% removal minimum after 20 qualifying rounds.
+Accuracy of 45% does so after 41 rounds. These are illustrations with constant
+evidence, not a prediction for changing peer populations or scoring accuracy.
 
-### Bounds and configurable edge cases
+### Eligibility and configuration
 
-- Reputation is capped at `Q` (100%). A gain can reach the cap in a finite number
-  of rounds; it is not merely a fraction of the remaining headroom.
-- With `t = 0`, a perfect match still receives the maximum gain. Every positive
-  disagreement uses the loss curve. This special case avoids dividing by zero.
-- `t = Q` is rejected; the loss curve requires `t < Q`.
-- A zero maximum gain or loss disables that direction independently. It does not
-  restore the old positive-performance bonus.
-- Proportional gains cannot recover reputation from zero. Normally a node below
-  the minimum is already subject to removal rather than recovery as an Active node.
-- Reputation curves are independent of `accuracy_weight`, which controls emissions.
-  Setting accuracy's emission allocation to zero does not disable reputation rules.
+An accuracy adjustment requires an accepted round, an Active snapshot node with
+usable accuracy evidence, an existing reputation entry at or above the snapshotted
+removal minimum, and no pending removal. A node with no usable accuracy reference
+gets neither an accuracy gain nor an accuracy loss. Its service penalties can
+still apply when other nodes actually assessed it. Cancelled rounds apply no
+reputation adjustments; empty rounds create no non-participation penalty.
+
+All seven reputation fields belong to `MatrixReputation`, defined separately in
+[the reputation policy module](../../utilities/matrix_reputation.rs). Defaults and
+initial inclusive owner ranges are:
+
+| Field | Default | Collective minimum | Collective maximum |
+| --- | ---: | ---: | ---: |
+| `reputation_gain_min_accuracy` | 90% | 80% | 95% |
+| `reputation_gain_peer_factor` | 95% | 90% | 99% |
+| `reputation_accuracy_tolerance` | 10 percentage points | 5 points | 20 points |
+| `max_reputation_decrease` | 10% | 1% | 10% |
+| `max_reputation_increase` | 5% | 0% | 5% |
+| `performance_threshold` | 0% | 0% | 50% |
+| `probation_promotion_reputation` | 100% | 80% | 100% |
+
+The exact subnet owner signs `owner_set_matrix_reputation(subnet_id, reputation)`
+with all seven fields in Q18. Other accounts, validator coldkeys/hotkeys without
+subnet ownership, Root, and collective origins cannot use this signed owner call.
+The subnet must exist and use Matrix; Registered and Active subnets can be configured.
+The call obeys the global network pause and rejects out-of-range values atomically.
+
+`SubnetMatrixReputation(subnet_id)` stores the requested current and pending policy.
+Updates take effect at the current subnet epoch plus
+`max(SubnetOwnerFactorCooldownEpochs, 1)`. A replacement restarts this delay; once a
+pending policy matures, the next owner update preserves it as current before
+scheduling its replacement. Ownership changes use the canonical current owner for
+future submissions. Permanent subnet removal deletes this policy schedule.
+`MatrixReputationUpdateScheduled` reports the full requested policy, owner, subnet,
+and effective subnet epoch. The policy never changes an already-open round.
+
+The collective sets inclusive field-by-field bounds through
+`set_matrix_reputation_bounds(MatrixReputationBounds { min, max })`, requiring the
+same `SuperMajorityCollectiveOrigin` as algorithm configuration (4/5 in this runtime).
+Bounds may be equal to fix a field. Invalid ranges write nothing. Administrative
+implementations live in [admin.rs](../../admin/admin.rs); owner updates live in
+[owner.rs](../../utilities/owner.rs).
+
+Bounds apply immediately to future round snapshots, including previously requested
+current/pending policies and compiled defaults. Each new round clamps requested
+values to the then-current bounds, without scanning subnets. Stored requests are
+retained: if bounds later widen, a previously clamped request can become effective
+again. Read `MatrixRounds(...).reputation` for an open round's authoritative policy;
+`matrix_reputation_for_epoch` resolves a requested policy under the current bounds.
+An existing round never consults changed bounds during settlement. Bounds changes
+emit `MatrixReputationBoundsUpdated` with the complete limits.
+
+Collective bounds must respect the protocol's arithmetic limits: gain minimum is
+strictly between zero and Q; gain peer factor and performance threshold are below
+Q; tolerance, gain/loss maxima, and promotion reputation are at most Q. Within
+those limits the collective can broaden the initial owner ranges. A tolerance of
+Q disables accuracy losses; zero permits losses for any shortfall below peers.
+A maximum increase of zero disables accuracy gains. A maximum decrease of zero
+prevents net Active-node losses, including service penalties; the initial owner
+range excludes that value. Existing shared service-penalty factors and minimum
+node reputation keep their separate bounded owner controls.
+
+Gains are capped at Q. Proportional gains cannot increase zero reputation, and
+nodes already below the removal minimum are removed without recovery. Accuracy's
+reward-blend allocation does not enable or disable this reputation rule.
 
 ## Other reputation changes and Probation
 
@@ -803,17 +923,27 @@ in this order. No identity or stake participation threshold gates these changes:
 | 1, alternative | Probation node with positive received performance | Apply the shared `included_increase` recovery formula |
 | 2 | At least one other positive-weight node assessed it, but received performance is at or below the threshold | Apply `absent_decrease` |
 | 3 | An external weighted assessment exists and the Active node's final emission weight is strictly below the configured minimum weight | Apply `below_min_weight_decrease` |
-| 4 | Final reputation is below the minimum | Mark for removal; skip its node reward |
+| 4 | Active node after all adjustments | Enforce the total loss cap against starting reputation |
+| 5 | Final reputation is below the minimum | Mark for removal; skip its node reward |
 
 Each of these two shared decrease factors defaults to **10% of reputation at
 that step**. The minimum-weight threshold itself defaults to **zero**, disabling
 that particular penalty unless the threshold is positive. It tests
 `W_i`, the final emission share, not raw performance or accuracy.
 
-For example, a node at 80% reputation with perfect accuracy first reaches 88%.
-If a configured minimum-weight rule then applies a 10% decrease, it finishes at
-`88% × 0.9 = 79.2%`. Accurate scoring does not guarantee a net increase when another
-penalty applies.
+For example, a node at 80% reputation with perfect accuracy first reaches 84%.
+One 10% service penalty produces 75.6%. Two would produce 68.04% before the cap,
+but the total-loss floor is 72%, so the final reputation is **72%**.
+The loss budget always uses starting reputation, not the value after a gain:
+
+```text
+floor_Q = R_start_Q - floor(R_start_Q × max_reputation_decrease_Q / Q)
+R_final_Q = max(R_after_service_penalties_Q, floor_Q)
+```
+
+Only Active Matrix nodes use this total-loss cap. It also applies to assessed
+workers without accuracy evidence. An accuracy gain is still applied when a
+service penalty will follow; its capped value is used before each penalty.
 
 A node that submits no scores but receives positive performance gets no accuracy
 increase or non-participation penalty. Its reputation stays unchanged unless its
@@ -843,7 +973,7 @@ positive-weight assessment of the Probation node:
 
 The shared recovery uses `min(1, R + f × R^(1 + f))` in 0–1 notation, where `f`
 is `included_increase` (default 10%). This is distinct from Active Matrix nodes'
-power-curve accuracy rule. A node already below the minimum is removed rather than
+peer-relative accuracy rule. A node already below the minimum is removed rather than
 receiving this recovery.
 
 Promotion emits `SubnetNodePromoted` and enables a subsequent snapshot, possibly
@@ -974,7 +1104,12 @@ application. Do not disclose salts before the reveal phase.
 | --- | --- | --- |
 | `SubnetsData` | Subnet ID | Mechanism and lifecycle state |
 | `MatrixConfig` | No key; network-wide | Current algorithm parameters; writes apply immediately for future snapshots |
-| `MatrixRounds` | Subnet ID, local epoch | Frozen roster, identities, weights, policy, parameters, and block boundaries |
+| `MinSubnetNodes` | No key; network-wide | Universal minimum admitted population, default 3 |
+| `MaxAttestationSubnetNodes` | No key; network-wide | Attestation admission cap, default 256 |
+| `MaxMatrixSubnetNodes` | No key; network-wide | Matrix admission cap, default 64 |
+| `MatrixReputationLimits` | No key; network-wide | Collective minimum/maximum for each reputation field |
+| `SubnetMatrixReputation` | Subnet ID | Requested current and pending owner reputation policy |
+| `MatrixRounds` | Subnet ID, local epoch | Frozen roster, weights, shared policy, algorithm `parameters`, bounded `reputation`, and block boundaries |
 | `MatrixCommitments` | Subnet ID, local epoch, node ID | Commitment hash |
 | `MatrixRows` | Subnet ID, local epoch, node ID | Exact revealed partial list of absolute Q18 scores |
 | `MatrixResults` | Subnet ID, local epoch | Outcome, revealed weight, nonempty-row node count, and per-node metrics |
@@ -1041,11 +1176,11 @@ no accuracy component but may still receive performance rewards from peer assess
 | Accuracy reference from other nodes | Excludes the scorer's own row from its accuracy benchmark | Does not prevent collusion, including among nodes sharing a validator |
 | No participation quorum | Scores remain usable at any turnout and with any validator ownership distribution | A small participating stake fraction can determine the round's result |
 | Evidence-based reputation | Applies accuracy rules when a reference exists; optional scoring enables dedicated workers | Sparse peer evidence is not proof of truthful scores |
-| Configurable reputation power curves | Graduates rewards and penalties by distance from peer consensus | Agreement is not independent proof of off-chain correctness |
+| Peer-relative reputation rule | Tolerates a gap below peers, requires high accuracy for gains, and caps total loss | Equally poor scoring can persist; agreement is not independent proof of off-chain correctness |
 | Exact-once settlement and retained failed credits | Prevents replaying outcomes and retains failed payment operations | Does not make every credit immediately successful |
 
 The accuracy reference is stake-weighted peer agreement. An honest minority can
-therefore disagree with the majority and receive an accuracy penalty. Tolerance,
+therefore disagree with the majority and receive an accuracy penalty. Thresholds,
 maximum rates, and the subnet's off-chain scoring protocol should be considered
 together. The emissions blend and reputation thresholds answer different policy
 questions and can be configured independently.
@@ -1059,7 +1194,10 @@ score data still grow approximately quadratically when all nodes submit.
 
 | Topic | Source |
 | --- | --- |
-| Types, node bound, parameter validation, result fields | [types.rs](types.rs) |
+| Algorithm types, score encoding, validation, result fields | [types.rs](types.rs) |
+| Reputation types, defaults, bounds, and policy resolution | [matrix_reputation.rs](../../utilities/matrix_reputation.rs) |
+| Collective node-limit, algorithm, and reputation-bounds updates | [admin.rs](../../admin/admin.rs) |
+| Owner reputation scheduling | [owner.rs](../../utilities/owner.rs) |
 | Snapshots, commitments, submission guards | [mod.rs](mod.rs) |
 | Normalization, performance, independent accuracy, emission weights, reputation rates | [math.rs](math.rs) |
 | Settlement, reputation ordering, reward eligibility | [settlement.rs](settlement.rs) |
@@ -1268,7 +1406,8 @@ weights and consensus code remain unchanged by this benchmark follow-up.
 
 For an independent full sweep, use a node built with `runtime-benchmarks` against
 the repository's pinned SDK. The runner creates an isolated checkout and lifts
-only the Matrix bound to 512 there:
+only the runtime Matrix encoding/weight ceiling to 512 there (fixtures set the
+Matrix admission storage to the tested population):
 
 ```sh
 python3 .maintain/benchmark-matrix-capacity.py /tmp/new-matrix-capacity --node /path/to/hypertensor-node --prepare

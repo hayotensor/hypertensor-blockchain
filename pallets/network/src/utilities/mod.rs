@@ -16,3 +16,8 @@ pub mod subnet_delegate_stake_ema;
 pub mod subnet_net_flow;
 pub mod subnet_node;
 pub mod validator;
+
+pub mod matrix_reputation;
+pub use matrix_reputation::{
+    MatrixReputation, MatrixReputationBounds, MatrixReputationSchedule, PendingMatrixReputation,
+};

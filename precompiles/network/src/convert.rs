@@ -298,3 +298,15 @@ pub fn consensus_mechanism(value: u8) -> Result<pallet_network::ConsensusMechani
         _ => Err(revert("Network: invalid consensus mechanism")),
     }
 }
+
+pub fn matrix_reputation(value: &abi::MatrixReputation) -> pallet_network::MatrixReputation {
+    pallet_network::MatrixReputation {
+        reputation_gain_min_accuracy: value.reputationGainMinAccuracy,
+        reputation_gain_peer_factor: value.reputationGainPeerFactor,
+        reputation_accuracy_tolerance: value.reputationAccuracyTolerance,
+        max_reputation_decrease: value.maxReputationDecrease,
+        max_reputation_increase: value.maxReputationIncrease,
+        performance_threshold: value.performanceThreshold,
+        probation_promotion_reputation: value.probationPromotionReputation,
+    }
+}

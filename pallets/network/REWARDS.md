@@ -365,10 +365,19 @@ proposer or proposer base reward. Its configurable accuracy/performance blend,
 commit/reveal phases, participation rules, and capacitor/lifecycle behavior are
 specified in [the Matrix guide](src/consensus/matrix/README.md).
 
-Active Matrix nodes also gain or lose reputation through configurable power
-curves around an accuracy tolerance (quadratic by default). This replaces their positive-performance
-reputation increase, while preserving existing absence and minimum-weight
-penalties. Scoring is optional; Matrix applies no non-participation penalty.
+Active Matrix nodes lose reputation linearly only below the other usable scorers'
+median raw accuracy minus an absolute tolerance, default 10 percentage points.
+Equal low accuracies cause no accuracy loss. Gains have a separate threshold: the
+maximum of a 90% minimum gain accuracy, 95% of the peer median, and the loss cutoff.
+The interval between cutoffs is neutral. Each scorer counts equally, including
+zero accuracy and zero voting stake; missing accuracy evidence is excluded.
+Thresholds use immutable round results and exclude the node itself. With no peers,
+there is no accuracy loss; gains still require the minimum gain accuracy.
+Maximum accuracy gain defaults to 5% of starting reputation. Maximum total loss
+defaults to 10%, including absence and minimum-weight penalties. Apply the accuracy
+gain/loss first, then the service penalties, then enforce the starting-reputation
+loss budget before checking removal. Scoring is optional; Matrix applies no
+non-participation penalty.
 These reputation rates are independent of the emission
 blend and are frozen with each round; an unusable independent reference earns no
 accuracy increase and incurs no accuracy decrease. No participation or identity
@@ -378,8 +387,11 @@ are included. Zero-weight reveals contribute no voting influence.
 
 Partial lists contain absolute Q18 scores in [0, Q]; omissions are not zeros. Received
 performance averages only the positive-weight nodes that assessed that target. Accuracy
-is one minus mean absolute error over targets with another positive-weight assessment;
-there is no coverage penalty. Empty lists abstain; nonempty zero-only lists are assessments.
+is the mean per-target quadratic quality `max(0, 1 - (error / τ)²)` over targets
+with another positive-weight assessment. The Q18 `accuracy_error_threshold` (τ)
+defaults to 0.5 and is updated through `set_matrix_config`, with `0 < τ <= 1`;
+each round freezes its value. The curve reaches zero at τ with no soft tail.
+There is no coverage penalty. Empty lists abstain; nonempty zero-only lists are assessments.
 Assessed Active nodes can receive performance rewards without submitting their
 own scores. Accuracy is zero for missing/empty rows, and otherwise follows the
 normal reference calculation. Both components normalize across assessed Active
@@ -398,12 +410,23 @@ progress require an external weighted assessment; cancelled rounds freeze reputa
 and progression. Matrix requires three admitted nodes but does not require three
 submissions or validator identities.
 
-Matrix-specific parameters are network-wide governance settings in `MatrixConfig`.
-`set_matrix_config(parameters)` writes immediately; it requires the runtime's
-supermajority collective origin. Open rounds retain their immutable parameters.
-Gain/loss exponents, commit-phase percentage, performance threshold, promotion
-reputation, and operational node limits are configurable along with the reward
-blend and reputation rates. The default performance threshold is zero; at or
+Both mechanisms share `MinSubnetNodes` (default 3). Independent
+`MaxAttestationSubnetNodes` (256) and `MaxMatrixSubnetNodes` (64) cap admissions.
+The collective updates these through `set_subnet_node_limits`, or changes one maximum
+with `set_max_attestation_subnet_nodes` / `set_max_matrix_subnet_nodes`; the subnet’s
+consensus mechanism is permanent from registration.
+
+Matrix algorithm parameters (reward blend, accuracy threshold, and commit timing)
+are collective-only settings in `MatrixConfig`, updated through
+`set_matrix_config(parameters)`. Reputation fields belong to `MatrixReputation`:
+the owner schedules them through `owner_set_matrix_reputation(subnet_id, reputation)`
+within collective `MatrixReputationLimits`. This includes accuracy gain thresholds,
+accuracy tolerance, gain/loss maxima, performance threshold, and promotion reputation.
+The owner cooldown is at least one subnet epoch. `set_matrix_reputation_bounds(bounds)`
+updates collective limits immediately for future rounds; existing owner requests
+and defaults are clamped at snapshot time. Both collective calls require the runtime's
+supermajority origin and their implementations live in `admin/admin.rs`.
+Open rounds retain independent algorithm and reputation snapshots. The default performance threshold is zero; at or
 below the configured threshold, assessed nodes receive the absence penalty and
 Probation progress resets. This threshold does not rewrite received scores or
 reward weights. Promotion requires the configured reputation (default Q) and the

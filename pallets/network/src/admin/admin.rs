@@ -17,6 +17,26 @@ use super::*;
 use frame_support::pallet_prelude::DispatchResultWithPostInfo;
 
 impl<T: Config> Pallet<T> {
+    pub(crate) fn do_set_matrix_reputation_bounds(
+        bounds: MatrixReputationBounds,
+    ) -> DispatchResult {
+        ensure!(bounds.is_valid(), Error::<T>::InvalidMatrixReputationBounds);
+        MatrixReputationLimits::<T>::put(bounds);
+        Self::deposit_event(Event::MatrixReputationBoundsUpdated { bounds });
+        Ok(())
+    }
+
+    pub(crate) fn do_set_matrix_config(parameters: MatrixParameters) -> DispatchResult {
+        ensure!(parameters.is_valid(), Error::<T>::InvalidPercent);
+        ensure!(
+            parameters.commit_blocks(T::EpochLength::get()).is_some(),
+            Error::<T>::InvalidMatrixEpochLength
+        );
+        MatrixConfig::<T>::put(parameters);
+        Self::deposit_event(Event::MatrixConfigUpdated { parameters });
+        Ok(())
+    }
+
     pub fn do_pause() -> DispatchResult {
         if !NetworkPaused::<T>::get() {
             NetworkPauseStartBlock::<T>::put(Self::get_current_block_as_u32());
@@ -496,20 +516,58 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    pub fn do_set_min_max_subnet_node(min: u32, max: u32) -> DispatchResult {
-        ensure!(min < max && min > 0, Error::<T>::InvalidValues);
+    pub fn do_set_subnet_node_limits(
+        min: u32,
+        max_attestation: u32,
+        max_matrix: u32,
+    ) -> DispatchResult {
         ensure!(
-            max <= T::MaxSubnetNodesUpperBound::get(),
+            min >= 3 && min <= max_attestation && min <= max_matrix,
+            Error::<T>::InvalidValues
+        );
+        ensure!(
+            max_attestation <= T::MaxSubnetNodesUpperBound::get()
+                && max_matrix <= T::MaxMatrixSubnetNodesUpperBound::get(),
             Error::<T>::InvalidMaxSubnetNodes
         );
-
         MinSubnetNodes::<T>::set(min);
-        MaxSubnetNodes::<T>::set(max);
-
-        Self::deposit_event(Event::SetMinMaxSubnetNodes(min, max));
-
+        MaxAttestationSubnetNodes::<T>::set(max_attestation);
+        MaxMatrixSubnetNodes::<T>::set(max_matrix);
+        Self::deposit_event(Event::SubnetNodeLimitsUpdated {
+            min,
+            max_attestation,
+            max_matrix,
+        });
         Ok(())
     }
+    pub fn do_set_max_attestation_subnet_nodes(value: u32) -> DispatchResult {
+        ensure!(
+            value >= MinSubnetNodes::<T>::get(),
+            Error::<T>::InvalidValues
+        );
+        ensure!(
+            value <= T::MaxSubnetNodesUpperBound::get(),
+            Error::<T>::InvalidMaxSubnetNodes
+        );
+        MaxAttestationSubnetNodes::<T>::set(value);
+        Self::deposit_event(Event::MaxAttestationSubnetNodesUpdated { value });
+        Ok(())
+    }
+
+    pub fn do_set_max_matrix_subnet_nodes(value: u32) -> DispatchResult {
+        ensure!(
+            value >= MinSubnetNodes::<T>::get(),
+            Error::<T>::InvalidValues
+        );
+        ensure!(
+            value <= T::MaxMatrixSubnetNodesUpperBound::get(),
+            Error::<T>::InvalidMaxSubnetNodes
+        );
+        MaxMatrixSubnetNodes::<T>::set(value);
+        Self::deposit_event(Event::MaxMatrixSubnetNodesUpdated { value });
+        Ok(())
+    }
+
     pub fn do_set_tx_rate_limit(value: u32) -> DispatchResult {
         TxRateLimit::<T>::set(value);
 

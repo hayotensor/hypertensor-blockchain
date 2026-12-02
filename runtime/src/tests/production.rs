@@ -967,3 +967,49 @@ fn maximum_overwatch_batches_fit_signed_limits_and_refund_only_success() {
         apply(reveal, Err(n::Error::<Runtime>::AlreadyRevealed.into()));
     });
 }
+
+#[test]
+fn independent_node_caps_require_supermajority_collective_in_runtime() {
+    use codec::{Decode, Encode};
+    use frame_support::instances::Instance1;
+    for matrix in [false, true] {
+        super::npos::ext().execute_with(|| {
+            let call = RuntimeCall::Network(if matrix {
+                pallet_network::Call::set_max_matrix_subnet_nodes { value: 7 }
+            } else {
+                pallet_network::Call::set_max_attestation_subnet_nodes { value: 7 }
+            });
+            let call = RuntimeCall::decode(&mut &call.encode()[..]).unwrap();
+            for origin in [
+                RuntimeOrigin::signed(account("Alice")),
+                RuntimeOrigin::root(),
+                RuntimeOrigin::from(
+                    pallet_collective::RawOrigin::<AccountId, Instance1>::Members(3, 5),
+                ),
+            ] {
+                assert_noop!(
+                    call.clone()
+                        .dispatch(origin)
+                        .map(|_| ())
+                        .map_err(|e| e.error),
+                    sp_runtime::DispatchError::BadOrigin
+                );
+            }
+            assert_ok!(
+                call.dispatch(RuntimeOrigin::from(pallet_collective::RawOrigin::<
+                    AccountId,
+                    Instance1,
+                >::Members(4, 5),))
+            );
+            assert_eq!(pallet_network::MinSubnetNodes::<Runtime>::get(), 3);
+            assert_eq!(
+                pallet_network::MaxAttestationSubnetNodes::<Runtime>::get(),
+                if matrix { 256 } else { 7 }
+            );
+            assert_eq!(
+                pallet_network::MaxMatrixSubnetNodes::<Runtime>::get(),
+                if matrix { 7 } else { 64 }
+            );
+        });
+    }
+}

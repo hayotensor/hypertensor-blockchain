@@ -12,6 +12,7 @@ use frame_support::{assert_noop, assert_ok, traits::Currency, weights::WeightMet
 
 fn healthy_subnet(id: u32, state: SubnetState, start_epoch: u32, balance: u128) {
     insert_subnet(id, state, start_epoch);
+    super::test_utils::seed_activation_identities(id);
     SubnetSlot::<Test>::insert(id, DesignatedEpochSlots::get().saturating_add(id));
     TotalSubnetDelegateStakeBalance::<Test>::insert(id, balance);
     SubnetReputation::<Test>::insert(id, Network::percentage_factor_as_u128());

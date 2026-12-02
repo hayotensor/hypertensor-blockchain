@@ -464,10 +464,18 @@ impl<T: Config> Pallet<T> {
             .saturating_add(Self::pending_subnet_node_removal_proof_weight());
         (
             settlement
-                .saturating_add(T::WeightInfo::elect_validator(e))
-                .saturating_add(Self::subnet_lifecycle_read_weight().saturating_mul(2)),
+                .saturating_add(Self::attestation_election_weight(e))
+                // Lifecycle selectors plus settlement, precheck, rewards and slash guards.
+                .saturating_add(Self::subnet_lifecycle_read_weight().saturating_mul(6)),
             refundable,
         )
+    }
+
+    /// Bound Attestation election including mechanism-specific policy selection.
+    pub(crate) fn attestation_election_weight(nodes: u32) -> Weight {
+        // Existing benchmark plus the mechanism guard and two policy-source reads.
+        T::WeightInfo::elect_validator(nodes)
+            .saturating_add(Self::subnet_lifecycle_read_weight().saturating_mul(3))
     }
 
     /// Maximum hook work required to reach and finish an assigned subnet's mandatory step.
@@ -579,6 +587,13 @@ impl<T: Config> Pallet<T> {
         current_subnet_epoch: u32,
         subnet_id: u32,
     ) -> Weight {
+        let selector = Self::subnet_lifecycle_read_weight();
+        if weight_meter.try_consume(selector).is_err() {
+            return Weight::zero();
+        }
+        if !Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation) {
+            return Weight::zero();
+        }
         let db_weight = T::DbWeight::get();
 
         // We know the subnet exists because to call this function `SlotAssignment` must exist
@@ -600,7 +615,8 @@ impl<T: Config> Pallet<T> {
             T::WeightInfo::precheck_subnet_consensus_submission(historical_items)
         }
         .max(T::WeightInfo::precheck_subnet_consensus_submission_cancelled())
-        .saturating_add(T::WeightInfo::consensus_settlement_recovery());
+        .saturating_add(T::WeightInfo::consensus_settlement_recovery())
+        .saturating_add(Self::subnet_lifecycle_read_weight());
 
         if !weight_meter.can_consume(precheck_weight) {
             return Weight::zero();
@@ -674,7 +690,8 @@ impl<T: Config> Pallet<T> {
     ) {
         let selector = T::DbWeight::get()
             .reads(1)
-            .saturating_add(Weight::from_parts(0, 4_096));
+            .saturating_add(Weight::from_parts(0, 4_096))
+            .saturating_add(Self::subnet_lifecycle_read_weight());
         if !weight_meter.can_consume(selector) {
             return;
         }
@@ -682,8 +699,13 @@ impl<T: Config> Pallet<T> {
         let admitted_nodes = TotalAdmittedSubnetNodes::<T>::get(subnet_id)
             .min(T::MaxSubnetNodesUpperBound::get())
             .max(Self::MIN_CONSENSUS_VALIDATOR_IDENTITIES);
-        let mandatory = Self::subnet_lifecycle_read_weight()
-            .saturating_add(T::WeightInfo::elect_validator(admitted_nodes));
+        let mandatory = Self::subnet_lifecycle_read_weight().saturating_add(
+            if Self::is_matrix_subnet(subnet_id) {
+                Self::matrix_slot_weight()
+            } else {
+                Self::attestation_election_weight(admitted_nodes)
+            },
+        );
         if !weight_meter.can_consume(mandatory) {
             return;
         }
@@ -735,6 +757,10 @@ impl<T: Config> Pallet<T> {
                     .saturating_sub(TotalAdmittedSubnetNodes::<T>::get(subnet_id))
                     .clamp(1, T::MaxRegisteredNodesUpperBound::get());
                 let maintenance_weight = T::WeightInfo::emission_step_queue(queued_nodes)
+                    .saturating_add(Self::subnet_lifecycle_read_weight())
+                    .saturating_add(
+                        Self::admission_capacity_read_weight().saturating_mul(queued_nodes.into()),
+                    )
                     // Queue admission checks the bounded pending set once per candidate.
                     // Compose that new scan until the queue benchmark is regenerated.
                     .saturating_add(
@@ -750,14 +776,10 @@ impl<T: Config> Pallet<T> {
                     // earlier priority.
                     weight_meter.consume(maintenance_weight);
                     let mut maintenance_meter = WeightMeter::with_limit(maintenance_weight);
-                    Self::handle_registration_queue_with_capacity(
+                    Self::handle_registration_queue(
                         &mut maintenance_meter,
                         subnet_id,
                         current_subnet_epoch,
-                        match subnet.consensus_mechanism {
-                            ConsensusMechanism::Attestation => u32::MAX,
-                            ConsensusMechanism::Matrix => MATRIX_MAX_NODES,
-                        },
                     );
                     Self::update_burn_rate_for_epoch(&mut maintenance_meter, subnet_id);
                 }
@@ -898,22 +920,17 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         current_subnet_epoch: u32,
     ) {
-        Self::handle_registration_queue_with_capacity(
-            weight_meter,
-            subnet_id,
-            current_subnet_epoch,
-            u32::MAX,
-        );
-    }
-
-    /// The slot already read the mechanism. Pass its cap without adding storage work to
-    /// the shared queue algorithm or changing the attestation admission budget.
-    pub(crate) fn handle_registration_queue_with_capacity(
-        weight_meter: &mut WeightMeter,
-        subnet_id: u32,
-        current_subnet_epoch: u32,
-        mechanism_capacity: u32,
-    ) {
+        let read = Self::subnet_lifecycle_read_weight();
+        if !weight_meter.can_consume(read) {
+            return;
+        }
+        weight_meter.consume(read);
+        let Some(subnet) = SubnetsData::<T>::get(subnet_id) else {
+            return;
+        };
+        if subnet.state != SubnetState::Active {
+            return;
+        }
         let db_weight = T::DbWeight::get();
 
         // Seven existing reads plus four queue-clock reads (including both slot lookups).
@@ -933,7 +950,7 @@ impl<T: Config> Pallet<T> {
 
         let subnet_node_queue_epochs =
             Self::get_subnet_node_queue_epochs_for_epoch(subnet_id, current_subnet_epoch);
-        let max_nodes = MaxSubnetNodes::<T>::get().min(mechanism_capacity);
+        let max_nodes = Self::consensus_node_capacity(subnet.consensus_mechanism);
         let total_admitted_nodes = TotalAdmittedSubnetNodes::<T>::get(subnet_id);
         let churn_limit = ChurnLimit::<T>::get(subnet_id);
 
@@ -989,6 +1006,7 @@ impl<T: Config> Pallet<T> {
                 .reads(1)
                 .saturating_add(Self::pending_subnet_node_removal_proof_weight());
             let total_weight_needed = storage_write_weight
+                .saturating_add(Self::admission_capacity_read_weight())
                 .saturating_add(pending_lookup_weight)
                 .saturating_add(db_weight.reads_writes(4, 4)); // Account for do_admit_subnet_node weight consumption
 
@@ -1367,7 +1385,10 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         prev_subnet_epoch: u32,
     ) -> (Option<ConsensusSubmissionData<T>>, Weight) {
-        let mut weight = Weight::zero();
+        let mut weight = Self::subnet_lifecycle_read_weight();
+        if !Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation) {
+            return (None, weight);
+        }
         let db_weight = T::DbWeight::get();
 
         weight = weight.saturating_add(db_weight.reads(1));

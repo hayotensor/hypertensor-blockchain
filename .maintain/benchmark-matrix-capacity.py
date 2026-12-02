@@ -24,7 +24,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 METHODS = ','.join('capacity_matrix_' + x for x in (
-    'open', 'commit', 'reveal', 'commit_loaded', 'reveal_loaded', 'slot', 'failed_credits', 'promotions', 'sparse_stake', 'no_scores'))
+    'open', 'commit', 'reveal', 'commit_loaded', 'reveal_loaded', 'slot', 'reputation_cap',
+    'failed_credits', 'promotions', 'sparse_stake', 'no_scores'))
 
 
 def command(args, directory, name, env=None):
@@ -72,8 +73,8 @@ def main():
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(original, dest)
             hashes[name] = hashlib.sha256(original.read_bytes()).hexdigest()
-        types = source / 'pallets/network/src/consensus/matrix/types.rs'
-        old = 'pub const MATRIX_MAX_NODES: u32 = 64;'
+        types = source / 'runtime/src/configs/common.rs'
+        old = 'pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = 64;'
         text = types.read_text()
         assert text.count(old) == 1
         types.write_text(text.replace(old, old.replace('64', '512')))
@@ -81,10 +82,10 @@ def main():
             'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
             'source_sha256': hashes, 'research_matrix_bound': 512,
             'production_matrix_bound': 64, 'production_weights_regenerated': False,
-            'research_overrides': {'pallets/network/src/consensus/matrix/types.rs': {
-                'original_sha256': hashes['pallets/network/src/consensus/matrix/types.rs'],
+            'research_overrides': {'runtime/src/configs/common.rs': {
+                'original_sha256': hashes['runtime/src/configs/common.rs'],
                 'research_sha256': hashlib.sha256(types.read_bytes()).hexdigest(),
-                'replacement': 'MATRIX_MAX_NODES: 64 -> 512'}},
+                'replacement': 'NetworkMaxMatrixSubnetNodesUpperBound: 64 -> 512'}},
             'host': platform.platform(), 'node': str(node),
             'node_sha256': hashlib.sha256(node.read_bytes()).hexdigest(),
             'rustc': subprocess.check_output(['rustc', '--version'], text=True).strip(),

@@ -22,87 +22,19 @@ impl<T: Config> Pallet<T> {
 
     pub(crate) fn matrix_slot_weight() -> Weight {
         // 0.45 seconds for bounded matrix work plus the existing 64-node financial envelope.
-        let shared = Self::subnet_slot_mandatory_weight(MATRIX_MAX_NODES, 0, MATRIX_MAX_NODES);
+        let shared = Self::subnet_slot_mandatory_weight(
+            T::MaxMatrixSubnetNodesUpperBound::get(),
+            0,
+            T::MaxMatrixSubnetNodesUpperBound::get(),
+        );
         shared
+            .saturating_add(Self::subnet_lifecycle_read_weight())
             .saturating_add(Weight::from_parts(450_000_000_000, 2 * 1024 * 1024))
-            .saturating_add(T::DbWeight::get().reads_writes(600, 150))
+            .saturating_add(T::DbWeight::get().reads_writes(603, 150))
     }
 
     pub(crate) fn is_matrix_subnet(subnet_id: u32) -> bool {
         Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Matrix)
-    }
-
-    pub(crate) fn subnet_node_capacity(subnet_id: u32) -> u32 {
-        let limit = MaxSubnetNodes::<T>::get();
-        if Self::is_matrix_subnet(subnet_id) {
-            limit.min(MatrixConfig::<T>::get().max_nodes)
-        } else {
-            limit
-        }
-    }
-
-    /// Shared preconditions for registration and preactivation selection.
-    pub(crate) fn ensure_consensus_mechanism_supported(
-        mechanism: ConsensusMechanism,
-        admitted_nodes: u32,
-    ) -> DispatchResult {
-        if mechanism == ConsensusMechanism::Matrix {
-            ensure!(
-                T::EpochLength::get() >= 2,
-                Error::<T>::InvalidMatrixEpochLength
-            );
-            ensure!(
-                admitted_nodes <= MatrixConfig::<T>::get().max_nodes,
-                Error::<T>::MaxSubnetNodes
-            );
-            ensure!(
-                MinSubnetNodes::<T>::get() <= MatrixConfig::<T>::get().max_nodes,
-                Error::<T>::MaxSubnetNodes
-            );
-        }
-        Ok(())
-    }
-
-    pub(crate) fn do_owner_set_consensus_mechanism(
-        owner: T::AccountId,
-        subnet_id: u32,
-        mechanism: ConsensusMechanism,
-    ) -> DispatchResult {
-        ensure!(
-            Self::is_subnet_owner(&owner, subnet_id).unwrap_or(false),
-            Error::<T>::NotSubnetOwner
-        );
-        SubnetsData::<T>::try_mutate(subnet_id, |subnet| -> DispatchResult {
-            let subnet = subnet.as_mut().ok_or(Error::<T>::InvalidSubnetId)?;
-            ensure!(
-                subnet.state == SubnetState::Registered,
-                Error::<T>::SubnetActivatedAlready
-            );
-            if mechanism == ConsensusMechanism::Matrix {
-                Self::ensure_consensus_mechanism_supported(
-                    mechanism,
-                    TotalAdmittedSubnetNodes::<T>::get(subnet_id),
-                )?;
-            }
-            subnet.consensus_mechanism = mechanism;
-            Ok(())
-        })?;
-        Self::deposit_event(Event::ConsensusMechanismSelected {
-            subnet_id,
-            mechanism,
-        });
-        Ok(())
-    }
-
-    pub(crate) fn do_set_matrix_config(parameters: MatrixParameters) -> DispatchResult {
-        ensure!(parameters.is_valid(), Error::<T>::InvalidPercent);
-        ensure!(
-            parameters.commit_blocks(T::EpochLength::get()).is_some(),
-            Error::<T>::InvalidMatrixEpochLength
-        );
-        MatrixConfig::<T>::put(parameters);
-        Self::deposit_event(Event::MatrixConfigUpdated { parameters });
-        Ok(())
     }
 
     pub(crate) fn open_matrix_round(subnet_id: u32, epoch: u32) {
@@ -120,6 +52,9 @@ impl<T: Config> Pallet<T> {
             return;
         }
         let parameters = MatrixConfig::<T>::get();
+        let Some(reputation) = Self::matrix_reputation_for_epoch(subnet_id, epoch) else {
+            return;
+        };
         if !parameters.is_valid() {
             return;
         }
@@ -134,9 +69,11 @@ impl<T: Config> Pallet<T> {
                 node.classification.node_class != SubnetNodeClass::Queued
                     && !pending.contains(&node.id)
             })
-            .take(MATRIX_MAX_NODES as usize + 1)
+            .take(T::MaxMatrixSubnetNodesUpperBound::get() as usize + 1)
             .collect();
-        if nodes.len() < parameters.min_nodes as usize || nodes.len() > MATRIX_MAX_NODES as usize {
+        if nodes.len() < MinSubnetNodes::<T>::get() as usize
+            || nodes.len() > T::MaxMatrixSubnetNodesUpperBound::get() as usize
+        {
             return;
         }
         nodes.sort_by_key(|node| node.id);
@@ -175,6 +112,7 @@ impl<T: Config> Pallet<T> {
             stake,
             policy,
             parameters,
+            reputation,
         };
         MatrixRounds::<T>::insert(subnet_id, epoch, round);
         ConsensusRoundSettlementStatus::<T>::insert(subnet_id, epoch, false);
@@ -189,7 +127,7 @@ impl<T: Config> Pallet<T> {
         epoch: u32,
         node: u32,
         round: &MatrixRound,
-        scores: &MatrixScores,
+        scores: &MatrixScores<T>,
         salt: &[u8; 32],
     ) -> T::Hash {
         let roster_hash = T::Hashing::hash_of(&round.nodes);
@@ -268,7 +206,7 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         epoch: u32,
         node: u32,
-        scores: MatrixScores,
+        scores: MatrixScores<T>,
         salt: [u8; 32],
     ) -> DispatchResultWithPostInfo {
         let round = Self::matrix_submission_round(&hotkey, subnet_id, epoch, node)?;

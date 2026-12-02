@@ -11,6 +11,7 @@ fn registered_subnet(subnet: u32, registration_epoch: u32) {
     SubnetRegistrationEpochs::<Test>::put(4);
     SubnetEnactmentEpochs::<Test>::put(3);
     insert_subnet(subnet, SubnetState::Registered, registration_epoch);
+    super::test_utils::seed_activation_identities(subnet);
     SubnetRegistrationEpoch::<Test>::insert(subnet, registration_epoch);
     SubnetOwner::<Test>::insert(subnet, account(0));
     SubnetReputation::<Test>::insert(subnet, TOKEN);

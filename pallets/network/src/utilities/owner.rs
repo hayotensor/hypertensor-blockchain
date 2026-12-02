@@ -19,6 +19,46 @@
 use super::*;
 
 impl<T: Config> Pallet<T> {
+    pub(crate) fn do_owner_set_matrix_reputation(
+        owner: T::AccountId,
+        subnet_id: u32,
+        reputation: MatrixReputation,
+    ) -> DispatchResult {
+        ensure!(
+            Self::is_subnet_owner(&owner, subnet_id).unwrap_or(false),
+            Error::<T>::NotSubnetOwner
+        );
+        ensure!(
+            Self::is_matrix_subnet(subnet_id),
+            Error::<T>::InvalidConsensusMechanism
+        );
+        ensure!(reputation.is_valid(), Error::<T>::InvalidPercent);
+        ensure!(
+            MatrixReputationLimits::<T>::get().contains(&reputation),
+            Error::<T>::MatrixReputationOutOfBounds
+        );
+        let epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
+        let cooldown =
+            SubnetOwnerFactorCooldownEpochs::<T>::get().max(MIN_OWNER_FACTOR_COOLDOWN_EPOCHS);
+        let effective_subnet_epoch = epoch
+            .checked_add(cooldown)
+            .ok_or(Error::<T>::InvalidValues)?;
+        let mut schedule = SubnetMatrixReputation::<T>::get(subnet_id);
+        schedule.current = schedule.for_epoch(epoch);
+        schedule.pending = Some(PendingMatrixReputation {
+            effective_subnet_epoch,
+            reputation,
+        });
+        SubnetMatrixReputation::<T>::insert(subnet_id, schedule);
+        Self::deposit_event(Event::MatrixReputationUpdateScheduled {
+            subnet_id,
+            owner,
+            reputation,
+            effective_subnet_epoch,
+        });
+        Ok(())
+    }
+
     fn next_owner_parameter_effective_subnet_epoch(current_subnet_epoch: u32) -> u32 {
         current_subnet_epoch.saturating_add(OWNER_PARAMETER_ACTIVATION_DELAY_EPOCHS)
     }
@@ -140,6 +180,9 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         subnet_epoch: u32,
     ) -> u128 {
+        if Self::is_matrix_subnet(subnet_id) {
+            return MatrixConfig::<T>::get().validator_node_count_decay;
+        }
         Self::effective_u128_value_for_epoch(
             ConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
             PendingConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
@@ -151,6 +194,9 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         subnet_epoch: u32,
     ) -> u128 {
+        if Self::is_matrix_subnet(subnet_id) {
+            return MatrixConfig::<T>::get().validator_stake_weight_power;
+        }
         Self::effective_u128_value_for_epoch(
             ConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
             PendingConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
@@ -1110,6 +1156,10 @@ impl<T: Config> Pallet<T> {
             Self::is_subnet_owner(&coldkey, subnet_id).unwrap_or(false),
             Error::<T>::NotSubnetOwner
         );
+        ensure!(
+            Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation),
+            Error::<T>::InvalidConsensusMechanism
+        );
 
         ensure!(
             value <= Self::percentage_factor_as_u128(),
@@ -1164,6 +1214,10 @@ impl<T: Config> Pallet<T> {
         ensure!(
             Self::is_subnet_owner(&coldkey, subnet_id).unwrap_or(false),
             Error::<T>::NotSubnetOwner
+        );
+        ensure!(
+            Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation),
+            Error::<T>::InvalidConsensusMechanism
         );
 
         ensure!(
@@ -1320,6 +1374,19 @@ impl<T: Config> Pallet<T> {
         );
 
         ensure!(updates.has_update(), Error::<T>::InvalidValues);
+
+        // Inclusion/service factors are shared. Attestation participation and proposer
+        // penalties have no Matrix meaning, so reject even a mixed update atomically.
+        if updates.non_attestor_decrease.is_some()
+            || updates.non_consensus_attestor_decrease.is_some()
+            || updates.validator_absent_decrease.is_some()
+            || updates.validator_non_consensus_decrease.is_some()
+        {
+            ensure!(
+                Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation),
+                Error::<T>::InvalidConsensusMechanism
+            );
+        }
 
         Self::validate_reputation_factor_update(
             updates.absent_decrease,

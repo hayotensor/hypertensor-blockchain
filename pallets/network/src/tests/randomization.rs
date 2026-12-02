@@ -108,6 +108,7 @@ fn nonempty_attributable_pool_elects_during_babe_bootstrap() {
     new_test_ext().execute_with(|| {
         assert_eq!(pallet_babe::EpochStart::<Test>::get(), (0, 0));
         let subnet_id = 11u32;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let candidates = vec![10u32, 20, 30, 40];
         crate::SubnetNodeElectionSlots::<Test>::insert(subnet_id, &candidates);
         for node_id in &candidates {
@@ -165,6 +166,7 @@ fn electing_the_same_round_at_another_block_does_not_change_the_draw() {
                 &Default::default(),
             );
             let subnet_id = 11u32;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
             let subnet_epoch = 7u32;
             crate::SubnetNodeElectionSlots::<Test>::insert(subnet_id, vec![10, 20, 30, 40]);
             for node_id in [10u32, 20, 30, 40] {

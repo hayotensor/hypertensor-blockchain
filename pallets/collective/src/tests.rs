@@ -191,6 +191,7 @@ impl pallet_network::Config for Test {
     type InitialSubnetUid = NetworkInitialSubnetUid;
     type MaxPhysicalSubnetsUpperBound = NetworkMaxPhysicalSubnetsUpperBound;
     type MaxSubnetNodesUpperBound = NetworkMaxSubnetNodesUpperBound;
+    type MaxMatrixSubnetNodesUpperBound = ConstU32<64>;
     type MaxValidatorNodesUpperBound = NetworkMaxValidatorNodesUpperBound;
     type MaxOverwatchNodesUpperBound = NetworkMaxOverwatchNodesUpperBound;
     type MaxOverwatchCommitCutoffPercent = NetworkMaxOverwatchCommitCutoffPercent;
