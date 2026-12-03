@@ -14,18 +14,14 @@ use crate::{
     MinChurnLimitMultiplier, MinConsensusValidatorStakeWeightPower, MinDelegateStakePercentage,
     MinMaxRegisteredNodes, MinNodeReputationFactor, MinProbationRounds, MinQueueEpochs,
     MinSubnetMinStake, MinSubnetNodeReputation, MinSubnetNodes, NetworkMaxStakeBalance,
-    NodeBurnRateAlpha, NodeRegistrationInitialValidatorIds, PeerInfo,
-    PendingConsensusValidatorNodeCountDecay, PendingConsensusValidatorStakeWeightPower,
-    PendingMinSubnetNodeReputation, PendingProbationRounds, PendingQueueImmunityEpochs,
-    PendingSubnetDelegateStakeRewardsPercentage,
-    PendingSubnetNodeMinWeightDecreaseReputationThreshold, PendingSubnetNodeQueueEpochs,
+    NodeBurnRateAlpha, NodeRegistrationInitialValidatorIds, PeerInfo, PendingSubnetNodeQueueEpochs,
     PendingSubnetOwner, ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData,
     SubnetBootnodeAccess, SubnetData, SubnetDelegateStakeRewardsPercentage,
     SubnetDelegateStakeRewardsUpdatePeriod, SubnetElectedValidator, SubnetMaxStakeBalance,
     SubnetMinStakeBalance, SubnetName, SubnetNode, SubnetNodeClass, SubnetNodeClassification,
     SubnetNodeElectionSlots, SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeQueue,
     SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodesData, SubnetOwner, SubnetRemovalReason,
-    SubnetRepo, SubnetReputation, SubnetReputationFactorSchedules, SubnetReputationFactorUpdates,
+    SubnetRepo, SubnetReputation, SubnetReputationFactorUpdates, SubnetReputationFactorsConfig,
     SubnetState, SubnetsData, TargetNodeRegistrationsPerEpoch, TotalElectableNodes,
     TotalSubnetElectableNodes, NETWORK_SUBNET_EMISSION_SLOT,
 };
@@ -363,8 +359,6 @@ fn test_do_owner_update_probation_rounds() {
         let original_owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
 
-        let old_value = ProbationRounds::<Test>::get(subnet_id);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let new_value = ProbationRounds::<Test>::get(subnet_id) + 1;
 
         assert_ok!(Network::owner_update_probation_rounds(
@@ -373,21 +367,7 @@ fn test_do_owner_update_probation_rounds() {
             new_value
         ));
 
-        assert_eq!(ProbationRounds::<Test>::get(subnet_id), old_value);
-        assert_eq!(
-            Network::get_probation_rounds_for_epoch(subnet_id, current_subnet_epoch),
-            old_value
-        );
-        assert_eq!(
-            Network::get_probation_rounds_for_epoch(subnet_id, current_subnet_epoch + 1),
-            new_value
-        );
-        assert_eq!(
-            PendingProbationRounds::<Test>::get(subnet_id)
-                .unwrap()
-                .value,
-            new_value
-        );
+        assert_eq!(ProbationRounds::<Test>::get(subnet_id), new_value);
 
         assert_err!(
             Network::owner_update_probation_rounds(
@@ -505,8 +485,6 @@ fn test_do_owner_update_queue_immunity_epochs() {
             Error::<Test>::InvalidQueueImmunityEpochs
         );
 
-        let old_value = QueueImmunityEpochs::<Test>::get(subnet_id);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let new_value = MinQueueEpochs::<Test>::get();
 
         assert_ok!(Network::owner_update_queue_immunity_epochs(
@@ -515,20 +493,7 @@ fn test_do_owner_update_queue_immunity_epochs() {
             new_value
         ));
 
-        assert_eq!(QueueImmunityEpochs::<Test>::get(subnet_id), old_value);
-        assert_eq!(
-            Network::get_queue_immunity_epochs_for_epoch(subnet_id, current_subnet_epoch),
-            old_value
-        );
-        assert_eq!(
-            Network::get_queue_immunity_epochs_for_epoch(subnet_id, current_subnet_epoch + 1),
-            new_value
-        );
-
-        let pending = PendingQueueImmunityEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, original_owner.clone());
+        assert_eq!(QueueImmunityEpochs::<Test>::get(subnet_id), new_value);
 
         let replacement_value = new_value + 1;
         assert_ok!(Network::owner_update_queue_immunity_epochs(
@@ -536,50 +501,35 @@ fn test_do_owner_update_queue_immunity_epochs() {
             subnet_id,
             replacement_value
         ));
-        let pending = PendingQueueImmunityEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, replacement_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
+
+        assert_eq!(
+            QueueImmunityEpochs::<Test>::get(subnet_id),
+            replacement_value
+        );
     })
 }
 
 #[test]
-fn test_owner_pending_parameter_update_cannot_be_replaced_during_activation_epoch() {
+fn test_owner_queue_immunity_can_be_updated_in_consecutive_epochs() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
         insert_subnet(subnet_id, SubnetState::Active, 0);
         let owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &owner);
-
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let value = MinQueueEpochs::<Test>::get();
-
         assert_ok!(Network::owner_update_queue_immunity_epochs(
             RuntimeOrigin::signed(owner.clone()),
             subnet_id,
             value
         ));
-
-        PendingQueueImmunityEpochs::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-
-        assert_err!(
-            Network::owner_update_queue_immunity_epochs(
-                RuntimeOrigin::signed(owner),
-                subnet_id,
-                value + 1
-            ),
-            Error::<Test>::OwnerParameterUpdatePendingActivation
-        );
-
-        let pending = PendingQueueImmunityEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch);
-        assert_eq!(
-            Network::get_queue_immunity_epochs_for_epoch(subnet_id, current_subnet_epoch),
-            value
-        );
-    })
+        increase_epochs(1);
+        assert_ok!(Network::owner_update_queue_immunity_epochs(
+            RuntimeOrigin::signed(owner),
+            subnet_id,
+            value + 1
+        ));
+        assert_eq!(QueueImmunityEpochs::<Test>::get(subnet_id), value + 1);
+    });
 }
 
 #[test]
@@ -592,9 +542,6 @@ fn do_owner_update_subnet_node_min_weight_decrease_reputation_threshold() {
 
         let new_value = 1;
 
-        let old_value = SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
         assert_ok!(
             Network::owner_update_subnet_node_min_weight_decrease_reputation_threshold(
                 RuntimeOrigin::signed(original_owner.clone()),
@@ -605,27 +552,8 @@ fn do_owner_update_subnet_node_min_weight_decrease_reputation_threshold() {
 
         assert_eq!(
             SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id),
-            old_value
-        );
-        assert_eq!(
-            Network::get_subnet_node_min_weight_decrease_reputation_threshold_for_epoch(
-                subnet_id,
-                current_subnet_epoch
-            ),
-            old_value
-        );
-        assert_eq!(
-            Network::get_subnet_node_min_weight_decrease_reputation_threshold_for_epoch(
-                subnet_id,
-                current_subnet_epoch + 1
-            ),
             new_value
         );
-        let pending =
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, original_owner.clone());
 
         let replacement_value = new_value + 1;
         assert_ok!(
@@ -635,10 +563,11 @@ fn do_owner_update_subnet_node_min_weight_decrease_reputation_threshold() {
                 replacement_value
             )
         );
-        let pending =
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, replacement_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
+
+        assert_eq!(
+            SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id),
+            replacement_value
+        );
 
         assert_err!(
             Network::owner_update_subnet_node_min_weight_decrease_reputation_threshold(
@@ -1256,7 +1185,6 @@ fn test_owner_update_probation_rounds() {
 
         // Set initial owner
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
         let probation_rounds = ProbationRounds::<Test>::get(subnet_id);
 
@@ -1267,28 +1195,17 @@ fn test_owner_update_probation_rounds() {
             new_probation_rounds
         ));
 
-        assert_eq!(ProbationRounds::<Test>::get(subnet_id), probation_rounds);
         assert_eq!(
-            Network::get_probation_rounds_for_epoch(subnet_id, current_subnet_epoch),
-            probation_rounds
-        );
-        assert_eq!(
-            Network::get_probation_rounds_for_epoch(subnet_id, current_subnet_epoch + 1),
+            ProbationRounds::<Test>::get(subnet_id),
             new_probation_rounds
         );
 
-        let pending = PendingProbationRounds::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_probation_rounds);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, original_owner.clone());
-
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::ProbationRoundsUpdateScheduled {
+            Event::ProbationRoundsUpdated {
                 subnet_id: subnet_id,
                 owner: original_owner.clone(),
                 value: new_probation_rounds,
-                effective_subnet_epoch: current_subnet_epoch + 1
             }
         );
 
@@ -1298,9 +1215,11 @@ fn test_owner_update_probation_rounds() {
             subnet_id,
             replacement_probation_rounds
         ));
-        let pending = PendingProbationRounds::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, replacement_probation_rounds);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
+
+        assert_eq!(
+            ProbationRounds::<Test>::get(subnet_id),
+            replacement_probation_rounds
+        );
     });
 }
 
@@ -2016,7 +1935,7 @@ fn test_owner_update_delegate_stake_percentage() {
         let dstake_perc = SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id);
 
         let new_dstake_perc = dstake_perc + 1;
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
+
         assert_ok!(Network::owner_update_delegate_stake_percentage(
             RuntimeOrigin::signed(original_owner.clone()),
             subnet_id,
@@ -2025,23 +1944,15 @@ fn test_owner_update_delegate_stake_percentage() {
 
         assert_eq!(
             SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
-            dstake_perc
+            new_dstake_perc
         );
-        let pending = PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_dstake_perc);
-        assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
-        );
-        assert_eq!(pending.owner, original_owner.clone());
 
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::SubnetDelegateStakeRewardsPercentageUpdateScheduled {
+            Event::SubnetDelegateStakeRewardsPercentageUpdated {
                 subnet_id: subnet_id,
                 owner: original_owner.clone(),
                 value: new_dstake_perc,
-                effective_subnet_epoch: current_subnet_epoch.saturating_add(1)
             }
         );
     });
@@ -2063,10 +1974,9 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
         let update_period = SubnetDelegateStakeRewardsUpdatePeriod::<Test>::get();
         System::set_block_number(last_update + update_period + 1);
 
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let active_rate = SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id);
         let new_rate = active_rate + 1;
-        let current_policy = Network::consensus_policy_snapshot(subnet_id, current_subnet_epoch);
+        let current_policy = Network::consensus_policy_snapshot(subnet_id);
 
         assert_ok!(Network::owner_update_delegate_stake_percentage(
             RuntimeOrigin::signed(original_owner.clone()),
@@ -2074,13 +1984,8 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
             new_rate
         ));
 
-        let pending = PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).unwrap();
-        let events_after_scheduling = network_events();
-        assert_eq!(
-            Network::consensus_policy_snapshot(subnet_id, current_subnet_epoch),
-            current_policy,
-            "the scheduled rate must not affect the current epoch's policy"
-        );
+        let events_after_update = network_events();
+
         let (current_epoch_rewards, _) = Network::calculate_rewards_with_policy(
             1_000_000_000_000_000_000,
             Network::percentage_factor_as_u128(),
@@ -2092,12 +1997,10 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
         );
         assert_eq!(
             SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
-            active_rate
+            new_rate
         );
-        assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_some());
 
-        let next_policy =
-            Network::consensus_policy_snapshot(subnet_id, current_subnet_epoch.saturating_add(1));
+        let next_policy = Network::consensus_policy_snapshot(subnet_id);
         assert_eq!(
             next_policy.subnet_delegate_stake_rewards_percentage,
             new_rate
@@ -2113,19 +2016,16 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
         );
         assert_eq!(
             SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
-            active_rate,
-            "production reward calculation reads its snapshot without promoting pending storage"
+            new_rate,
+            "reward calculation does not modify configured policy"
         );
-        assert_eq!(
-            PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
-            Some(pending)
-        );
-        assert_eq!(network_events(), events_after_scheduling);
+
+        assert_eq!(network_events(), events_after_update);
     });
 }
 
 #[test]
-fn test_remove_subnet_clears_pending_delegate_stake_percentage_update() {
+fn test_remove_subnet_clears_delegate_stake_percentage_configuration() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "subnet-name".into();
         let deposit_amount: u128 = 10000000000000000000000;
@@ -2146,11 +2046,15 @@ fn test_remove_subnet_clears_pending_delegate_stake_percentage_update() {
             subnet_id,
             new_rate
         ));
-        assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_some());
+        assert!(SubnetDelegateStakeRewardsPercentage::<Test>::contains_key(
+            subnet_id
+        ));
 
         Network::do_remove_subnet(subnet_id, SubnetRemovalReason::Owner);
         super::test_utils::drain_removed_subnets();
-        assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_none());
+        assert!(!SubnetDelegateStakeRewardsPercentage::<Test>::contains_key(
+            subnet_id
+        ));
     });
 }
 
@@ -2229,7 +2133,10 @@ fn test_owner_update_delegate_stake_percentage_period_uses_saturating_add() {
             ),
             Error::<Test>::DelegateStakePercentageUpdateTooSoon
         );
-        assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_none());
+        assert_eq!(
+            SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
+            new_dstake_perc - 1
+        );
     });
 }
 
@@ -2300,7 +2207,6 @@ fn test_owner_update_delegate_stake_percentage_update_too_large() {
         );
 
         // insert to max
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::remove(subnet_id);
         SubnetDelegateStakeRewardsPercentage::<Test>::insert(
             subnet_id,
             MaxDelegateStakePercentage::<Test>::get(),
@@ -2314,7 +2220,6 @@ fn test_owner_update_delegate_stake_percentage_update_too_large() {
             Error::<Test>::InvalidDelegateStakePercentage
         );
 
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::remove(subnet_id);
         SubnetDelegateStakeRewardsPercentage::<Test>::insert(
             subnet_id,
             MinDelegateStakePercentage::<Test>::get(),
@@ -3076,8 +2981,6 @@ fn test_owner_update_min_subnet_node_reputation() {
         let original_owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
 
-        let old_value = MinSubnetNodeReputation::<Test>::get(subnet_id);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let new_value = test_percent(1, 2);
 
         assert_ok!(Network::owner_update_min_subnet_node_reputation(
@@ -3086,29 +2989,14 @@ fn test_owner_update_min_subnet_node_reputation() {
             new_value
         ));
 
-        let result_value = MinSubnetNodeReputation::<Test>::get(subnet_id);
-        assert_eq!(result_value, old_value);
-        assert_eq!(
-            Network::get_min_subnet_node_reputation_for_epoch(subnet_id, current_subnet_epoch),
-            old_value
-        );
-        assert_eq!(
-            Network::get_min_subnet_node_reputation_for_epoch(subnet_id, current_subnet_epoch + 1),
-            new_value
-        );
-
-        let pending = PendingMinSubnetNodeReputation::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, original_owner.clone());
+        assert_eq!(MinSubnetNodeReputation::<Test>::get(subnet_id), new_value);
 
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::MinSubnetNodeReputationUpdateScheduled {
+            Event::MinSubnetNodeReputationUpdated {
                 subnet_id: subnet_id,
                 owner: original_owner.clone(),
                 value: new_value,
-                effective_subnet_epoch: current_subnet_epoch + 1
             }
         );
 
@@ -3118,14 +3006,16 @@ fn test_owner_update_min_subnet_node_reputation() {
             subnet_id,
             replacement_value
         ));
-        let pending = PendingMinSubnetNodeReputation::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, replacement_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
+
+        assert_eq!(
+            MinSubnetNodeReputation::<Test>::get(subnet_id),
+            replacement_value
+        );
     });
 }
 
 #[test]
-fn test_owner_update_reputation_factors_schedules_single_factor() {
+fn test_owner_update_reputation_factors_writes_single_factor() {
     new_test_ext().execute_with(|| {
         increase_epochs(1);
         let subnet_name: Vec<u8> = "subnet-name".into();
@@ -3138,7 +3028,6 @@ fn test_owner_update_reputation_factors_schedules_single_factor() {
         let original_owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
 
-        let current_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let new_value = MinNodeReputationFactor::<Test>::get();
 
         assert_ok!(Network::owner_update_reputation_factors(
@@ -3150,32 +3039,19 @@ fn test_owner_update_reputation_factors_schedules_single_factor() {
             }
         ));
 
-        let schedule = SubnetReputationFactorSchedules::<Test>::get(subnet_id);
-        let pending = schedule.pending.unwrap();
-
-        assert_ne!(schedule.current.absent_decrease, new_value);
-        assert_eq!(pending.factors.absent_decrease, new_value);
+        let factors = SubnetReputationFactorsConfig::<Test>::get(subnet_id);
+        assert_eq!(factors.absent_decrease, new_value);
         assert_eq!(
-            pending.factors.included_increase,
-            schedule.current.included_increase
-        );
-        assert_eq!(pending.effective_subnet_epoch, current_epoch + 1);
-        assert_eq!(
-            Network::get_reputation_factors_for_epoch(subnet_id, current_epoch).absent_decrease,
-            schedule.current.absent_decrease
-        );
-        assert_eq!(
-            Network::get_reputation_factors_for_epoch(subnet_id, current_epoch + 1).absent_decrease,
-            new_value
+            factors.included_increase,
+            crate::SubnetReputationFactors::default().included_increase
         );
 
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::SubnetReputationFactorsUpdateScheduled {
+            Event::SubnetReputationFactorsUpdated {
                 subnet_id: subnet_id,
                 owner: original_owner.clone(),
-                factors: pending.factors,
-                effective_subnet_epoch: current_epoch + 1
+                factors,
             }
         );
     });
@@ -3197,7 +3073,6 @@ fn test_owner_update_consensus_validator_node_count_decay() {
 
         let percentage_factor = Network::percentage_factor_as_u128();
         let new_value = test_percent(1, 2);
-        let scheduled_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
         assert_eq!(
             ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id),
@@ -3212,37 +3087,19 @@ fn test_owner_update_consensus_validator_node_count_decay() {
 
         assert_eq!(
             ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id),
-            percentage_factor
-        );
-        assert_eq!(
-            Network::get_consensus_validator_node_count_decay_for_epoch(
-                subnet_id,
-                scheduled_subnet_epoch,
-            ),
-            percentage_factor
-        );
-        assert_eq!(
-            Network::get_consensus_validator_node_count_decay_for_epoch(
-                subnet_id,
-                scheduled_subnet_epoch + 1,
-            ),
             new_value
         );
-        let pending = PendingConsensusValidatorNodeCountDecay::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, scheduled_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner.clone());
+
         assert_eq!(
             LastConsensusValidatorNodeCountDecayUpdate::<Test>::get(subnet_id),
             Some(Network::get_current_epoch_as_u32())
         );
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::ConsensusValidatorNodeCountDecayUpdateScheduled {
+            Event::ConsensusValidatorNodeCountDecayUpdated {
                 subnet_id,
                 owner: owner.clone(),
                 value: new_value,
-                effective_subnet_epoch: scheduled_subnet_epoch + 1,
             }
         );
 
@@ -3280,45 +3137,14 @@ fn test_owner_update_consensus_validator_node_count_decay() {
 
         increase_epochs(ConsensusValidatorNodeCountDecayUpdateInterval::<Test>::get());
 
-        assert_err!(
-            Network::owner_update_consensus_validator_node_count_decay(
-                RuntimeOrigin::signed(owner.clone()),
-                subnet_id,
-                0
-            ),
-            Error::<Test>::OwnerParameterUpdatePendingActivation
-        );
-
-        increase_epochs(1);
-
         assert_ok!(Network::owner_update_consensus_validator_node_count_decay(
             RuntimeOrigin::signed(owner.clone()),
             subnet_id,
             0
         ));
-        assert_eq!(
-            ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id),
-            new_value
-        );
-        let replacement_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let pending = PendingConsensusValidatorNodeCountDecay::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, 0);
-        assert_eq!(pending.effective_subnet_epoch, replacement_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner);
-        assert_eq!(
-            Network::get_consensus_validator_node_count_decay_for_epoch(
-                subnet_id,
-                replacement_subnet_epoch,
-            ),
-            new_value
-        );
-        assert_eq!(
-            Network::get_consensus_validator_node_count_decay_for_epoch(
-                subnet_id,
-                replacement_subnet_epoch + 1,
-            ),
-            0
-        );
+        assert_eq!(ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id), 0);
+
+        assert_eq!(ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id), 0);
     });
 }
 
@@ -3377,7 +3203,6 @@ fn test_owner_update_consensus_validator_stake_weight_power() {
 
         let percentage_factor = Network::percentage_factor_as_u128();
         let new_value = test_percent(1, 2);
-        let scheduled_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
@@ -3402,37 +3227,19 @@ fn test_owner_update_consensus_validator_stake_weight_power() {
 
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
-            percentage_factor
-        );
-        assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                scheduled_subnet_epoch,
-            ),
-            percentage_factor
-        );
-        assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                scheduled_subnet_epoch + 1,
-            ),
             new_value
         );
-        let pending = PendingConsensusValidatorStakeWeightPower::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, scheduled_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner.clone());
+
         assert_eq!(
             LastConsensusValidatorStakeWeightPowerUpdate::<Test>::get(subnet_id),
             Some(Network::get_current_epoch_as_u32())
         );
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::ConsensusValidatorStakeWeightPowerUpdateScheduled {
+            Event::ConsensusValidatorStakeWeightPowerUpdated {
                 subnet_id,
                 owner: owner.clone(),
                 value: new_value,
-                effective_subnet_epoch: scheduled_subnet_epoch + 1,
             }
         );
 
@@ -3446,16 +3253,6 @@ fn test_owner_update_consensus_validator_stake_weight_power() {
         );
 
         increase_epochs(ConsensusValidatorStakeWeightPowerUpdateInterval::<Test>::get());
-        assert_err!(
-            Network::owner_update_consensus_validator_stake_weight_power(
-                RuntimeOrigin::signed(owner.clone()),
-                subnet_id,
-                0
-            ),
-            Error::<Test>::OwnerParameterUpdatePendingActivation
-        );
-
-        increase_epochs(1);
         assert_ok!(
             Network::owner_update_consensus_validator_stake_weight_power(
                 RuntimeOrigin::signed(owner.clone()),
@@ -3465,25 +3262,11 @@ fn test_owner_update_consensus_validator_stake_weight_power() {
         );
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
-            new_value
+            0
         );
-        let replacement_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let pending = PendingConsensusValidatorStakeWeightPower::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, 0);
-        assert_eq!(pending.effective_subnet_epoch, replacement_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner);
+
         assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                replacement_subnet_epoch,
-            ),
-            new_value
-        );
-        assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                replacement_subnet_epoch + 1,
-            ),
+            ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
             0
         );
     });
@@ -3549,22 +3332,13 @@ fn test_owner_update_consensus_validator_stake_weight_power_bounds_and_authoriza
         );
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
-            Network::percentage_factor_as_u128()
-        );
-        let pending = PendingConsensusValidatorStakeWeightPower::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, max);
-        assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                pending.effective_subnet_epoch,
-            ),
             max
         );
     });
 }
 
 #[test]
-fn test_owner_update_reputation_factors_schedules_multiple_factors() {
+fn test_owner_update_reputation_factors_writes_multiple_factors() {
     new_test_ext().execute_with(|| {
         increase_epochs(1);
         let subnet_name: Vec<u8> = "subnet-name".into();
@@ -3590,20 +3364,18 @@ fn test_owner_update_reputation_factors_schedules_multiple_factors() {
             }
         ));
 
-        let schedule = SubnetReputationFactorSchedules::<Test>::get(subnet_id);
-        let pending = schedule.pending.unwrap();
-
-        assert_eq!(pending.factors.included_increase, min_value);
-        assert_eq!(pending.factors.validator_non_consensus_decrease, max_value);
+        let factors = SubnetReputationFactorsConfig::<Test>::get(subnet_id);
+        assert_eq!(factors.included_increase, min_value);
+        assert_eq!(factors.validator_non_consensus_decrease, max_value);
         assert_eq!(
-            pending.factors.absent_decrease,
-            schedule.current.absent_decrease
+            factors.absent_decrease,
+            crate::SubnetReputationFactors::default().absent_decrease
         );
     });
 }
 
 #[test]
-fn test_owner_update_reputation_factors_merges_and_normalizes_pending_schedule() {
+fn test_owner_update_reputation_factors_merges_partial_configuration_updates() {
     new_test_ext().execute_with(|| {
         increase_epochs(1);
         let subnet_name: Vec<u8> = "subnet-name".into();
@@ -3616,7 +3388,6 @@ fn test_owner_update_reputation_factors_merges_and_normalizes_pending_schedule()
         let original_owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
 
-        let current_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let min_value = MinNodeReputationFactor::<Test>::get();
         let max_value = crate::MaxNodeReputationFactor::<Test>::get();
 
@@ -3638,16 +3409,9 @@ fn test_owner_update_reputation_factors_merges_and_normalizes_pending_schedule()
             }
         ));
 
-        let schedule = SubnetReputationFactorSchedules::<Test>::get(subnet_id);
-        let pending = schedule.pending.unwrap();
-        assert_eq!(pending.factors.absent_decrease, min_value);
-        assert_eq!(pending.factors.included_increase, max_value);
-
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            if let Some(pending) = schedule.pending.as_mut() {
-                pending.effective_subnet_epoch = current_epoch;
-            }
-        });
+        let schedule = SubnetReputationFactorsConfig::<Test>::get(subnet_id);
+        assert_eq!(schedule.absent_decrease, min_value);
+        assert_eq!(schedule.included_increase, max_value);
 
         assert_ok!(Network::owner_update_reputation_factors(
             RuntimeOrigin::signed(original_owner.clone()),
@@ -3658,11 +3422,10 @@ fn test_owner_update_reputation_factors_merges_and_normalizes_pending_schedule()
             }
         ));
 
-        let schedule = SubnetReputationFactorSchedules::<Test>::get(subnet_id);
-        let pending = schedule.pending.unwrap();
-        assert_eq!(schedule.current.absent_decrease, min_value);
-        assert_eq!(schedule.current.included_increase, max_value);
-        assert_eq!(pending.factors.non_attestor_decrease, max_value);
+        let schedule = SubnetReputationFactorsConfig::<Test>::get(subnet_id);
+        assert_eq!(schedule.absent_decrease, min_value);
+        assert_eq!(schedule.included_increase, max_value);
+        assert_eq!(schedule.non_attestor_decrease, max_value);
     });
 }
 

@@ -4,17 +4,12 @@ use crate::{
     ConsensusMechanism, ConsensusValidatorNodeCountDecay, ConsensusValidatorStakeWeightPower,
     LastConsensusValidatorNodeCountDecayUpdate, LastConsensusValidatorStakeWeightPowerUpdate,
     LastSubnetDelegateStakeRewardsUpdate, MaxSubnetNodes, MaxSubnets, MinSubnetMinStake,
-    MinSubnetNodeReputation, OverwatchNodeValidatorId, PeerInfo,
-    PendingConsensusValidatorNodeCountDecay, PendingConsensusValidatorStakeWeightPower,
-    PendingMinSubnetNodeReputation, PendingProbationRounds, PendingQueueImmunityEpochs,
-    PendingSubnetDelegateStakeRewardsPercentage, PendingSubnetDelegateStakeRewardsPercentageUpdate,
-    PendingSubnetNodeMinWeightDecreaseReputationThreshold, PendingSubnetNodeQueueEpochs,
-    PendingU128Update, PendingU32Update, ProbationRounds, QueueImmunityEpochs,
-    QueuedSubnetNodesData, SlotAssignment, SubnetDelegateStakeRewardsPercentage,
-    SubnetElectedValidator, SubnetName, SubnetNodeElectionSlots,
-    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeQueueEpochs, SubnetNodeValidatorId,
-    SubnetNodesData, SubnetOwner, SubnetSlot, SubnetState, SubnetsData, TotalActiveSubnets,
-    ValidatorNodeDelegateStakeWeights,
+    MinSubnetNodeReputation, OverwatchNodeValidatorId, PeerInfo, PendingSubnetNodeQueueEpochs,
+    PendingU32Update, ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData, SlotAssignment,
+    SubnetDelegateStakeRewardsPercentage, SubnetElectedValidator, SubnetName,
+    SubnetNodeElectionSlots, SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeQueueEpochs,
+    SubnetNodeValidatorId, SubnetNodesData, SubnetOwner, SubnetSlot, SubnetState, SubnetsData,
+    TotalActiveSubnets, ValidatorNodeDelegateStakeWeights,
 };
 use crate::{NodeMetadata, SubnetNodeMetadata};
 use frame_support::assert_ok;
@@ -62,22 +57,22 @@ fn test_get_subnet_info() {
         let effective_subnet_epoch = current_subnet_epoch.saturating_add(1);
 
         let queue_immunity_epochs = 11;
-        let pending_queue_immunity_epochs = 12;
+
         let subnet_node_queue_epochs = 13;
         let pending_subnet_node_queue_epochs = 14;
 
         let probation_rounds = 31;
-        let pending_probation_rounds = 32;
+
         let delegate_stake_percentage = 41;
-        let pending_delegate_stake_percentage = 42;
+
         let consensus_validator_node_count_decay = 51;
-        let pending_consensus_validator_node_count_decay = 52;
+
         let consensus_validator_stake_weight_power = 61;
-        let pending_consensus_validator_stake_weight_power = 62;
+
         let min_weight_decrease_reputation_threshold = 71;
-        let pending_min_weight_decrease_reputation_threshold = 72;
+
         let min_subnet_node_reputation = 81;
-        let pending_min_subnet_node_reputation = 82;
+
         let last_delegate_stake_rewards_update = 101;
         let last_consensus_validator_node_count_decay_update = 102;
         let last_consensus_validator_stake_weight_power_update = 103;
@@ -113,69 +108,13 @@ fn test_get_subnet_info() {
             last_consensus_validator_stake_weight_power_update,
         );
 
-        let pending_queue = PendingU32Update::<Test> {
-            value: pending_queue_immunity_epochs,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-
         let pending_subnet_node_queue = PendingU32Update::<Test> {
             value: pending_subnet_node_queue_epochs,
             effective_subnet_epoch,
             owner: owner.clone(),
         };
-        let pending_probation = PendingU32Update::<Test> {
-            value: pending_probation_rounds,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_delegate = PendingSubnetDelegateStakeRewardsPercentageUpdate::<Test> {
-            value: pending_delegate_stake_percentage,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_node_count_decay = PendingU128Update::<Test> {
-            value: pending_consensus_validator_node_count_decay,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_stake_weight_power = PendingU128Update::<Test> {
-            value: pending_consensus_validator_stake_weight_power,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_min_weight_threshold = PendingU128Update::<Test> {
-            value: pending_min_weight_decrease_reputation_threshold,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_min_reputation = PendingU128Update::<Test> {
-            value: pending_min_subnet_node_reputation,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
 
-        PendingQueueImmunityEpochs::<Test>::insert(subnet_id, pending_queue.clone());
         PendingSubnetNodeQueueEpochs::<Test>::insert(subnet_id, pending_subnet_node_queue.clone());
-
-        PendingProbationRounds::<Test>::insert(subnet_id, pending_probation.clone());
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::insert(
-            subnet_id,
-            pending_delegate.clone(),
-        );
-        PendingConsensusValidatorNodeCountDecay::<Test>::insert(
-            subnet_id,
-            pending_node_count_decay.clone(),
-        );
-        PendingConsensusValidatorStakeWeightPower::<Test>::insert(
-            subnet_id,
-            pending_stake_weight_power.clone(),
-        );
-        PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::insert(
-            subnet_id,
-            pending_min_weight_threshold.clone(),
-        );
-        PendingMinSubnetNodeReputation::<Test>::insert(subnet_id, pending_min_reputation.clone());
 
         let subnet_info = Network::get_subnet_info(subnet_id);
 
@@ -191,7 +130,7 @@ fn test_get_subnet_info() {
                 .consensus_eligible_from_subnet_epoch
         );
         assert_eq!(info.queue_immunity_epochs, queue_immunity_epochs);
-        assert_eq!(info.pending_queue_immunity_epochs, Some(pending_queue));
+
         assert_eq!(info.subnet_node_queue_epochs, subnet_node_queue_epochs);
         assert_eq!(
             info.pending_subnet_node_queue_epochs,
@@ -199,12 +138,9 @@ fn test_get_subnet_info() {
         );
 
         assert_eq!(info.probation_rounds, probation_rounds);
-        assert_eq!(info.pending_probation_rounds, Some(pending_probation));
+
         assert_eq!(info.delegate_stake_percentage, delegate_stake_percentage);
-        assert_eq!(
-            info.pending_delegate_stake_percentage,
-            Some(pending_delegate)
-        );
+
         assert_eq!(
             info.last_delegate_stake_rewards_update,
             last_delegate_stake_rewards_update
@@ -213,10 +149,7 @@ fn test_get_subnet_info() {
             info.consensus_validator_node_count_decay,
             consensus_validator_node_count_decay
         );
-        assert_eq!(
-            info.pending_consensus_validator_node_count_decay,
-            Some(pending_node_count_decay)
-        );
+
         assert_eq!(
             info.last_consensus_validator_node_count_decay_update,
             Some(last_consensus_validator_node_count_decay_update)
@@ -225,10 +158,7 @@ fn test_get_subnet_info() {
             info.consensus_validator_stake_weight_power,
             consensus_validator_stake_weight_power
         );
-        assert_eq!(
-            info.pending_consensus_validator_stake_weight_power,
-            Some(pending_stake_weight_power)
-        );
+
         assert_eq!(
             info.last_consensus_validator_stake_weight_power_update,
             Some(last_consensus_validator_stake_weight_power_update)
@@ -237,85 +167,26 @@ fn test_get_subnet_info() {
             info.subnet_node_min_weight_decrease_reputation_threshold,
             min_weight_decrease_reputation_threshold
         );
-        assert_eq!(
-            info.pending_subnet_node_min_weight_decrease_reputation_threshold,
-            Some(pending_min_weight_threshold)
-        );
-        assert_eq!(info.min_subnet_node_reputation, min_subnet_node_reputation);
-        assert_eq!(
-            info.pending_min_subnet_node_reputation,
-            Some(pending_min_reputation)
-        );
 
-        PendingQueueImmunityEpochs::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
+        assert_eq!(info.min_subnet_node_reputation, min_subnet_node_reputation);
+
         PendingSubnetNodeQueueEpochs::<Test>::mutate(subnet_id, |pending| {
             pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
         });
 
-        PendingProbationRounds::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingConsensusValidatorNodeCountDecay::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingConsensusValidatorStakeWeightPower::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::mutate(
-            subnet_id,
-            |pending| {
-                pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-            },
-        );
-        PendingMinSubnetNodeReputation::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-
         let info = Network::get_subnet_info(subnet_id).unwrap();
-        assert_eq!(info.queue_immunity_epochs, pending_queue_immunity_epochs);
-        assert!(info.pending_queue_immunity_epochs.is_none());
+
         assert_eq!(
             info.subnet_node_queue_epochs,
             pending_subnet_node_queue_epochs
         );
         assert!(info.pending_subnet_node_queue_epochs.is_none());
 
-        assert_eq!(info.probation_rounds, pending_probation_rounds);
-        assert!(info.pending_probation_rounds.is_none());
-        assert_eq!(
-            info.delegate_stake_percentage,
-            pending_delegate_stake_percentage
-        );
-        assert!(info.pending_delegate_stake_percentage.is_none());
-        assert_eq!(
-            info.consensus_validator_node_count_decay,
-            pending_consensus_validator_node_count_decay
-        );
-        assert!(info.pending_consensus_validator_node_count_decay.is_none());
-        assert_eq!(
-            info.consensus_validator_stake_weight_power,
-            pending_consensus_validator_stake_weight_power
-        );
-        assert!(info
-            .pending_consensus_validator_stake_weight_power
-            .is_none());
         assert_eq!(
             info.subnet_node_min_weight_decrease_reputation_threshold,
-            pending_min_weight_decrease_reputation_threshold
+            min_weight_decrease_reputation_threshold
         );
-        assert!(info
-            .pending_subnet_node_min_weight_decrease_reputation_threshold
-            .is_none());
-        assert_eq!(
-            info.min_subnet_node_reputation,
-            pending_min_subnet_node_reputation
-        );
-        assert!(info.pending_min_subnet_node_reputation.is_none());
+
         SubnetsData::<Test>::mutate(subnet_id, |subnet| {
             let subnet = subnet.as_mut().unwrap();
             subnet.state = SubnetState::Registered;

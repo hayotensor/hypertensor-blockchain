@@ -6,22 +6,20 @@ use crate::{
     ConsensusValidatorNodeCountDecay, ConsensusValidatorStakeWeightPower, DelegateAccountStake,
     DelegateStakeSubnetRemovalInterval, Error, FinalSubnetEmissionWeights, MaxSubnetNodes,
     MaxSubnets, MinSubnetMinStake, MinSubnetNodeReputation, MinSubnetNodes, MinSubnetReputation,
-    NodeSubnetStake, PeerInfo, PendingAdmittedNodeRemovals,
-    PendingConsensusValidatorNodeCountDecay, PendingConsensusValidatorStakeWeightPower,
-    PendingU128Update, ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData, RewardsData,
-    SubnetConsensusAttestorWeights, SubnetConsensusSubmission, SubnetData, SubnetElectedValidator,
-    SubnetName, SubnetNode, SubnetNodeClass, SubnetNodeClassification, SubnetNodeConsensusData,
-    SubnetNodeElectionSlots, SubnetNodeMinWeightDecreaseReputationThreshold,
-    SubnetNodeProbationProgress, SubnetNodeQueue, SubnetNodeQueueEpochs, SubnetNodeReputation,
-    SubnetNodeValidatorId, SubnetNodesData, SubnetOwner, SubnetRemovalReason, SubnetReputation,
-    SubnetReputationFactorSchedules, SubnetState, SubnetsData, TotalActiveSubnets,
-    TotalDelegateStake, TotalSubnetDelegateStakeBalance, TotalSubnetDelegateStakeCirculatingShares,
-    TotalSubnetDelegateStakeShares, TotalSubnetNodeUids, TotalSubnetNodes, TotalSubnetUids,
-    TotalValidatorDelegateStakeBalance, TotalValidatorNodes, ValidatorAbsentSubnetReputationFactor,
-    ValidatorColdkey, ValidatorDelegateStakeBalance, ValidatorDelegateStakeCirculatingShares,
-    ValidatorDelegateStakeShares, ValidatorNodeDelegateStakeWeightUpdateInterval,
-    ValidatorNodeDelegateStakeWeights, ValidatorSubnetNodes, ValidatorsData,
-    NETWORK_EPOCH_PRELIMINARIES_SLOT,
+    NodeSubnetStake, PeerInfo, PendingAdmittedNodeRemovals, ProbationRounds, QueueImmunityEpochs,
+    QueuedSubnetNodesData, RewardsData, SubnetConsensusAttestorWeights, SubnetConsensusSubmission,
+    SubnetData, SubnetElectedValidator, SubnetName, SubnetNode, SubnetNodeClass,
+    SubnetNodeClassification, SubnetNodeConsensusData, SubnetNodeElectionSlots,
+    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeProbationProgress, SubnetNodeQueue,
+    SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData,
+    SubnetOwner, SubnetRemovalReason, SubnetReputation, SubnetReputationFactorsConfig, SubnetState,
+    SubnetsData, TotalActiveSubnets, TotalDelegateStake, TotalSubnetDelegateStakeBalance,
+    TotalSubnetDelegateStakeCirculatingShares, TotalSubnetDelegateStakeShares, TotalSubnetNodeUids,
+    TotalSubnetNodes, TotalSubnetUids, TotalValidatorDelegateStakeBalance, TotalValidatorNodes,
+    ValidatorAbsentSubnetReputationFactor, ValidatorColdkey, ValidatorDelegateStakeBalance,
+    ValidatorDelegateStakeCirculatingShares, ValidatorDelegateStakeShares,
+    ValidatorNodeDelegateStakeWeightUpdateInterval, ValidatorNodeDelegateStakeWeights,
+    ValidatorSubnetNodes, ValidatorsData, NETWORK_EPOCH_PRELIMINARIES_SLOT,
 };
 use crate::{AttestEntry, ConsensusPolicySnapshot, Event, SubnetReputationFactors};
 use frame_support::dispatch::{DispatchResultWithPostInfo, Pays};
@@ -192,7 +190,7 @@ fn calculate_fixture_attestor_weights(
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     Ok(Network::snapshot_consensus_attestor_weights(
         subnet_id,
-        &Network::consensus_policy_snapshot(subnet_id, subnet_epoch),
+        &Network::consensus_policy_snapshot(subnet_id),
         &identities,
     ))
 }
@@ -413,11 +411,10 @@ fn distribute_identity_gate_round_with_rewards(
 }
 
 fn configure_identity_derived_reputation_test_policy(subnet_id: u32) {
-    SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-        schedule.current.included_increase = test_percent(1, 10);
-        schedule.current.absent_decrease = test_percent(1, 10);
-        schedule.current.below_min_weight_decrease = test_percent(1, 10);
-        schedule.pending = None;
+    SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+        schedule.included_increase = test_percent(1, 10);
+        schedule.absent_decrease = test_percent(1, 10);
+        schedule.below_min_weight_decrease = test_percent(1, 10);
     });
     SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::insert(subnet_id, test_percent(1, 10));
     ProbationRounds::<Test>::insert(subnet_id, 5);
@@ -1269,7 +1266,7 @@ fn test_consensus_snapshot_stake_weight_power_runs_after_node_count_decay() {
 }
 
 #[test]
-fn test_consensus_snapshot_uses_pending_owner_controls_at_effective_subnet_epoch() {
+fn test_new_consensus_snapshot_uses_current_owner_controls() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
         let subnet_epoch = 7;
@@ -1281,14 +1278,7 @@ fn test_consensus_snapshot_uses_pending_owner_controls_at_effective_subnet_epoch
 
         ConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, percentage_factor);
         ConsensusValidatorStakeWeightPower::<Test>::insert(subnet_id, percentage_factor);
-        PendingConsensusValidatorNodeCountDecay::<Test>::insert(
-            subnet_id,
-            PendingU128Update::<Test> {
-                value: 0,
-                effective_subnet_epoch,
-                owner: account(1),
-            },
-        );
+
         set_subnet_node_validator(subnet_id, 1, multi_node_validator_id);
         set_subnet_node_validator(subnet_id, 3, multi_node_validator_id);
         set_subnet_node_validator(subnet_id, 2, single_node_validator_id);
@@ -1309,6 +1299,7 @@ fn test_consensus_snapshot_uses_pending_owner_controls_at_effective_subnet_epoch
         assert_eq!(current_snapshot.weights[&2], 50);
         assert_eq!(current_snapshot.total_weight, 150);
 
+        ConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, 0);
         let decayed_snapshot =
             calculate_fixture_attestor_weights(subnet_id, effective_subnet_epoch, &validator_ids)
                 .unwrap();
@@ -1316,14 +1307,7 @@ fn test_consensus_snapshot_uses_pending_owner_controls_at_effective_subnet_epoch
         assert_eq!(decayed_snapshot.weights[&2], 50);
         assert_eq!(decayed_snapshot.total_weight, 100);
 
-        PendingConsensusValidatorStakeWeightPower::<Test>::insert(
-            subnet_id,
-            PendingU128Update::<Test> {
-                value: 0,
-                effective_subnet_epoch,
-                owner: account(1),
-            },
-        );
+        ConsensusValidatorStakeWeightPower::<Test>::insert(subnet_id, 0);
         let powered_snapshot =
             calculate_fixture_attestor_weights(subnet_id, effective_subnet_epoch, &validator_ids)
                 .unwrap();
@@ -1463,7 +1447,7 @@ fn test_consensus_snapshot_uses_supplied_identity_mapping() {
         SubnetNodeValidatorId::<Test>::remove(subnet_id, 1);
         let snapshot = Network::snapshot_consensus_attestor_weights(
             subnet_id,
-            &Network::consensus_policy_snapshot(subnet_id, 0),
+            &Network::consensus_policy_snapshot(subnet_id),
             &BTreeMap::from([(1, validator_id)]),
         );
         assert_eq!(snapshot.weights, BTreeMap::from([(1, 9)]));
@@ -2847,9 +2831,8 @@ fn test_validator_absent_propose_attestation_decrease_reputation() {
         let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
 
         ValidatorAbsentSubnetReputationFactor::<Test>::set(test_percent(1, 20));
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            schedule.current.validator_absent_decrease = test_percent(1, 20);
-            schedule.pending = None;
+        SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+            schedule.validator_absent_decrease = test_percent(1, 20);
         });
 
         let epoch_length = EpochLength::get();
@@ -7196,9 +7179,8 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation_remove_node() {
         seed_equal_validator_delegate_stake_for_subnet(subnet_id);
         let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
 
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            schedule.current.included_increase = 0;
-            schedule.pending = None;
+        SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+            schedule.included_increase = 0;
         });
 
         let epoch_length = EpochLength::get();

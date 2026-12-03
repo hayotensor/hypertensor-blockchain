@@ -491,8 +491,9 @@ the round total is nonzero. Other rounds freeze progress.
 Quarantined nodes cannot progress. Promotion emits `SubnetNodePromoted`, clears the
 counter, and enables the next election, including one later in the same hook; it
 never grants rewards for the completed Probation round. Owner changes use
-`owner_update_probation_rounds(subnet_id, value)` and take effect through the
-existing delayed, snapshotted policy. `TotalAdmittedSubnetNodes` counts Probation
+`owner_update_probation_rounds(subnet_id, value)` and write configuration immediately;
+the next election snapshots the new value while existing rounds retain their policy.
+`TotalAdmittedSubnetNodes` counts Probation
 and Active nodes; election counters are separate. Inspect
 [bank/rewards.rs](pallets/network/src/bank/rewards.rs) for settlement behavior.
 
@@ -690,9 +691,10 @@ principal as destination stake.
   permitted callers. Changing metadata does not start a peer service.
 - Owner settings cover metadata, churn, queue/classification durations, stake
   limits, delegate reward percentage, registration burn policy, reputation, and
-  consensus weighting. See the `owner_update_*` calls in the inventory. Many
-  changes are scheduled for a later subnet epoch and have cooldowns; inspect
-  pending values/effective epochs as well as active values.
+  consensus weighting. See the `owner_update_*` calls in the inventory. Consensus
+  policy settings update configuration directly and are captured at the next election;
+  existing rounds retain their snapshots. Bounds and update-frequency limits still apply.
+  Registration queue duration retains its pending value and effective subnet epoch.
 - Global pause, whitelist management, forced removals, and network-wide `set_*`
   policy calls generally require configured collective origins. Read each
   extrinsic's origin guard. A funded coldkey or subnet owner does not acquire

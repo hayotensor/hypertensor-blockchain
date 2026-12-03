@@ -21,14 +21,6 @@ use super::*;
 use frame_support::{pallet_prelude::DispatchError, weights::Weight};
 
 impl<T: Config> Pallet<T> {
-    pub fn get_reputation_factors_for_epoch(
-        subnet_id: u32,
-        evaluated_subnet_epoch: u32,
-    ) -> SubnetReputationFactors {
-        SubnetReputationFactorSchedules::<T>::get(subnet_id)
-            .factors_for_epoch(evaluated_subnet_epoch)
-    }
-
     pub fn increase_subnet_reputation(subnet_id: u32, factor_1: u128, factor_2: u128) {
         SubnetReputation::<T>::try_mutate(
             subnet_id,

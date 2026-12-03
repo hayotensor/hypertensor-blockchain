@@ -106,7 +106,7 @@ pub const MIN_CHURN_LIMIT_MULTIPLIER: u32 = 1;
 /// Every Overwatch phase must contain at least this many blocks.
 pub const MIN_OVERWATCH_PHASE_BLOCKS: u32 = 1;
 
-/// Owner parameter changes take effect on the next subnet epoch.
+/// Registration queue duration changes take effect on the next subnet epoch.
 pub const OWNER_PARAMETER_ACTIVATION_DELAY_EPOCHS: u32 = 1;
 
 /// Each initial validator allowance must admit at least one registration.
@@ -114,9 +114,6 @@ pub const MIN_INITIAL_VALIDATOR_REGISTRATIONS: u32 = 1;
 
 /// Smallest validator-identity set that can participate in ordinary consensus.
 pub const MIN_CONSENSUS_VALIDATOR_IDENTITIES: u32 = 3;
-
-/// Reputation-factor changes must have a nonzero owner cooldown.
-pub const MIN_OWNER_FACTOR_COOLDOWN_EPOCHS: u32 = 1;
 
 /// Largest physical-subnet cardinality covered by the generated benchmark domains and weights.
 ///
@@ -856,11 +853,10 @@ pub mod pallet {
             value: u32,
             effective_subnet_epoch: u32,
         },
-        ProbationRoundsUpdateScheduled {
+        ProbationRoundsUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u32,
-            effective_subnet_epoch: u32,
         },
         BootnodesUpdated {
             subnet_id: u32,
@@ -883,11 +879,10 @@ pub mod pallet {
             min: u128,
             max: u128,
         },
-        SubnetDelegateStakeRewardsPercentageUpdateScheduled {
+        SubnetDelegateStakeRewardsPercentageUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u128,
-            effective_subnet_epoch: u32,
         },
         MaxRegisteredNodesUpdate {
             subnet_id: u32,
@@ -927,41 +922,35 @@ pub mod pallet {
             owner: T::AccountId,
             value: u128,
         },
-        QueueImmunityEpochsUpdateScheduled {
+        QueueImmunityEpochsUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u32,
-            effective_subnet_epoch: u32,
         },
-        ConsensusValidatorNodeCountDecayUpdateScheduled {
+        ConsensusValidatorNodeCountDecayUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u128,
-            effective_subnet_epoch: u32,
         },
-        ConsensusValidatorStakeWeightPowerUpdateScheduled {
+        ConsensusValidatorStakeWeightPowerUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u128,
-            effective_subnet_epoch: u32,
         },
-        SubnetNodeMinWeightDecreaseReputationThresholdUpdateScheduled {
+        SubnetNodeMinWeightDecreaseReputationThresholdUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u128,
-            effective_subnet_epoch: u32,
         },
-        MinSubnetNodeReputationUpdateScheduled {
+        MinSubnetNodeReputationUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u128,
-            effective_subnet_epoch: u32,
         },
-        SubnetReputationFactorsUpdateScheduled {
+        SubnetReputationFactorsUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             factors: SubnetReputationFactors,
-            effective_subnet_epoch: u32,
         },
         IdentityUpdated {
             validator_id: u32,
@@ -1602,70 +1591,6 @@ pub mod pallet {
     }
 
     #[derive(
-        Encode,
-        Decode,
-        codec::DecodeWithMemTracking,
-        Copy,
-        Clone,
-        PartialOrd,
-        PartialEq,
-        Eq,
-        DebugNoBound,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    pub struct PendingSubnetReputationFactors {
-        pub effective_subnet_epoch: u32,
-        pub factors: SubnetReputationFactors,
-    }
-
-    #[derive(
-        Encode,
-        Decode,
-        codec::DecodeWithMemTracking,
-        Copy,
-        Clone,
-        PartialOrd,
-        PartialEq,
-        Eq,
-        DebugNoBound,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    pub struct SubnetReputationFactorSchedule {
-        pub current: SubnetReputationFactors,
-        pub pending: Option<PendingSubnetReputationFactors>,
-    }
-
-    impl Default for SubnetReputationFactorSchedule {
-        fn default() -> Self {
-            Self {
-                current: SubnetReputationFactors::default(),
-                pending: None,
-            }
-        }
-    }
-
-    impl SubnetReputationFactorSchedule {
-        pub fn factors_for_epoch(&self, evaluated_subnet_epoch: u32) -> SubnetReputationFactors {
-            match self.pending {
-                Some(pending) if pending.effective_subnet_epoch <= evaluated_subnet_epoch => {
-                    pending.factors
-                }
-                _ => self.current,
-            }
-        }
-
-        pub fn pending_after(
-            &self,
-            current_subnet_epoch: u32,
-        ) -> Option<PendingSubnetReputationFactors> {
-            self.pending
-                .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch)
-        }
-    }
-
-    #[derive(
         Default,
         Encode,
         Decode,
@@ -1729,22 +1654,16 @@ pub mod pallet {
         pub min_stake: u128,
         pub max_stake: u128,
         pub queue_immunity_epochs: u32,
-        pub pending_queue_immunity_epochs: Option<PendingU32Update<T>>,
         pub target_node_registrations_per_epoch: u32,
         pub node_registrations_this_epoch: u32,
         pub subnet_node_queue_epochs: u32,
         pub pending_subnet_node_queue_epochs: Option<PendingU32Update<T>>,
         pub probation_rounds: u32,
-        pub pending_probation_rounds: Option<PendingU32Update<T>>,
         pub delegate_stake_percentage: u128,
-        pub pending_delegate_stake_percentage:
-            Option<PendingSubnetDelegateStakeRewardsPercentageUpdate<T>>,
         pub last_delegate_stake_rewards_update: u32,
         pub consensus_validator_node_count_decay: u128,
-        pub pending_consensus_validator_node_count_decay: Option<PendingU128Update<T>>,
         pub last_consensus_validator_node_count_decay_update: Option<u32>,
         pub consensus_validator_stake_weight_power: u128,
-        pub pending_consensus_validator_stake_weight_power: Option<PendingU128Update<T>>,
         pub last_consensus_validator_stake_weight_power_update: Option<u32>,
         pub node_burn_rate_alpha: u128,
         pub current_node_burn_rate: u128,
@@ -1754,11 +1673,8 @@ pub mod pallet {
         pub registration_epoch: Option<u32>,
         pub slot_index: Option<u32>,
         pub subnet_node_min_weight_decrease_reputation_threshold: u128,
-        pub pending_subnet_node_min_weight_decrease_reputation_threshold:
-            Option<PendingU128Update<T>>,
         pub reputation: u128,
         pub min_subnet_node_reputation: u128,
-        pub pending_min_subnet_node_reputation: Option<PendingU128Update<T>>,
         pub absent_decrease_reputation_factor: u128,
         pub included_increase_reputation_factor: u128,
         pub below_min_weight_decrease_reputation_factor: u128,
@@ -1766,7 +1682,6 @@ pub mod pallet {
         pub non_consensus_attestor_decrease_reputation_factor: u128,
         pub validator_absent_subnet_node_reputation_factor: u128,
         pub validator_non_consensus_subnet_node_reputation_factor: u128,
-        pub pending_reputation_factors: Option<PendingSubnetReputationFactors>,
         pub bootnode_access: BTreeSet<T::AccountId>,
         pub bootnodes: BTreeMap<PeerId, NetworkBytes<T>>,
         pub total_nodes: u32,
@@ -2511,46 +2426,8 @@ pub mod pallet {
         scale_info::TypeInfo,
     )]
     #[scale_info(skip_type_params(T))]
-    pub struct PendingSubnetDelegateStakeRewardsPercentageUpdate<T: Config> {
-        pub value: u128,
-        pub effective_subnet_epoch: u32,
-        pub owner: T::AccountId,
-    }
-
-    #[derive(
-        Encode,
-        Decode,
-        codec::DecodeWithMemTracking,
-        Clone,
-        PartialOrd,
-        PartialEq,
-        Eq,
-        DebugNoBound,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    #[scale_info(skip_type_params(T))]
     pub struct PendingU32Update<T: Config> {
         pub value: u32,
-        pub effective_subnet_epoch: u32,
-        pub owner: T::AccountId,
-    }
-
-    #[derive(
-        Encode,
-        Decode,
-        codec::DecodeWithMemTracking,
-        Clone,
-        PartialOrd,
-        PartialEq,
-        Eq,
-        DebugNoBound,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    #[scale_info(skip_type_params(T))]
-    pub struct PendingU128Update<T: Config> {
-        pub value: u128,
         pub effective_subnet_epoch: u32,
         pub owner: T::AccountId,
     }
@@ -3120,10 +2997,6 @@ pub mod pallet {
         // 10%
         100000000000000000
     }
-    #[pallet::type_value]
-    pub fn DefaultSubnetOwnerFactorCooldownEpochs() -> u32 {
-        MIN_OWNER_FACTOR_COOLDOWN_EPOCHS
-    }
     /// This type value is referenced in:
     /// - MinSubnetNodes
     #[pallet::type_value]
@@ -3396,8 +3269,8 @@ pub mod pallet {
         DEFAULT_VALIDATOR_NON_CONSENSUS_SUBNET_NODE_REPUTATION_FACTOR
     }
     #[pallet::type_value]
-    pub fn DefaultSubnetReputationFactorSchedule() -> SubnetReputationFactorSchedule {
-        SubnetReputationFactorSchedule::default()
+    pub fn DefaultSubnetReputationFactors() -> SubnetReputationFactors {
+        SubnetReputationFactors::default()
     }
     #[pallet::type_value]
     pub fn DefaultMinNodeReputationFactor() -> u128 {
@@ -4130,11 +4003,6 @@ pub mod pallet {
     pub type ConsensusValidatorNodeCountDecay<T> =
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultConsensusValidatorNodeCountDecay>;
 
-    /// A subnet owner's node-count decay update scheduled for a future subnet epoch.
-    #[pallet::storage]
-    pub type PendingConsensusValidatorNodeCountDecay<T: Config> =
-        StorageMap<_, Identity, u32, PendingU128Update<T>, OptionQuery>;
-
     /// Last global epoch a subnet owner updated the subnet's consensus validator node count decay.
     #[pallet::storage]
     pub type LastConsensusValidatorNodeCountDecayUpdate<T> =
@@ -4150,11 +4018,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type ConsensusValidatorStakeWeightPower<T> =
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultConsensusValidatorStakeWeightPower>;
-
-    /// A subnet owner's stake-weight power update scheduled for a future subnet epoch.
-    #[pallet::storage]
-    pub type PendingConsensusValidatorStakeWeightPower<T: Config> =
-        StorageMap<_, Identity, u32, PendingU128Update<T>, OptionQuery>;
 
     /// Network lower bound for subnet owner stake-weight power updates.
     #[pallet::storage]
@@ -4264,10 +4127,6 @@ pub mod pallet {
     pub type ProbationRounds<T> =
         StorageMap<_, Identity, u32, u32, ValueQuery, DefaultProbationRounds>;
 
-    #[pallet::storage]
-    pub type PendingProbationRounds<T: Config> =
-        StorageMap<_, Identity, u32, PendingU32Update<T>, OptionQuery>;
-
     /// Consecutive qualifying inclusions for each admitted Probation node.
     /// Only ordinary accepted nonzero-total-score rounds with identity supermajority change it.
     /// Endorsed omission clears it; promotion and physical removal delete it.
@@ -4280,10 +4139,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type QueueImmunityEpochs<T: Config> =
         StorageMap<_, Identity, u32, u32, ValueQuery, DefaultMinRegistrationQueueEpochs>;
-
-    #[pallet::storage]
-    pub type PendingQueueImmunityEpochs<T: Config> =
-        StorageMap<_, Identity, u32, PendingU32Update<T>, OptionQuery>;
 
     /// Min required stake balance for a Subnet Node in a specified subnet
     #[pallet::storage]
@@ -4299,15 +4154,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type SubnetDelegateStakeRewardsPercentage<T> =
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultDelegateStakeRewardsPercentage>;
-
-    #[pallet::storage]
-    pub type PendingSubnetDelegateStakeRewardsPercentage<T: Config> = StorageMap<
-        _,
-        Identity,
-        u32,
-        PendingSubnetDelegateStakeRewardsPercentageUpdate<T>,
-        OptionQuery,
-    >;
 
     /// The last block the subent set SubnetDelegateStakeRewardsPercentage
     #[pallet::storage]
@@ -4326,10 +4172,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type SubnetNodeMinWeightDecreaseReputationThreshold<T> =
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultZeroU128>;
-
-    #[pallet::storage]
-    pub type PendingSubnetNodeMinWeightDecreaseReputationThreshold<T: Config> =
-        StorageMap<_, Identity, u32, PendingU128Update<T>, OptionQuery>;
 
     /// Total subnet UIDs. Used to get each nodes UID
     #[pallet::storage] // subnet_id --> u32
@@ -4862,11 +4704,9 @@ pub mod pallet {
         SubnetNodeQueueEpochs,
         PendingSubnetNodeQueueEpochs,
         ProbationRounds,
-        PendingProbationRounds,
         SubnetMinStakeBalance,
         SubnetMaxStakeBalance,
         SubnetDelegateStakeRewardsPercentage,
-        PendingSubnetDelegateStakeRewardsPercentage,
         LastSubnetDelegateStakeRewardsUpdate,
         NodeRegistrationInitialValidatorIds,
         InitialValidatorData,
@@ -4875,22 +4715,17 @@ pub mod pallet {
         NodeBurnRateAlpha,
         CurrentNodeBurnRate,
         QueueImmunityEpochs,
-        PendingQueueImmunityEpochs,
         ConsensusValidatorNodeCountDecay,
-        PendingConsensusValidatorNodeCountDecay,
         LastConsensusValidatorNodeCountDecayUpdate,
         ConsensusValidatorStakeWeightPower,
-        PendingConsensusValidatorStakeWeightPower,
         LastConsensusValidatorStakeWeightPowerUpdate,
         SubnetBootnodeAccess,
         SubnetBootnodes,
         SubnetReputation,
         MinSubnetNodeReputation,
-        PendingMinSubnetNodeReputation,
         NodeRegistrationsThisEpoch,
         SubnetNodeMinWeightDecreaseReputationThreshold,
-        PendingSubnetNodeMinWeightDecreaseReputationThreshold,
-        SubnetReputationFactorSchedules,
+        SubnetReputationFactorsConfig,
         SubnetNetFlows,
         SubnetDelegateStakeEmas,
         SubnetRewardCapacitor,
@@ -4924,17 +4759,15 @@ pub mod pallet {
 
     impl RemovedSubnetCleanupStage {
         /// Stable order of the singleton and prefix cleanup stages.
-        pub const ALL: [Self; 63] = [
+        pub const ALL: [Self; 56] = [
             Self::ChurnLimit,
             Self::ChurnLimitMultiplier,
             Self::SubnetNodeQueueEpochs,
             Self::PendingSubnetNodeQueueEpochs,
             Self::ProbationRounds,
-            Self::PendingProbationRounds,
             Self::SubnetMinStakeBalance,
             Self::SubnetMaxStakeBalance,
             Self::SubnetDelegateStakeRewardsPercentage,
-            Self::PendingSubnetDelegateStakeRewardsPercentage,
             Self::LastSubnetDelegateStakeRewardsUpdate,
             Self::NodeRegistrationInitialValidatorIds,
             Self::InitialValidatorData,
@@ -4943,22 +4776,17 @@ pub mod pallet {
             Self::NodeBurnRateAlpha,
             Self::CurrentNodeBurnRate,
             Self::QueueImmunityEpochs,
-            Self::PendingQueueImmunityEpochs,
             Self::ConsensusValidatorNodeCountDecay,
-            Self::PendingConsensusValidatorNodeCountDecay,
             Self::LastConsensusValidatorNodeCountDecayUpdate,
             Self::ConsensusValidatorStakeWeightPower,
-            Self::PendingConsensusValidatorStakeWeightPower,
             Self::LastConsensusValidatorStakeWeightPowerUpdate,
             Self::SubnetBootnodeAccess,
             Self::SubnetBootnodes,
             Self::SubnetReputation,
             Self::MinSubnetNodeReputation,
-            Self::PendingMinSubnetNodeReputation,
             Self::NodeRegistrationsThisEpoch,
             Self::SubnetNodeMinWeightDecreaseReputationThreshold,
-            Self::PendingSubnetNodeMinWeightDecreaseReputationThreshold,
-            Self::SubnetReputationFactorSchedules,
+            Self::SubnetReputationFactorsConfig,
             Self::SubnetNetFlows,
             Self::SubnetDelegateStakeEmas,
             Self::SubnetRewardCapacitor,
@@ -5185,10 +5013,6 @@ pub mod pallet {
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultMinSubnetNodeReputation>;
 
     #[pallet::storage]
-    pub type PendingMinSubnetNodeReputation<T: Config> =
-        StorageMap<_, Identity, u32, PendingU128Update<T>, OptionQuery>;
-
-    #[pallet::storage]
     pub type SubnetNodeReputation<T> = StorageDoubleMap<
         _,
         Identity,
@@ -5199,19 +5023,15 @@ pub mod pallet {
         OptionQuery,
     >;
 
+    /// Owner-configurable node reputation factors, captured by each new consensus election.
     #[pallet::storage]
-    pub type SubnetOwnerFactorCooldownEpochs<T> =
-        StorageValue<_, u32, ValueQuery, DefaultSubnetOwnerFactorCooldownEpochs>;
-
-    /// Owner-configurable node reputation factors for a subnet, with one pending epoch snapshot.
-    #[pallet::storage]
-    pub type SubnetReputationFactorSchedules<T> = StorageMap<
+    pub type SubnetReputationFactorsConfig<T> = StorageMap<
         _,
         Identity,
         u32,
-        SubnetReputationFactorSchedule,
+        SubnetReputationFactors,
         ValueQuery,
-        DefaultSubnetReputationFactorSchedule,
+        DefaultSubnetReputationFactors,
     >;
 
     // Subnet Reputation

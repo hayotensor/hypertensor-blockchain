@@ -41,9 +41,9 @@ def merge(source, generated, results):
                 model[1] = max(model[1], sample["proof_size"] + 4096)
                 model[2] = max(model[2], sample["reads"])
                 model[3] = max(model[3], sample["writes"])
-    expected = {(category, stage) for category in ["time_results", "db_results"] for stage in range(63)}
+    expected = {(category, stage) for category in ["time_results", "db_results"] for stage in range(56)}
     if any(seen != expected for seen in coverage.values()):
-        raise ValueError("Every stage needs populated and empty timing/storage samples; run with --steps 63")
+        raise ValueError("Every stage needs populated and empty timing/storage samples; run with --steps 56")
     counts = {name: 0 for name in FIXED | {"removed_subnet_cleanup_step"}}
 
     def replace(m):
@@ -79,4 +79,4 @@ if __name__ == "__main__":
     artifacts = Path(sys.argv[1])
     destination = ROOT / "pallets/network/src/weights.rs"
     destination.write_text(merge(destination.read_text(), (artifacts / "weights.rs").read_text(), json.loads((artifacts / "results.json").read_text())))
-    print("Installed both removal models and all 63 cleanup stage envelopes")
+    print("Installed both removal models and all 56 cleanup stage envelopes")

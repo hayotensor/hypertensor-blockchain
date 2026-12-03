@@ -248,16 +248,13 @@ fn elected_fixture_options<T: Config>(
             subnet_id,
             one / nodes as u128 + 1,
         );
-        SubnetReputationFactorSchedules::<T>::insert(
+        SubnetReputationFactorsConfig::<T>::insert(
             subnet_id,
-            SubnetReputationFactorSchedule {
-                current: SubnetReputationFactors {
-                    included_increase: one / 10,
-                    below_min_weight_decrease: one / 10,
-                    non_attestor_decrease: one / 10,
-                    ..Default::default()
-                },
-                pending: None,
+            SubnetReputationFactors {
+                included_increase: one / 10,
+                below_min_weight_decrease: one / 10,
+                non_attestor_decrease: one / 10,
+                ..Default::default()
             },
         );
     }

@@ -22,7 +22,7 @@ def fixture():
     results = []
     for name in ['removed_subnet_cleanup_step', 'removed_subnet_cleanup_empty_step']:
         samples = [dict(components=[['s', s]], extrinsic_time=s + (100 if name.endswith('empty_step') else 10),
-                        proof_size=62-s, reads=1, writes=0) for s in range(63)]
+                        proof_size=55-s, reads=1, writes=0) for s in range(56)]
         results.append(dict(benchmark=name, time_results=samples, db_results=copy.deepcopy(samples)))
     return source, generated, results
 
@@ -31,8 +31,8 @@ class SubnetCleanupWeights(unittest.TestCase):
     def test_each_stage_covers_populated_and_empty_samples_in_both_implementations(self):
         source, generated, results = fixture()
         merged = MERGER.merge(source, generated, results)
-        for stage in range(63):
-            row = f'{stage} => ({(stage+100)*1100+1_000_000}, {62-stage+4096}, 2, 1)'
+        for stage in range(56):
+            row = f'{stage} => ({(stage+100)*1100+1_000_000}, {55-stage+4096}, 2, 1)'
             self.assertEqual(merged.count(row), 2)
         self.assertEqual(merged.count('removal.max(activation)'), 2)
         self.assertIn('T::DbWeight::get().reads_writes(reads, writes)', merged)
@@ -57,9 +57,9 @@ class SubnetCleanupWeights(unittest.TestCase):
         source = (ROOT / 'pallets/network/src/lib.rs').read_text()
         stages = re.search(r'pub enum RemovedSubnetCleanupStage \{(.*?)\n    \}', source, re.S)[1]
         names = re.findall(r'^\s*(\w+),', stages, re.M)
-        table = re.search(r'pub const ALL: \[Self; 63\] = \[(.*?)\];', source, re.S)[1]
+        table = re.search(r'pub const ALL: \[Self; 56\] = \[(.*?)\];', source, re.S)[1]
         self.assertEqual(names, re.findall(r'Self::(\w+)', table))
-        self.assertEqual(len(names), 63)
+        self.assertEqual(len(names), 56)
 
 
 if __name__ == '__main__':

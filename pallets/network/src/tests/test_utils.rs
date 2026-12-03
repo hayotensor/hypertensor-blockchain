@@ -70,7 +70,7 @@ pub fn insert_elected_subnet_node(subnet_id: u32, subnet_epoch: u32, subnet_node
         eligible_subnet_node_ids: vec![subnet_node_id],
         eligible_validator_identity_ids: BTreeMap::from([(subnet_node_id, validator_id)]),
         validator_node_stake_balance: NodeSubnetStake::<Test>::get(subnet_node_id, subnet_id),
-        policy: Network::consensus_policy_snapshot(subnet_id, subnet_epoch),
+        policy: Network::consensus_policy_snapshot(subnet_id),
     };
     let weights = Network::snapshot_consensus_attestor_weights(
         subnet_id,

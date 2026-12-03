@@ -46,7 +46,7 @@ Owners can configure how nodes enter and progress through the subnet. These cont
 
 Together, these settings shape how quickly the subnet admits new nodes, how much protection queued nodes receive before evaluation, and how much turnover the subnet allows. They help owners balance growth, stability, and competition among node operators.
 
-Registration queue duration and queue immunity changes are scheduled for the next subnet epoch. The live values continue to govern the current subnet epoch, giving queued nodes and validators a complete epoch boundary before the new timing applies.
+Registration queue duration changes remain scheduled for the next subnet epoch. Queue immunity configuration updates immediately, and each election captures it for that round's proposal checks. An update after election cannot change the current round's immunity policy.
 
 A queued node remains in its waiting and immunity periods while the current subnet epoch is equal to `start_epoch + configured_epochs`. The period has passed only in a later subnet epoch. Consequently, when queue duration and immunity are equal, a removal cannot be authorized before the node reaches duration-based admission eligibility. Actual admission can still wait for queue capacity and the configured churn cadence.
 
@@ -63,7 +63,7 @@ withdrawal from an existing node must leave at least the subnet minimum, while t
 need to be rechecked when stake is reduced. Updating either limit changes future checks immediately
 but does not rebalance or remove existing node stake.
 
-Owners can also adjust the delegate stake reward percentage. This setting controls how subnet rewards are split between delegate stakers and other subnet reward recipients. A change is limited by the configured absolute-change bound and block-based update period, and is scheduled for the next subnet epoch rather than changing the current round's snapshotted policy.
+Owners can also adjust the delegate stake reward percentage. This setting controls how subnet rewards are split between delegate stakers and other subnet reward recipients. A change is limited by the configured absolute-change bound and block-based update period. It writes the configuration immediately; the next election captures it, while existing rounds retain their original reward split.
 
 ### Bootnode Management
 
@@ -75,13 +75,13 @@ The owner can update bootnodes directly and can also grant or remove bootnode ma
 
 Owners can tune several reputation and classification parameters that affect how subnet nodes progress and are evaluated. These include the required qualifying probation rounds, the minimum reputation required for subnet nodes, and reputation thresholds related to node weight decreases.
 
-These controls allow subnet owners to define how strict or permissive their subnet is toward node performance. `owner_update_probation_rounds` schedules `ProbationRounds` (default 2) for the next subnet epoch; each elected round snapshots its own value. Minimum node reputation and the minimum-weight decrease threshold are also scheduled for the next subnet epoch. Probation counts qualifying inclusions rather than elapsed epochs, and promotion additionally requires full reputation.
+These controls allow subnet owners to define how strict or permissive their subnet is toward node performance. `owner_update_probation_rounds` updates `ProbationRounds` (default 2) directly, as do the minimum node reputation and minimum-weight decrease threshold setters. Each election snapshots the current configuration for the round beginning at that slot. Proposals, rewards, penalties, and probation progression for an already elected round keep using its original policy. Probation counts qualifying inclusions rather than elapsed epochs, and promotion additionally requires full reputation.
 
 ### Reputation Factors
 
 Owners can update subnet reputation factors. These factors determine how node reputation changes in response to behavior such as being absent, being included, falling below weight expectations, failing to attest, or participating outside consensus.
 
-Reputation factors are a core part of subnet quality control. They define the incentives and penalties that shape long-term node behavior. Updates are bounded and scheduled after at least one subnet epoch through `SubnetOwnerFactorCooldownEpochs`.
+Reputation factors define the incentives and penalties that shape long-term node behavior. Updates are bounded and write `SubnetReputationFactorsConfig` immediately, preserving unspecified factors. The next election snapshots the new factors; existing rounds retain their original factors. There is no pending factor schedule or separate activation cooldown.
 
 The proposal-derived factors `included_increase`, `absent_decrease`,
 `below_min_weight_decrease`, and `non_attestor_decrease` take effect only for an accepted proposal

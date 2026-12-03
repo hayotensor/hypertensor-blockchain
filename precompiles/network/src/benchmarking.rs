@@ -279,6 +279,8 @@ mod benchmarks {
     #[benchmark]
     fn subnet_read() {
         let bytes = vec![1; T::MaxVectorLength::get() as usize];
+        let configured_delegate_rate = n::Pallet::<T>::percentage_factor_as_u128() / 4;
+        n::SubnetDelegateStakeRewardsPercentage::<T>::insert(1, configured_delegate_rate);
         n::SubnetsData::<T>::insert(
             1,
             n::SubnetData {
@@ -303,6 +305,10 @@ mod benchmarks {
         }
         let decoded = abi::ISubnets::getSubnetCall::abi_decode_returns(&output).unwrap();
         assert!(decoded.exists);
+        assert_eq!(
+            decoded.info.delegateStakePercentage,
+            configured_delegate_rate
+        );
         assert_eq!(decoded.info.name.len(), T::MaxVectorLength::get() as usize);
     }
 

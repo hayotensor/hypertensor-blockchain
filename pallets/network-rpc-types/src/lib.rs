@@ -303,15 +303,6 @@ pub struct SubnetReputationFactors {
 }
 
 #[derive(
-    Default, Copy, Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo, Serialize, Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingSubnetReputationFactors {
-    pub effective_subnet_epoch: u32,
-    pub factors: SubnetReputationFactors,
-}
-
-#[derive(
     Default, Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo, Serialize, Deserialize,
 )]
 #[serde(rename_all = "camelCase")]
@@ -339,23 +330,16 @@ pub struct SubnetInfo<AccountId> {
     pub min_stake: RpcU128,
     pub max_stake: RpcU128,
     pub queue_immunity_epochs: u32,
-    pub pending_queue_immunity_epochs: Option<PendingValueUpdate<u32, AccountId>>,
     pub target_node_registrations_per_epoch: u32,
     pub node_registrations_this_epoch: u32,
     pub subnet_node_queue_epochs: u32,
     pub pending_subnet_node_queue_epochs: Option<PendingValueUpdate<u32, AccountId>>,
     pub probation_rounds: u32,
-    pub pending_probation_rounds: Option<PendingValueUpdate<u32, AccountId>>,
     pub delegate_stake_percentage: RpcU128,
-    pub pending_delegate_stake_percentage: Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub last_delegate_stake_rewards_update: u32,
     pub consensus_validator_node_count_decay: RpcU128,
-    pub pending_consensus_validator_node_count_decay:
-        Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub last_consensus_validator_node_count_decay_update: Option<u32>,
     pub consensus_validator_stake_weight_power: RpcU128,
-    pub pending_consensus_validator_stake_weight_power:
-        Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub last_consensus_validator_stake_weight_power_update: Option<u32>,
     pub node_burn_rate_alpha: RpcU128,
     pub current_node_burn_rate: RpcU128,
@@ -365,13 +349,9 @@ pub struct SubnetInfo<AccountId> {
     pub registration_epoch: Option<u32>,
     pub slot_index: Option<u32>,
     pub subnet_node_min_weight_decrease_reputation_threshold: RpcU128,
-    pub pending_subnet_node_min_weight_decrease_reputation_threshold:
-        Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub reputation: RpcU128,
     pub min_subnet_node_reputation: RpcU128,
-    pub pending_min_subnet_node_reputation: Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub reputation_factors: SubnetReputationFactors,
-    pub pending_reputation_factors: Option<PendingSubnetReputationFactors>,
     pub bootnode_access: Vec<AccountId>,
     pub bootnodes: Vec<BootnodeInfo>,
     pub total_nodes: u32,

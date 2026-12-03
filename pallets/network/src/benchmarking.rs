@@ -1503,15 +1503,13 @@ fn removed_subnet_cleanup_fixture<T: Config>(stage: RemovedSubnetCleanupStage) -
             crate::PendingSubnetNodeQueueEpochs::<T>::hashed_key_for(7).to_vec()
         }
         ProbationRounds => crate::ProbationRounds::<T>::hashed_key_for(7).to_vec(),
-        PendingProbationRounds => crate::PendingProbationRounds::<T>::hashed_key_for(7).to_vec(),
+
         SubnetMinStakeBalance => crate::SubnetMinStakeBalance::<T>::hashed_key_for(7).to_vec(),
         SubnetMaxStakeBalance => crate::SubnetMaxStakeBalance::<T>::hashed_key_for(7).to_vec(),
         SubnetDelegateStakeRewardsPercentage => {
             crate::SubnetDelegateStakeRewardsPercentage::<T>::hashed_key_for(7).to_vec()
         }
-        PendingSubnetDelegateStakeRewardsPercentage => {
-            crate::PendingSubnetDelegateStakeRewardsPercentage::<T>::hashed_key_for(7).to_vec()
-        }
+
         LastSubnetDelegateStakeRewardsUpdate => {
             crate::LastSubnetDelegateStakeRewardsUpdate::<T>::hashed_key_for(7).to_vec()
         }
@@ -1526,24 +1524,18 @@ fn removed_subnet_cleanup_fixture<T: Config>(stage: RemovedSubnetCleanupStage) -
         NodeBurnRateAlpha => crate::NodeBurnRateAlpha::<T>::hashed_key_for(7).to_vec(),
         CurrentNodeBurnRate => crate::CurrentNodeBurnRate::<T>::hashed_key_for(7).to_vec(),
         QueueImmunityEpochs => crate::QueueImmunityEpochs::<T>::hashed_key_for(7).to_vec(),
-        PendingQueueImmunityEpochs => {
-            crate::PendingQueueImmunityEpochs::<T>::hashed_key_for(7).to_vec()
-        }
+
         ConsensusValidatorNodeCountDecay => {
             crate::ConsensusValidatorNodeCountDecay::<T>::hashed_key_for(7).to_vec()
         }
-        PendingConsensusValidatorNodeCountDecay => {
-            crate::PendingConsensusValidatorNodeCountDecay::<T>::hashed_key_for(7).to_vec()
-        }
+
         LastConsensusValidatorNodeCountDecayUpdate => {
             crate::LastConsensusValidatorNodeCountDecayUpdate::<T>::hashed_key_for(7).to_vec()
         }
         ConsensusValidatorStakeWeightPower => {
             crate::ConsensusValidatorStakeWeightPower::<T>::hashed_key_for(7).to_vec()
         }
-        PendingConsensusValidatorStakeWeightPower => {
-            crate::PendingConsensusValidatorStakeWeightPower::<T>::hashed_key_for(7).to_vec()
-        }
+
         LastConsensusValidatorStakeWeightPowerUpdate => {
             crate::LastConsensusValidatorStakeWeightPowerUpdate::<T>::hashed_key_for(7).to_vec()
         }
@@ -1551,21 +1543,16 @@ fn removed_subnet_cleanup_fixture<T: Config>(stage: RemovedSubnetCleanupStage) -
         SubnetBootnodes => crate::SubnetBootnodes::<T>::hashed_key_for(7).to_vec(),
         SubnetReputation => crate::SubnetReputation::<T>::hashed_key_for(7).to_vec(),
         MinSubnetNodeReputation => crate::MinSubnetNodeReputation::<T>::hashed_key_for(7).to_vec(),
-        PendingMinSubnetNodeReputation => {
-            crate::PendingMinSubnetNodeReputation::<T>::hashed_key_for(7).to_vec()
-        }
+
         NodeRegistrationsThisEpoch => {
             crate::NodeRegistrationsThisEpoch::<T>::hashed_key_for(7).to_vec()
         }
         SubnetNodeMinWeightDecreaseReputationThreshold => {
             crate::SubnetNodeMinWeightDecreaseReputationThreshold::<T>::hashed_key_for(7).to_vec()
         }
-        PendingSubnetNodeMinWeightDecreaseReputationThreshold => {
-            crate::PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::hashed_key_for(7)
-                .to_vec()
-        }
-        SubnetReputationFactorSchedules => {
-            crate::SubnetReputationFactorSchedules::<T>::hashed_key_for(7).to_vec()
+
+        SubnetReputationFactorsConfig => {
+            crate::SubnetReputationFactorsConfig::<T>::hashed_key_for(7).to_vec()
         }
         SubnetNetFlows => crate::SubnetNetFlows::<T>::hashed_key_for(7).to_vec(),
         SubnetDelegateStakeEmas => crate::SubnetDelegateStakeEmas::<T>::hashed_key_for(7).to_vec(),
@@ -2167,6 +2154,14 @@ fn prepare_election_weight_fixture<T: Config>(x: u32, shared_identities: bool) -
     // for both the node-count penalty (2/3) and normalized stake power (1/3).
     ConsensusValidatorNodeCountDecay::<T>::insert(subnet_id, factor / 3);
     ConsensusValidatorStakeWeightPower::<T>::insert(subnet_id, factor / 3);
+    // Measure populated owner configuration, including the full reputation-factor record.
+    // Each election reads these values directly; no pending-policy entries are consulted.
+    MinSubnetNodeReputation::<T>::insert(subnet_id, factor / 2);
+    SubnetNodeMinWeightDecreaseReputationThreshold::<T>::insert(subnet_id, factor / 100);
+    ProbationRounds::<T>::insert(subnet_id, 2);
+    QueueImmunityEpochs::<T>::insert(subnet_id, 2);
+    SubnetDelegateStakeRewardsPercentage::<T>::insert(subnet_id, factor / 10);
+    SubnetReputationFactorsConfig::<T>::insert(subnet_id, SubnetReputationFactors::default());
     BaseSlashPercentage::<T>::set(factor / 10);
     MaxSlashAmount::<T>::set(DEFAULT_DEPOSIT_AMOUNT);
     (
@@ -2180,6 +2175,10 @@ fn verify_election_weight_fixture<T: Config>(subnet_id: u32, epoch: u32, x: u32)
         SubnetElectedValidator::<T>::get(subnet_id, epoch).expect("benchmark election exists");
     let snapshot = SubnetConsensusAttestorWeights::<T>::get(subnet_id, epoch)
         .expect("election persists its complete weight snapshot");
+    assert_eq!(
+        round.policy,
+        Network::<T>::consensus_policy_snapshot(subnet_id)
+    );
     assert_eq!(snapshot.weights.len() as u32, x);
     assert!(snapshot
         .weights
@@ -2932,7 +2931,7 @@ fn prepare_alternate_emission_step<T: Config>(
     let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, validator_subnet_node_id)
         .expect("benchmark proposer has a validator identity");
 
-    let mut policy = Network::<T>::consensus_policy_snapshot(subnet_id, previous_subnet_epoch);
+    let mut policy = Network::<T>::consensus_policy_snapshot(subnet_id);
     policy.min_attestation_percentage = percentage;
     policy.super_majority_attestation_ratio = percentage;
     policy.validator_identity_attestation_percentage = percentage;
@@ -4080,8 +4079,6 @@ mod benchmarks {
         );
         max_fill_remove_subnet_keyed_state::<T>(subnet_id);
         SubnetRewardCapacitor::<T>::insert(subnet_id, DEFAULT_SCORE);
-        let current_epoch = Network::<T>::get_current_epoch_as_u32();
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
@@ -4314,7 +4311,6 @@ mod benchmarks {
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
         let current_value = ProbationRounds::<T>::get(subnet_id);
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
         let new_value = current_value + 1;
 
@@ -4325,14 +4321,7 @@ mod benchmarks {
             new_value,
         );
 
-        let value = ProbationRounds::<T>::get(subnet_id);
-        assert_eq!(value, current_value);
-        let pending = PendingProbationRounds::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
-        );
+        assert_eq!(ProbationRounds::<T>::get(subnet_id), new_value);
     }
 
     #[benchmark]
@@ -4522,11 +4511,10 @@ mod benchmarks {
             new_value,
         );
 
-        let active_value = SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id);
-        assert_eq!(active_value, current_value);
-        let pending_value = PendingSubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id)
-            .map(|pending| pending.value);
-        assert_eq!(pending_value, Some(new_value));
+        assert_eq!(
+            SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id),
+            new_value
+        );
     }
 
     #[benchmark]
@@ -4580,8 +4568,6 @@ mod benchmarks {
         let max_subnet_nodes = MaxSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
-
-        let current_value = MaxRegisteredNodes::<T>::get(subnet_id);
 
         let new_owner = funded_initializer::<T>("new_subnet_owner", 0);
 
@@ -4639,8 +4625,6 @@ mod benchmarks {
         let max_subnet_nodes = MaxSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
-
-        let current_value = MaxRegisteredNodes::<T>::get(subnet_id);
 
         let new_owner = funded_initializer::<T>("new_subnet_owner", 0);
 
@@ -4817,7 +4801,6 @@ mod benchmarks {
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
         let new_value = MinQueueEpochs::<T>::get();
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
         #[extrinsic_call]
         owner_update_queue_immunity_epochs(
@@ -4826,12 +4809,7 @@ mod benchmarks {
             new_value,
         );
 
-        let pending = PendingQueueImmunityEpochs::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
-        );
+        assert_eq!(QueueImmunityEpochs::<T>::get(subnet_id), new_value);
     }
 
     #[benchmark]
@@ -4853,7 +4831,6 @@ mod benchmarks {
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
         let new_value = 1;
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
         #[extrinsic_call]
         owner_update_subnet_node_min_weight_decrease_reputation_threshold(
@@ -4862,12 +4839,9 @@ mod benchmarks {
             new_value,
         );
 
-        let pending =
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
         assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
+            SubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id),
+            new_value
         );
     }
 
@@ -4890,8 +4864,6 @@ mod benchmarks {
     fn owner_update_min_subnet_node_reputation() {
         let (subnet_id, owner_coldkey) = build_owner_benchmark_subnet::<T>();
         let new_value = MinMinSubnetNodeReputation::<T>::get();
-        let current_value = MinSubnetNodeReputation::<T>::get(subnet_id);
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
         #[extrinsic_call]
         owner_update_min_subnet_node_reputation(
@@ -4900,13 +4872,7 @@ mod benchmarks {
             new_value,
         );
 
-        assert_eq!(MinSubnetNodeReputation::<T>::get(subnet_id), current_value);
-        let pending = PendingMinSubnetNodeReputation::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
-        );
+        assert_eq!(MinSubnetNodeReputation::<T>::get(subnet_id), new_value);
     }
 
     #[benchmark]
@@ -4929,8 +4895,8 @@ mod benchmarks {
             },
         );
 
-        let schedule = SubnetReputationFactorSchedules::<T>::get(subnet_id);
-        assert_eq!(schedule.pending.unwrap().factors.absent_decrease, new_value);
+        let schedule = SubnetReputationFactorsConfig::<T>::get(subnet_id);
+        assert_eq!(schedule.absent_decrease, new_value);
     }
 
     #[benchmark]
@@ -8492,8 +8458,6 @@ mod benchmarks {
         );
         max_fill_remove_subnet_keyed_state::<T>(subnet_id);
         SubnetRewardCapacitor::<T>::insert(subnet_id, DEFAULT_SCORE);
-        let current_epoch = Network::<T>::get_current_epoch_as_u32();
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
         let origin = T::MajorityCollectiveOrigin::try_successful_origin()
             .expect("try_successful_origin failed");
@@ -9160,8 +9124,7 @@ mod benchmarks {
         );
         let subnet_id = SubnetName::<T>::get(subnet_name).unwrap();
         let owner = subnet_owner::<T>(subnet_id);
-        let current_value = ConsensusValidatorNodeCountDecay::<T>::get(subnet_id);
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+
         let new_value = Network::<T>::percentage_factor_as_u128() / 2;
 
         #[extrinsic_call]
@@ -9173,12 +9136,8 @@ mod benchmarks {
 
         assert_eq!(
             ConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
-            current_value
+            new_value
         );
-        let pending = PendingConsensusValidatorNodeCountDecay::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner);
     }
 
     #[benchmark]
@@ -9193,8 +9152,7 @@ mod benchmarks {
         );
         let subnet_id = SubnetName::<T>::get(subnet_name).unwrap();
         let owner = subnet_owner::<T>(subnet_id);
-        let current_value = ConsensusValidatorStakeWeightPower::<T>::get(subnet_id);
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+
         let new_value = Network::<T>::percentage_factor_as_u128() / 2;
 
         #[extrinsic_call]
@@ -9206,12 +9164,8 @@ mod benchmarks {
 
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
-            current_value
+            new_value
         );
-        let pending = PendingConsensusValidatorStakeWeightPower::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner);
     }
 
     #[benchmark]
@@ -10387,7 +10341,7 @@ mod benchmarks {
     // `s` selects heterogeneous storage shapes, NOT a linear cost dimension. The weight merger
     // installs the measured per-stage maxima of populated and empty steps, never an affine fit.
     #[benchmark]
-    fn removed_subnet_cleanup_step(s: Linear<0, 62>) {
+    fn removed_subnet_cleanup_step(s: Linear<0, 55>) {
         let stage = RemovedSubnetCleanupStage::ALL[s as usize];
         let key = removed_subnet_cleanup_fixture::<T>(stage);
         #[block]
@@ -10398,7 +10352,7 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn removed_subnet_cleanup_empty_step(s: Linear<0, 62>) {
+    fn removed_subnet_cleanup_empty_step(s: Linear<0, 55>) {
         let stage = RemovedSubnetCleanupStage::ALL[s as usize];
         #[block]
         {
@@ -11046,7 +11000,9 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn pending_consensus_operations_enqueue(n: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN + 3 }>) {
+    fn pending_consensus_operations_enqueue(
+        n: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN + 3 }>,
+    ) {
         let operation = pending_operations::node_reward::<T>();
         assert_ok!(Network::<T>::enqueue_consensus_operation(
             7,
@@ -11515,10 +11471,7 @@ mod benchmarks {
                         .map(|node_id| (node_id, node_id))
                         .collect(),
                     validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-                    policy: Network::<T>::consensus_policy_snapshot(
-                        subnet_id,
-                        epoch.saturating_sub(1),
-                    ),
+                    policy: Network::<T>::consensus_policy_snapshot(subnet_id),
                 },
             );
             effective_subnet_weights.insert(subnet_id, Network::<T>::percentage_factor_as_u128());
@@ -12698,10 +12651,7 @@ mod benchmarks {
                 })
                 .collect(),
             validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-            policy: Network::<T>::consensus_policy_snapshot(
-                subnet_id,
-                subnet_epoch.saturating_sub(1),
-            ),
+            policy: Network::<T>::consensus_policy_snapshot(subnet_id),
         };
         SubnetElectedValidator::<T>::insert(
             subnet_id,
@@ -12822,7 +12772,7 @@ mod benchmarks {
                     validator_subnet_node_id,
                     subnet_id,
                 ),
-                policy: Network::<T>::consensus_policy_snapshot(subnet_id, previous_subnet_epoch),
+                policy: Network::<T>::consensus_policy_snapshot(subnet_id),
             },
         );
         let stored_round =
@@ -12930,10 +12880,7 @@ mod benchmarks {
                         .map(|node_id| (node_id, node_id))
                         .collect(),
                     validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-                    policy: Network::<T>::consensus_policy_snapshot(
-                        subnet_id,
-                        epoch.saturating_sub(1),
-                    ),
+                    policy: Network::<T>::consensus_policy_snapshot(subnet_id),
                 },
             );
         }

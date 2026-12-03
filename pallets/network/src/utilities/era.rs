@@ -64,7 +64,8 @@ impl<T: Config> Pallet<T> {
             && epoch >= previous_activation_epoch.saturating_add(activation_cooldown_epochs)
     }
 
-    pub fn consensus_policy_snapshot(subnet_id: u32, subnet_epoch: u32) -> ConsensusPolicySnapshot {
+    /// Capture current configuration for the round being elected. Existing rounds retain their policy.
+    pub fn consensus_policy_snapshot(subnet_id: u32) -> ConsensusPolicySnapshot {
         ConsensusPolicySnapshot {
             min_attestation_percentage: T::MinAttestationPercentage::get(),
             super_majority_attestation_ratio: T::SuperMajorityAttestationRatio::get(),
@@ -85,31 +86,21 @@ impl<T: Config> Pallet<T> {
             min_subnet_nodes: MinSubnetNodes::<T>::get(),
             validator_identity_attestation_percentage:
                 ConsensusValidatorIdentityAttestationPercentage::<T>::get(),
-            min_subnet_node_reputation: Self::get_min_subnet_node_reputation_for_epoch(
-                subnet_id,
-                subnet_epoch,
-            ),
+            min_subnet_node_reputation: MinSubnetNodeReputation::<T>::get(subnet_id),
             min_weight_decrease_reputation_threshold:
-                Self::get_subnet_node_min_weight_decrease_reputation_threshold_for_epoch(
-                    subnet_id,
-                    subnet_epoch,
-                ),
+                SubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id),
             subnet_delegate_stake_rewards_percentage:
-                Self::get_subnet_delegate_stake_rewards_percentage_for_epoch(
-                    subnet_id,
-                    subnet_epoch,
-                ),
-            consensus_validator_node_count_decay:
-                Self::get_consensus_validator_node_count_decay_for_epoch(subnet_id, subnet_epoch),
-            consensus_validator_stake_weight_power:
-                Self::get_consensus_validator_stake_weight_power_for_epoch(subnet_id, subnet_epoch),
-
-            probation_rounds: Self::get_probation_rounds_for_epoch(subnet_id, subnet_epoch),
-            queue_immunity_epochs: Self::get_queue_immunity_epochs_for_epoch(
+                SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id),
+            consensus_validator_node_count_decay: ConsensusValidatorNodeCountDecay::<T>::get(
                 subnet_id,
-                subnet_epoch,
             ),
-            reputation_factors: Self::get_reputation_factors_for_epoch(subnet_id, subnet_epoch),
+            consensus_validator_stake_weight_power: ConsensusValidatorStakeWeightPower::<T>::get(
+                subnet_id,
+            ),
+
+            probation_rounds: ProbationRounds::<T>::get(subnet_id),
+            queue_immunity_epochs: QueueImmunityEpochs::<T>::get(subnet_id),
+            reputation_factors: SubnetReputationFactorsConfig::<T>::get(subnet_id),
         }
     }
 
@@ -767,7 +758,7 @@ impl<T: Config> Pallet<T> {
         });
 
         if let Some(node_id) = subnet_node_id {
-            let policy = Self::consensus_policy_snapshot(subnet_id, subnet_epoch);
+            let policy = Self::consensus_policy_snapshot(subnet_id);
             let Some(validator_id) = eligible_validator_identity_ids.get(&node_id).copied() else {
                 return;
             };

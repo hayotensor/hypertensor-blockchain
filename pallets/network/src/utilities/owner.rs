@@ -42,25 +42,6 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    fn prepare_pending_owner_u128_update(
-        current_subnet_epoch: u32,
-        pending: Option<PendingU128Update<T>>,
-        materialize: impl FnOnce(u128),
-    ) -> DispatchResult {
-        if let Some(pending) = pending {
-            ensure!(
-                pending.effective_subnet_epoch != current_subnet_epoch,
-                Error::<T>::OwnerParameterUpdatePendingActivation
-            );
-
-            if pending.effective_subnet_epoch < current_subnet_epoch {
-                materialize(pending.value);
-            }
-        }
-
-        Ok(())
-    }
-
     fn effective_u32_value_for_epoch(
         live_value: u32,
         pending: Option<PendingU32Update<T>>,
@@ -72,88 +53,10 @@ impl<T: Config> Pallet<T> {
             .unwrap_or(live_value)
     }
 
-    fn effective_u128_value_for_epoch(
-        live_value: u128,
-        pending: Option<PendingU128Update<T>>,
-        subnet_epoch: u32,
-    ) -> u128 {
-        pending
-            .filter(|pending| pending.effective_subnet_epoch <= subnet_epoch)
-            .map(|pending| pending.value)
-            .unwrap_or(live_value)
-    }
-
-    pub fn get_min_subnet_node_reputation_for_epoch(subnet_id: u32, subnet_epoch: u32) -> u128 {
-        Self::effective_u128_value_for_epoch(
-            MinSubnetNodeReputation::<T>::get(subnet_id),
-            PendingMinSubnetNodeReputation::<T>::get(subnet_id),
-            subnet_epoch,
-        )
-    }
-
-    pub fn get_subnet_node_min_weight_decrease_reputation_threshold_for_epoch(
-        subnet_id: u32,
-        subnet_epoch: u32,
-    ) -> u128 {
-        Self::effective_u128_value_for_epoch(
-            SubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id),
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id),
-            subnet_epoch,
-        )
-    }
-
     pub fn get_subnet_node_queue_epochs_for_epoch(subnet_id: u32, subnet_epoch: u32) -> u32 {
         Self::effective_u32_value_for_epoch(
             SubnetNodeQueueEpochs::<T>::get(subnet_id),
             PendingSubnetNodeQueueEpochs::<T>::get(subnet_id),
-            subnet_epoch,
-        )
-    }
-
-    pub fn get_probation_rounds_for_epoch(subnet_id: u32, subnet_epoch: u32) -> u32 {
-        Self::effective_u32_value_for_epoch(
-            ProbationRounds::<T>::get(subnet_id),
-            PendingProbationRounds::<T>::get(subnet_id),
-            subnet_epoch,
-        )
-    }
-
-    pub fn get_queue_immunity_epochs_for_epoch(subnet_id: u32, subnet_epoch: u32) -> u32 {
-        Self::effective_u32_value_for_epoch(
-            QueueImmunityEpochs::<T>::get(subnet_id),
-            PendingQueueImmunityEpochs::<T>::get(subnet_id),
-            subnet_epoch,
-        )
-    }
-
-    pub fn get_subnet_delegate_stake_rewards_percentage_for_epoch(
-        subnet_id: u32,
-        subnet_epoch: u32,
-    ) -> u128 {
-        PendingSubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id)
-            .filter(|pending| pending.effective_subnet_epoch <= subnet_epoch)
-            .map(|pending| pending.value)
-            .unwrap_or_else(|| SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id))
-    }
-
-    pub fn get_consensus_validator_node_count_decay_for_epoch(
-        subnet_id: u32,
-        subnet_epoch: u32,
-    ) -> u128 {
-        Self::effective_u128_value_for_epoch(
-            ConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
-            PendingConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
-            subnet_epoch,
-        )
-    }
-
-    pub fn get_consensus_validator_stake_weight_power_for_epoch(
-        subnet_id: u32,
-        subnet_epoch: u32,
-    ) -> u128 {
-        Self::effective_u128_value_for_epoch(
-            ConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
-            PendingConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
             subnet_epoch,
         )
     }
@@ -512,28 +415,12 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidProbationRounds
         );
 
-        let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        Self::prepare_pending_owner_u32_update(
-            current_subnet_epoch,
-            PendingProbationRounds::<T>::get(subnet_id),
-            |value| ProbationRounds::<T>::insert(subnet_id, value),
-        )?;
-        let effective_subnet_epoch =
-            Self::next_owner_parameter_effective_subnet_epoch(current_subnet_epoch);
-        PendingProbationRounds::<T>::insert(
-            subnet_id,
-            PendingU32Update {
-                value,
-                effective_subnet_epoch,
-                owner: coldkey.clone(),
-            },
-        );
+        ProbationRounds::<T>::insert(subnet_id, value);
 
-        Self::deposit_event(Event::ProbationRoundsUpdateScheduled {
+        Self::deposit_event(Event::ProbationRoundsUpdated {
             subnet_id: subnet_id,
             owner: coldkey,
             value: value,
-            effective_subnet_epoch,
         });
 
         Ok(())
@@ -735,9 +622,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::DelegateStakePercentageUpdateTooSoon
         );
 
-        let current_rate = PendingSubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id)
-            .map(|pending| pending.value)
-            .unwrap_or_else(|| SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id));
+        let current_rate = SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id);
         let max_change = MaxSubnetDelegateStakeRewardsPercentageChange::<T>::get();
 
         ensure!(
@@ -752,25 +637,13 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidDelegateStakePercentage
         );
 
-        let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        let effective_subnet_epoch =
-            Self::next_owner_parameter_effective_subnet_epoch(current_subnet_epoch);
-
         LastSubnetDelegateStakeRewardsUpdate::<T>::insert(subnet_id, block);
-        PendingSubnetDelegateStakeRewardsPercentage::<T>::insert(
-            subnet_id,
-            PendingSubnetDelegateStakeRewardsPercentageUpdate {
-                value,
-                effective_subnet_epoch,
-                owner: coldkey.clone(),
-            },
-        );
+        SubnetDelegateStakeRewardsPercentage::<T>::insert(subnet_id, value);
 
-        Self::deposit_event(Event::SubnetDelegateStakeRewardsPercentageUpdateScheduled {
+        Self::deposit_event(Event::SubnetDelegateStakeRewardsPercentageUpdated {
             subnet_id: subnet_id,
             owner: coldkey,
             value: value,
-            effective_subnet_epoch,
         });
 
         Ok(())
@@ -1075,28 +948,12 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidQueueImmunityEpochs
         );
 
-        let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        Self::prepare_pending_owner_u32_update(
-            current_subnet_epoch,
-            PendingQueueImmunityEpochs::<T>::get(subnet_id),
-            |value| QueueImmunityEpochs::<T>::insert(subnet_id, value),
-        )?;
-        let effective_subnet_epoch =
-            Self::next_owner_parameter_effective_subnet_epoch(current_subnet_epoch);
-        PendingQueueImmunityEpochs::<T>::insert(
-            subnet_id,
-            PendingU32Update {
-                value,
-                effective_subnet_epoch,
-                owner: coldkey.clone(),
-            },
-        );
+        QueueImmunityEpochs::<T>::insert(subnet_id, value);
 
-        Self::deposit_event(Event::QueueImmunityEpochsUpdateScheduled {
+        Self::deposit_event(Event::QueueImmunityEpochsUpdated {
             subnet_id: subnet_id,
             owner: coldkey,
             value,
-            effective_subnet_epoch,
         });
 
         Ok(())
@@ -1129,29 +986,13 @@ impl<T: Config> Pallet<T> {
             );
         }
 
-        let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        Self::prepare_pending_owner_u128_update(
-            current_subnet_epoch,
-            PendingConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
-            |value| ConsensusValidatorNodeCountDecay::<T>::insert(subnet_id, value),
-        )?;
-        let effective_subnet_epoch =
-            Self::next_owner_parameter_effective_subnet_epoch(current_subnet_epoch);
-        PendingConsensusValidatorNodeCountDecay::<T>::insert(
-            subnet_id,
-            PendingU128Update {
-                value,
-                effective_subnet_epoch,
-                owner: coldkey.clone(),
-            },
-        );
+        ConsensusValidatorNodeCountDecay::<T>::insert(subnet_id, value);
         LastConsensusValidatorNodeCountDecayUpdate::<T>::insert(subnet_id, current_epoch);
 
-        Self::deposit_event(Event::ConsensusValidatorNodeCountDecayUpdateScheduled {
+        Self::deposit_event(Event::ConsensusValidatorNodeCountDecayUpdated {
             subnet_id,
             owner: coldkey,
             value,
-            effective_subnet_epoch,
         });
 
         Ok(())
@@ -1186,29 +1027,13 @@ impl<T: Config> Pallet<T> {
             );
         }
 
-        let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        Self::prepare_pending_owner_u128_update(
-            current_subnet_epoch,
-            PendingConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
-            |value| ConsensusValidatorStakeWeightPower::<T>::insert(subnet_id, value),
-        )?;
-        let effective_subnet_epoch =
-            Self::next_owner_parameter_effective_subnet_epoch(current_subnet_epoch);
-        PendingConsensusValidatorStakeWeightPower::<T>::insert(
-            subnet_id,
-            PendingU128Update {
-                value,
-                effective_subnet_epoch,
-                owner: coldkey.clone(),
-            },
-        );
+        ConsensusValidatorStakeWeightPower::<T>::insert(subnet_id, value);
         LastConsensusValidatorStakeWeightPowerUpdate::<T>::insert(subnet_id, current_epoch);
 
-        Self::deposit_event(Event::ConsensusValidatorStakeWeightPowerUpdateScheduled {
+        Self::deposit_event(Event::ConsensusValidatorStakeWeightPowerUpdated {
             subnet_id,
             owner: coldkey,
             value,
-            effective_subnet_epoch,
         });
 
         Ok(())
@@ -1237,28 +1062,12 @@ impl<T: Config> Pallet<T> {
             Error::<T>::MinSubnetNodeReputation
         );
 
-        let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        Self::prepare_pending_owner_u128_update(
-            current_subnet_epoch,
-            PendingMinSubnetNodeReputation::<T>::get(subnet_id),
-            |value| MinSubnetNodeReputation::<T>::insert(subnet_id, value),
-        )?;
-        let effective_subnet_epoch =
-            Self::next_owner_parameter_effective_subnet_epoch(current_subnet_epoch);
-        PendingMinSubnetNodeReputation::<T>::insert(
-            subnet_id,
-            PendingU128Update {
-                value,
-                effective_subnet_epoch,
-                owner: coldkey.clone(),
-            },
-        );
+        MinSubnetNodeReputation::<T>::insert(subnet_id, value);
 
-        Self::deposit_event(Event::MinSubnetNodeReputationUpdateScheduled {
+        Self::deposit_event(Event::MinSubnetNodeReputationUpdated {
             subnet_id: subnet_id,
             owner: coldkey,
             value,
-            effective_subnet_epoch,
         });
 
         Ok(())
@@ -1281,29 +1090,13 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidPercent
         );
 
-        let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        Self::prepare_pending_owner_u128_update(
-            current_subnet_epoch,
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id),
-            |value| SubnetNodeMinWeightDecreaseReputationThreshold::<T>::insert(subnet_id, value),
-        )?;
-        let effective_subnet_epoch =
-            Self::next_owner_parameter_effective_subnet_epoch(current_subnet_epoch);
-        PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::insert(
-            subnet_id,
-            PendingU128Update {
-                value,
-                effective_subnet_epoch,
-                owner: coldkey.clone(),
-            },
-        );
+        SubnetNodeMinWeightDecreaseReputationThreshold::<T>::insert(subnet_id, value);
 
         Self::deposit_event(
-            Event::SubnetNodeMinWeightDecreaseReputationThresholdUpdateScheduled {
+            Event::SubnetNodeMinWeightDecreaseReputationThresholdUpdated {
                 subnet_id: subnet_id,
                 owner: coldkey,
                 value,
-                effective_subnet_epoch,
             },
         );
 
@@ -1353,20 +1146,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidValidatorNonConsensusSubnetNodeReputationFactor,
         )?;
 
-        let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        let mut schedule = SubnetReputationFactorSchedules::<T>::get(subnet_id);
-
-        if let Some(pending) = schedule.pending {
-            if pending.effective_subnet_epoch <= current_subnet_epoch {
-                schedule.current = pending.factors;
-                schedule.pending = None;
-            }
-        }
-
-        let mut next_factors = schedule
-            .pending
-            .map(|pending| pending.factors)
-            .unwrap_or(schedule.current);
+        let mut next_factors = SubnetReputationFactorsConfig::<T>::get(subnet_id);
 
         if let Some(value) = updates.absent_decrease {
             next_factors.absent_decrease = value;
@@ -1390,21 +1170,12 @@ impl<T: Config> Pallet<T> {
             next_factors.validator_non_consensus_decrease = value;
         }
 
-        let cooldown =
-            SubnetOwnerFactorCooldownEpochs::<T>::get().max(MIN_OWNER_FACTOR_COOLDOWN_EPOCHS);
-        let effective_subnet_epoch = current_subnet_epoch.saturating_add(cooldown);
-        schedule.pending = Some(PendingSubnetReputationFactors {
-            effective_subnet_epoch,
-            factors: next_factors,
-        });
+        SubnetReputationFactorsConfig::<T>::insert(subnet_id, next_factors);
 
-        SubnetReputationFactorSchedules::<T>::insert(subnet_id, schedule);
-
-        Self::deposit_event(Event::SubnetReputationFactorsUpdateScheduled {
+        Self::deposit_event(Event::SubnetReputationFactorsUpdated {
             subnet_id: subnet_id,
             owner: coldkey,
             factors: next_factors,
-            effective_subnet_epoch,
         });
 
         Ok(())

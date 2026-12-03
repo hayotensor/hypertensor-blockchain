@@ -48,18 +48,13 @@ impl<T: Config> Pallet<T> {
             PendingSubnetNodeQueueEpochs => {
                 singleton!(PendingSubnetNodeQueueEpochs, ProbationRounds)
             }
-            ProbationRounds => singleton!(ProbationRounds, PendingProbationRounds),
-            PendingProbationRounds => singleton!(PendingProbationRounds, SubnetMinStakeBalance),
+            ProbationRounds => singleton!(ProbationRounds, SubnetMinStakeBalance),
             SubnetMinStakeBalance => singleton!(SubnetMinStakeBalance, SubnetMaxStakeBalance),
             SubnetMaxStakeBalance => {
                 singleton!(SubnetMaxStakeBalance, SubnetDelegateStakeRewardsPercentage)
             }
             SubnetDelegateStakeRewardsPercentage => singleton!(
                 SubnetDelegateStakeRewardsPercentage,
-                PendingSubnetDelegateStakeRewardsPercentage
-            ),
-            PendingSubnetDelegateStakeRewardsPercentage => singleton!(
-                PendingSubnetDelegateStakeRewardsPercentage,
                 LastSubnetDelegateStakeRewardsUpdate
             ),
             LastSubnetDelegateStakeRewardsUpdate => singleton!(
@@ -76,16 +71,11 @@ impl<T: Config> Pallet<T> {
             }
             NodeBurnRateAlpha => singleton!(NodeBurnRateAlpha, CurrentNodeBurnRate),
             CurrentNodeBurnRate => singleton!(CurrentNodeBurnRate, QueueImmunityEpochs),
-            QueueImmunityEpochs => singleton!(QueueImmunityEpochs, PendingQueueImmunityEpochs),
-            PendingQueueImmunityEpochs => {
-                singleton!(PendingQueueImmunityEpochs, ConsensusValidatorNodeCountDecay)
+            QueueImmunityEpochs => {
+                singleton!(QueueImmunityEpochs, ConsensusValidatorNodeCountDecay)
             }
             ConsensusValidatorNodeCountDecay => singleton!(
                 ConsensusValidatorNodeCountDecay,
-                PendingConsensusValidatorNodeCountDecay
-            ),
-            PendingConsensusValidatorNodeCountDecay => singleton!(
-                PendingConsensusValidatorNodeCountDecay,
                 LastConsensusValidatorNodeCountDecayUpdate
             ),
             LastConsensusValidatorNodeCountDecayUpdate => singleton!(
@@ -94,10 +84,6 @@ impl<T: Config> Pallet<T> {
             ),
             ConsensusValidatorStakeWeightPower => singleton!(
                 ConsensusValidatorStakeWeightPower,
-                PendingConsensusValidatorStakeWeightPower
-            ),
-            PendingConsensusValidatorStakeWeightPower => singleton!(
-                PendingConsensusValidatorStakeWeightPower,
                 LastConsensusValidatorStakeWeightPowerUpdate
             ),
             LastConsensusValidatorStakeWeightPowerUpdate => singleton!(
@@ -108,10 +94,7 @@ impl<T: Config> Pallet<T> {
             SubnetBootnodes => singleton!(SubnetBootnodes, SubnetReputation),
             SubnetReputation => singleton!(SubnetReputation, MinSubnetNodeReputation),
             MinSubnetNodeReputation => {
-                singleton!(MinSubnetNodeReputation, PendingMinSubnetNodeReputation)
-            }
-            PendingMinSubnetNodeReputation => {
-                singleton!(PendingMinSubnetNodeReputation, NodeRegistrationsThisEpoch)
+                singleton!(MinSubnetNodeReputation, NodeRegistrationsThisEpoch)
             }
             NodeRegistrationsThisEpoch => singleton!(
                 NodeRegistrationsThisEpoch,
@@ -119,14 +102,10 @@ impl<T: Config> Pallet<T> {
             ),
             SubnetNodeMinWeightDecreaseReputationThreshold => singleton!(
                 SubnetNodeMinWeightDecreaseReputationThreshold,
-                PendingSubnetNodeMinWeightDecreaseReputationThreshold
+                SubnetReputationFactorsConfig
             ),
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold => singleton!(
-                PendingSubnetNodeMinWeightDecreaseReputationThreshold,
-                SubnetReputationFactorSchedules
-            ),
-            SubnetReputationFactorSchedules => {
-                singleton!(SubnetReputationFactorSchedules, SubnetNetFlows)
+            SubnetReputationFactorsConfig => {
+                singleton!(SubnetReputationFactorsConfig, SubnetNetFlows)
             }
             SubnetNetFlows => singleton!(SubnetNetFlows, SubnetDelegateStakeEmas),
             SubnetDelegateStakeEmas => singleton!(SubnetDelegateStakeEmas, SubnetRewardCapacitor),

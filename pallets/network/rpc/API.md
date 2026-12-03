@@ -36,8 +36,8 @@ All classifications use the three-state schema below, with no migration or fallb
 
 Node `classification.nodeClass` is `queued`, `probation`, or `active`; SCALE and contract
 codes are 0, 1, and 2 respectively. Subnet lifecycle states are `registered` and `active` (codes 0 and 1). Node information
-exposes `probationProgress`; subnet configuration exposes `probationRounds` and
-`pendingProbationRounds`; consensus policy exposes its snapshotted `probationRounds`.
+exposes `probationProgress`; subnet configuration exposes the configured `probationRounds`;
+consensus policy exposes its snapshotted `probationRounds`.
 Probation progress counts consecutive qualifying inclusions, not elapsed epochs. It
 advances only on ordinary accepted nonzero-total-score rounds with identity supermajority;
 endorsed omission resets it. Other non-qualifying rounds leave it unchanged.
@@ -58,9 +58,16 @@ extra grace epoch; historical reads must use the counter and marker at the reque
 excludes pending removals. Bootnode results expose `admittedNodes`, and historical proposal
 results expose `admittedSubnetNodeIds`, both covering Probation and Active nodes.
 Storage uses `TotalAdmittedSubnetNodes`, `TotalAdmittedNodes`, `SubnetNodeProbationProgress`,
-`ProbationRounds`, and `PendingProbationRounds`. Quarantine uses
+and `ProbationRounds`. Quarantine uses
 `PendingAdmittedNodeRemovals` and `PendingQueuedNodeRemovals`. Admission emits
 `SubnetNodeAdmitted`; promotion emits `SubnetNodePromoted`.
+
+Owner consensus settings in subnet information report the current configuration. Each election
+captures those settings for its new round; read `network_getConsensusRound` for the policy governing
+an already elected round. Reputation factors, reputation thresholds, probation rounds, queue
+immunity, delegate reward percentage, node-count decay, and stake-weight power have no pending RPC
+fields. Registration queue duration still exposes `pendingSubnetNodeQueueEpochs`, and ownership
+transfer still exposes `pendingOwner`.
 
 `Network.SubnetConsensusSubmission(subnetId, subnetEpoch)` stores `weight_sum: u128`
 and `eligible_validator_identity_count: u32` at the end of its `ConsensusData`. The runtime computes these immutable summaries

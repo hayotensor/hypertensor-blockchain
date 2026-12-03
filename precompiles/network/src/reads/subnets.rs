@@ -33,11 +33,9 @@ pub fn subnets<T: Config>(
                     misc: s.misc.into(),
                     minStake: n::SubnetMinStakeBalance::<T>::get(a.subnetId),
                     maxStake: n::SubnetMaxStakeBalance::<T>::get(a.subnetId),
-                    delegateStakePercentage:
-                        n::Pallet::<T>::get_subnet_delegate_stake_rewards_percentage_for_epoch(
-                            a.subnetId,
-                            n::Pallet::<T>::get_current_subnet_epoch_as_u32(a.subnetId),
-                        ),
+                    delegateStakePercentage: n::SubnetDelegateStakeRewardsPercentage::<T>::get(
+                        a.subnetId,
+                    ),
                     reputation: n::SubnetReputation::<T>::get(a.subnetId),
                 })
                 .unwrap_or_default();

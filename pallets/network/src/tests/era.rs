@@ -1,6 +1,6 @@
 use super::mock::*;
 use crate::tests::test_utils::{
-    insert_overwatch_node, insert_subnet, make_commit, manual_insert_validator,
+    account, insert_overwatch_node, insert_subnet, make_commit, manual_insert_validator,
     queue_overwatch_settlement, set_overwatch_epoch, set_overwatch_node_stake, test_percent,
 };
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     OverwatchEpochSnapshots, OverwatchEpochStartBlock, OverwatchNodeWeights, OverwatchReveal,
     OverwatchReveals, OverwatchSubnetWeights, PendingOverwatchSettlement, SubnetElectedValidator,
     SubnetNodeElectionSlots, SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeValidatorId,
-    SubnetReputationFactorSchedules, SubnetReputationFactors, SubnetSlot, SubnetState,
+    SubnetReputationFactors, SubnetReputationFactorsConfig, SubnetSlot, SubnetState,
     NETWORK_OVERWATCH_SETTLEMENT_SLOT, NETWORK_SUBNET_EMISSION_SLOT,
 };
 use frame_support::{assert_noop, assert_ok, traits::OnInitialize};
@@ -102,8 +102,8 @@ fn validator_election_snapshots_policy_against_later_governance_changes() {
         SubnetNodeElectionSlots::<Test>::insert(subnet_id, vec![subnet_node_id]);
         SubnetNodeValidatorId::<Test>::insert(subnet_id, subnet_node_id, validator_id);
         BaseSlashPercentage::<Test>::put(elected_slash_percentage);
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            schedule.current = elected_reputation_factors;
+        SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+            *schedule = elected_reputation_factors;
         });
         InConsensusSubnetReputationFactor::<Test>::put(elected_subnet_reputation_increase);
         NotInConsensusSubnetReputationFactor::<Test>::put(elected_subnet_reputation_decrease);
@@ -114,8 +114,8 @@ fn validator_election_snapshots_policy_against_later_governance_changes() {
 
         Network::elect_validator(subnet_id, subnet_epoch);
         BaseSlashPercentage::<Test>::put(Network::percent_div(9, 100));
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            schedule.current = SubnetReputationFactors {
+        SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+            *schedule = SubnetReputationFactors {
                 absent_decrease: Network::percent_div(21, 100),
                 included_increase: Network::percent_div(22, 100),
                 below_min_weight_decrease: Network::percent_div(23, 100),
@@ -153,6 +153,148 @@ fn validator_election_snapshots_policy_against_later_governance_changes() {
             elected_min_weight_threshold
         );
     });
+}
+
+#[test]
+fn owner_configuration_changes_apply_at_the_next_election_without_rewriting_rounds() {
+    use crate::{
+        ConsensusValidatorNodeCountDecay, ConsensusValidatorStakeWeightPower,
+        MinMinSubnetNodeReputation, MinSubnetNodeReputation, ProbationRounds, QueueImmunityEpochs,
+        SubnetDelegateStakeRewardsPercentage, SubnetDelegateStakeRewardsUpdatePeriod, SubnetOwner,
+        SubnetReputationFactorUpdates,
+    };
+
+    // Cover an update in the election block (after on_initialize) and just before the next slot.
+    for offset in [0, EpochLength::get() - 1] {
+        new_test_ext().execute_with(|| {
+            let subnet_id = 1;
+            let node_id = 10;
+            let slot = 3;
+            let epoch =
+                SubnetDelegateStakeRewardsUpdatePeriod::<Test>::get() / EpochLength::get() + 2;
+            let start = slot + epoch * EpochLength::get();
+            let owner = account(1);
+            super::test_utils::ensure_test_subnet(subnet_id);
+            SubnetSlot::<Test>::insert(subnet_id, slot);
+            SubnetOwner::<Test>::insert(subnet_id, &owner);
+            SubnetNodeElectionSlots::<Test>::insert(subnet_id, vec![node_id]);
+            SubnetNodeValidatorId::<Test>::insert(subnet_id, node_id, 20);
+            System::set_block_number(start);
+            Network::elect_validator(subnet_id, epoch);
+            let original = SubnetElectedValidator::<Test>::get(subnet_id, epoch).unwrap();
+            let original_weights =
+                crate::SubnetConsensusAttestorWeights::<Test>::get(subnet_id, epoch);
+            System::set_block_number(start + offset);
+
+            let mut expected = original.policy.clone();
+            expected.min_subnet_node_reputation = MinMinSubnetNodeReputation::<Test>::get();
+            expected.min_weight_decrease_reputation_threshold = 1;
+            expected.probation_rounds += 1;
+            expected.queue_immunity_epochs += 1;
+            expected.subnet_delegate_stake_rewards_percentage += 1;
+            expected.consensus_validator_node_count_decay = test_percent(1, 2);
+            expected.consensus_validator_stake_weight_power = test_percent(1, 2);
+            expected.reputation_factors.absent_decrease = test_percent(1, 5);
+
+            assert_ok!(Network::owner_update_min_subnet_node_reputation(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.min_subnet_node_reputation
+            ));
+            assert_ok!(
+                Network::owner_update_subnet_node_min_weight_decrease_reputation_threshold(
+                    RuntimeOrigin::signed(owner.clone()),
+                    subnet_id,
+                    expected.min_weight_decrease_reputation_threshold
+                )
+            );
+            assert_ok!(Network::owner_update_probation_rounds(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.probation_rounds
+            ));
+            assert_ok!(Network::owner_update_queue_immunity_epochs(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.queue_immunity_epochs
+            ));
+            assert_ok!(Network::owner_update_delegate_stake_percentage(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.subnet_delegate_stake_rewards_percentage
+            ));
+            assert_ok!(Network::owner_update_consensus_validator_node_count_decay(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.consensus_validator_node_count_decay
+            ));
+            assert_ok!(
+                Network::owner_update_consensus_validator_stake_weight_power(
+                    RuntimeOrigin::signed(owner.clone()),
+                    subnet_id,
+                    expected.consensus_validator_stake_weight_power
+                )
+            );
+            assert_ok!(Network::owner_update_reputation_factors(
+                RuntimeOrigin::signed(owner),
+                subnet_id,
+                SubnetReputationFactorUpdates {
+                    absent_decrease: Some(expected.reputation_factors.absent_decrease),
+                    ..Default::default()
+                }
+            ));
+
+            assert_eq!(
+                MinSubnetNodeReputation::<Test>::get(subnet_id),
+                expected.min_subnet_node_reputation
+            );
+            assert_eq!(
+                ProbationRounds::<Test>::get(subnet_id),
+                expected.probation_rounds
+            );
+            assert_eq!(
+                QueueImmunityEpochs::<Test>::get(subnet_id),
+                expected.queue_immunity_epochs
+            );
+            assert_eq!(
+                SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
+                expected.subnet_delegate_stake_rewards_percentage
+            );
+            assert_eq!(
+                ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id),
+                expected.consensus_validator_node_count_decay
+            );
+            assert_eq!(
+                ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
+                expected.consensus_validator_stake_weight_power
+            );
+            assert_eq!(Network::consensus_policy_snapshot(subnet_id), expected);
+            assert_eq!(
+                SubnetElectedValidator::<Test>::get(subnet_id, epoch),
+                Some(original.clone())
+            );
+            assert_eq!(
+                crate::SubnetConsensusAttestorWeights::<Test>::get(subnet_id, epoch),
+                original_weights
+            );
+
+            // Complete the old round and elect its immediate successor; no extra epoch or idle
+            // processing is needed to activate the owner configuration.
+            Network::finalize_consensus_round(subnet_id, epoch);
+            System::set_block_number(start + EpochLength::get());
+            Network::elect_validator(subnet_id, epoch + 1);
+            assert_eq!(
+                SubnetElectedValidator::<Test>::get(subnet_id, epoch + 1)
+                    .unwrap()
+                    .policy,
+                expected
+            );
+            assert_eq!(
+                SubnetElectedValidator::<Test>::get(subnet_id, epoch),
+                Some(original)
+            );
+        });
+    }
 }
 
 #[test]

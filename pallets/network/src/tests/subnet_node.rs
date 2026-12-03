@@ -5,17 +5,18 @@ use crate::{
     BootnodePeerIdSubnetNodeId, ClientPeerIdSubnetNodeId, ConsensusSubmissionData,
     CurrentNodeBurnRate, Error, InitialValidatorData, MaxDelegateStakePercentage,
     MaxRegisteredNodes, MaxRewardRateDecrease, MaxSubnetNodes, MaxSubnets, MinSubnetMinStake,
-    MinSubnetNodes, MultiaddrSubnetNodeId, NodeRegistrationInitialValidatorIds,
-    NodeRegistrationsThisEpoch, NodeRewardRateUpdatePeriod, NodeElectionSlotIndex, NodeSubnetStake,
-    PeerIdSubnetNodeId, PeerInfo, PendingQueuedNodeRemovals, QueuedSubnetNodesData,
-    SubnetElectedValidator, SubnetMinStakeBalance, SubnetName, SubnetNode, SubnetNodeClass,
-    SubnetNodeClassification, SubnetNodeElectionSlots, SubnetNodeIdHotkey, SubnetNodeQueue,
-    SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData,
-    SubnetOwner, SubnetRegistrationEpochs, SubnetState, SubnetsData, TotalActiveSubnets,
-    TotalAdmittedNodes, TotalAdmittedSubnetNodes, TotalElectableNodes, TotalNodes, TotalStake,
-    TotalSubnetElectableNodes, TotalSubnetNodeUids, TotalSubnetNodes, TotalSubnetStake,
-    TotalSubnetUids, TotalValidatorIds, TotalValidatorNodes, UniqueParamSubnetNodeId,
-    ValidatorColdkey, ValidatorIdHotkey, ValidatorNodeDelegateStakeWeights, ValidatorSubnetNodes,
+    MinSubnetNodes, MultiaddrSubnetNodeId, NodeElectionSlotIndex,
+    NodeRegistrationInitialValidatorIds, NodeRegistrationsThisEpoch, NodeRewardRateUpdatePeriod,
+    NodeSubnetStake, PeerIdSubnetNodeId, PeerInfo, PendingQueuedNodeRemovals,
+    QueuedSubnetNodesData, SubnetElectedValidator, SubnetMinStakeBalance, SubnetName, SubnetNode,
+    SubnetNodeClass, SubnetNodeClassification, SubnetNodeElectionSlots, SubnetNodeIdHotkey,
+    SubnetNodeQueue, SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodeValidatorId,
+    SubnetNodesData, SubnetOwner, SubnetRegistrationEpochs, SubnetState, SubnetsData,
+    TotalActiveSubnets, TotalAdmittedNodes, TotalAdmittedSubnetNodes, TotalElectableNodes,
+    TotalNodes, TotalStake, TotalSubnetElectableNodes, TotalSubnetNodeUids, TotalSubnetNodes,
+    TotalSubnetStake, TotalSubnetUids, TotalValidatorIds, TotalValidatorNodes,
+    UniqueParamSubnetNodeId, ValidatorColdkey, ValidatorIdHotkey,
+    ValidatorNodeDelegateStakeWeights, ValidatorSubnetNodes,
 };
 use crate::{NodeMetadata, SubnetNodeMetadata};
 use frame_support::traits::{Currency, ExistenceRequirement};
@@ -4593,7 +4594,7 @@ fn test_handle_node_queue_consensus_only_removes_nodes_present_in_queue() {
         let super_majority_threshold = Network::percentage_factor_as_u128();
 
         let missing_node_consensus = ConsensusSubmissionData::<Test> {
-            policy: Network::consensus_policy_snapshot(subnet_id, 1),
+            policy: Network::consensus_policy_snapshot(subnet_id),
             validator_subnet_node_id: 0,
             validator_node_stake_balance: 0,
             validator_epoch_progress: 0,
@@ -4635,7 +4636,7 @@ fn test_handle_node_queue_consensus_only_removes_nodes_present_in_queue() {
         )));
 
         let queued_node_consensus = ConsensusSubmissionData::<Test> {
-            policy: Network::consensus_policy_snapshot(subnet_id, 1),
+            policy: Network::consensus_policy_snapshot(subnet_id),
             validator_subnet_node_id: 0,
             validator_node_stake_balance: 0,
             validator_epoch_progress: 0,
@@ -4949,7 +4950,7 @@ fn test_slash_subnet_node() {
         let proposer_identity_reputation_shortfall = Network::percentage_factor_as_u128()
             .saturating_sub(Network::percent_div(test_percent(1, 6), test_percent(1, 3)));
         let validator_non_consensus_reputation_factor =
-            Network::get_reputation_factors_for_epoch(subnet_id, 1)
+            crate::SubnetReputationFactorsConfig::<Test>::get(subnet_id)
                 .validator_non_consensus_decrease;
         let expected_node_reputation = Network::decrease_rep(
             starting_node_rep.unwrap(),

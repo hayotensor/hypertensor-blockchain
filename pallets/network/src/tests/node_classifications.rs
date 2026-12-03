@@ -176,7 +176,9 @@ fn queued_is_not_score_or_vote_eligible_and_admission_starts_probation() {
         assert!(!SubnetNodeProbationProgress::<Test>::contains_key(
             subnet, NEW_NODE
         ));
-        assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, NEW_NODE));
+        assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+            subnet, NEW_NODE
+        ));
         let submission = propose_round(subnet, maturity, Some(100), false, 4);
         assert!(submission
             .data
@@ -284,8 +286,8 @@ fn two_qualifying_rounds_promote_without_retroactive_node_or_delegate_rewards() 
 fn promotion_requires_full_reputation_and_endorsed_omission_resets_progress() {
     new_test_ext().execute_with(|| {
         let (subnet, epoch) = probation_fixture();
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet, |schedule| {
-            schedule.current.included_increase = 0
+        SubnetReputationFactorsConfig::<Test>::mutate(subnet, |schedule| {
+            schedule.included_increase = 0
         });
         SubnetNodeReputation::<Test>::insert(
             subnet,
@@ -312,7 +314,9 @@ fn promotion_requires_full_reputation_and_endorsed_omission_resets_progress() {
         assert!(!SubnetNodeProbationProgress::<Test>::contains_key(
             subnet, NEW_NODE
         ));
-        assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, NEW_NODE));
+        assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+            subnet, NEW_NODE
+        ));
     });
 }
 
@@ -384,7 +388,9 @@ fn quarantined_and_removed_probation_nodes_never_progress_or_receive_rewards() {
                 SubnetNodeProbationProgress::<Test>::get(subnet, NEW_NODE),
                 1
             );
-            assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, NEW_NODE));
+            assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+                subnet, NEW_NODE
+            ));
             assert_eq!(promotion_events(subnet), 0);
             if remove {
                 Network::cleanup_deferred_node_metadata(&mut WeightMeter::new());
@@ -422,7 +428,9 @@ fn promotion_rolls_back_on_failure_and_cannot_repeat_or_bypass_quarantine() {
             SubnetNodeProbationProgress::<Test>::get(subnet, NEW_NODE),
             2
         );
-        assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, NEW_NODE));
+        assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+            subnet, NEW_NODE
+        ));
         assert_eq!(promotion_events(subnet), 0);
         TotalElectableNodes::<Test>::put(BOOTSTRAP_NODES);
         let pending = [NEW_NODE]
@@ -540,7 +548,7 @@ fn native_and_rpc_classification_encoding_and_effective_epoch_agree() {
 }
 
 #[test]
-fn scheduled_probation_requirement_does_not_rewrite_an_elected_round() {
+fn updated_probation_requirement_does_not_rewrite_an_elected_round() {
     new_test_ext().execute_with(|| {
         let (subnet, epoch) = probation_fixture();
         assert_eq!(elect(subnet, epoch).policy.probation_rounds, 2);
@@ -550,11 +558,8 @@ fn scheduled_probation_requirement_does_not_rewrite_an_elected_round() {
             subnet,
             1
         ));
-        assert_eq!(Network::get_probation_rounds_for_epoch(subnet, epoch), 2);
-        assert_eq!(
-            Network::get_probation_rounds_for_epoch(subnet, epoch + 1),
-            1
-        );
+
+        assert_eq!(ProbationRounds::<Test>::get(subnet), 1);
         let submission = propose_round(subnet, epoch, Some(100), false, 4);
         assert_eq!(submission.policy.probation_rounds, 2);
         settle(subnet, epoch, submission);

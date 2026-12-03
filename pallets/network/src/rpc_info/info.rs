@@ -19,10 +19,7 @@ impl<T: Config> Pallet<T> {
     pub fn get_subnet_info(subnet_id: u32) -> Option<SubnetInfo<T>> {
         let subnet_data = SubnetsData::<T>::try_get(subnet_id).ok()?;
         let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        let reputation_factor_schedule = SubnetReputationFactorSchedules::<T>::get(subnet_id);
-        let reputation_factors = reputation_factor_schedule.factors_for_epoch(current_subnet_epoch);
-        let pending_reputation_factors =
-            reputation_factor_schedule.pending_after(current_subnet_epoch);
+        let reputation_factors = SubnetReputationFactorsConfig::<T>::get(subnet_id);
 
         Some(SubnetInfo {
             id: subnet_data.id,
@@ -38,12 +35,8 @@ impl<T: Config> Pallet<T> {
             churn_limit_multiplier: ChurnLimitMultiplier::<T>::get(subnet_id),
             min_stake: SubnetMinStakeBalance::<T>::get(subnet_id),
             max_stake: SubnetMaxStakeBalance::<T>::get(subnet_id),
-            queue_immunity_epochs: Self::get_queue_immunity_epochs_for_epoch(
-                subnet_id,
-                current_subnet_epoch,
-            ),
-            pending_queue_immunity_epochs: PendingQueueImmunityEpochs::<T>::get(subnet_id)
-                .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
+            queue_immunity_epochs: QueueImmunityEpochs::<T>::get(subnet_id),
+
             target_node_registrations_per_epoch: TargetNodeRegistrationsPerEpoch::<T>::get(
                 subnet_id,
             ),
@@ -55,37 +48,23 @@ impl<T: Config> Pallet<T> {
             pending_subnet_node_queue_epochs: PendingSubnetNodeQueueEpochs::<T>::get(subnet_id)
                 .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
 
-            probation_rounds: Self::get_probation_rounds_for_epoch(subnet_id, current_subnet_epoch),
-            pending_probation_rounds: PendingProbationRounds::<T>::get(subnet_id)
-                .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
-            delegate_stake_percentage: Self::get_subnet_delegate_stake_rewards_percentage_for_epoch(
-                subnet_id,
-                current_subnet_epoch,
-            ),
-            pending_delegate_stake_percentage:
-                PendingSubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id)
-                    .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
+            probation_rounds: ProbationRounds::<T>::get(subnet_id),
+
+            delegate_stake_percentage: SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id),
+
             last_delegate_stake_rewards_update: LastSubnetDelegateStakeRewardsUpdate::<T>::get(
                 subnet_id,
             ),
-            consensus_validator_node_count_decay:
-                Self::get_consensus_validator_node_count_decay_for_epoch(
-                    subnet_id,
-                    current_subnet_epoch,
-                ),
-            pending_consensus_validator_node_count_decay:
-                PendingConsensusValidatorNodeCountDecay::<T>::get(subnet_id)
-                    .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
+            consensus_validator_node_count_decay: ConsensusValidatorNodeCountDecay::<T>::get(
+                subnet_id,
+            ),
+
             last_consensus_validator_node_count_decay_update:
                 LastConsensusValidatorNodeCountDecayUpdate::<T>::get(subnet_id),
-            consensus_validator_stake_weight_power:
-                Self::get_consensus_validator_stake_weight_power_for_epoch(
-                    subnet_id,
-                    current_subnet_epoch,
-                ),
-            pending_consensus_validator_stake_weight_power:
-                PendingConsensusValidatorStakeWeightPower::<T>::get(subnet_id)
-                    .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
+            consensus_validator_stake_weight_power: ConsensusValidatorStakeWeightPower::<T>::get(
+                subnet_id,
+            ),
+
             last_consensus_validator_stake_weight_power_update:
                 LastConsensusValidatorStakeWeightPowerUpdate::<T>::get(subnet_id),
             node_burn_rate_alpha: NodeBurnRateAlpha::<T>::get(subnet_id),
@@ -96,20 +75,11 @@ impl<T: Config> Pallet<T> {
             registration_epoch: SubnetRegistrationEpoch::<T>::get(subnet_id),
             slot_index: SubnetSlot::<T>::get(subnet_id),
             subnet_node_min_weight_decrease_reputation_threshold:
-                Self::get_subnet_node_min_weight_decrease_reputation_threshold_for_epoch(
-                    subnet_id,
-                    current_subnet_epoch,
-                ),
-            pending_subnet_node_min_weight_decrease_reputation_threshold:
-                PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id)
-                    .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
+                SubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id),
+
             reputation: SubnetReputation::<T>::get(subnet_id),
-            min_subnet_node_reputation: Self::get_min_subnet_node_reputation_for_epoch(
-                subnet_id,
-                current_subnet_epoch,
-            ),
-            pending_min_subnet_node_reputation: PendingMinSubnetNodeReputation::<T>::get(subnet_id)
-                .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
+            min_subnet_node_reputation: MinSubnetNodeReputation::<T>::get(subnet_id),
+
             absent_decrease_reputation_factor: reputation_factors.absent_decrease,
             included_increase_reputation_factor: reputation_factors.included_increase,
             below_min_weight_decrease_reputation_factor: reputation_factors
@@ -121,7 +91,6 @@ impl<T: Config> Pallet<T> {
                 .validator_absent_decrease,
             validator_non_consensus_subnet_node_reputation_factor: reputation_factors
                 .validator_non_consensus_decrease,
-            pending_reputation_factors,
             bootnode_access: SubnetBootnodeAccess::<T>::get(subnet_id),
             bootnodes: SubnetBootnodes::<T>::get(subnet_id),
             total_nodes: TotalSubnetNodes::<T>::get(subnet_id),

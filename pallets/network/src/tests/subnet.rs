@@ -13,17 +13,13 @@ use crate::{
     MinDelegateStakeDeposit, MinDelegateStakePercentage, MinMaxRegisteredNodes, MinProbationRounds,
     MinQueueEpochs, MinRegistrationCost, MinSubnetDelegateStakeBalance, MinSubnetMinStake,
     MinSubnetNodes, MinSubnetRegistrationEpochs, MinSubnetReputation, MultiaddrSubnetNodeId,
-    NetworkBytes, NetworkMaxStakeBalance, NodeBurnRateAlpha, NodeRegistrationInitialValidatorIds,
-    NodeRegistrationsThisEpoch, NodeElectionSlotIndex, NodeSubnetStake, OverwatchNodeIndex,
-    OverwatchSubnetWeights, PeerIdOverwatchNodeId, PeerIdSubnetNodeId, PeerInfo,
-    PendingConsensusValidatorNodeCountDecay, PendingConsensusValidatorStakeWeightPower,
-    PendingMinSubnetNodeReputation, PendingProbationRounds, PendingQueueImmunityEpochs,
-    PendingSubnetDelegateStakeRewardsPercentage, PendingSubnetDelegateStakeRewardsPercentageUpdate,
-    PendingSubnetNodeMinWeightDecreaseReputationThreshold, PendingSubnetNodeQueueEpochs,
-    PendingSubnetOwner, PendingU128Update, PendingU32Update, PrevSubnetActivationEpoch,
-    ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData, RegistrationCostDecayBlocks,
-    RegistrationSubnetData, RequireSubnetRegistrationWhitelist, SlotAssignment,
-    SubnetBootnodeAccess, SubnetBootnodes, SubnetConsensusAttestorWeights,
+    NetworkBytes, NetworkMaxStakeBalance, NodeBurnRateAlpha, NodeElectionSlotIndex,
+    NodeRegistrationInitialValidatorIds, NodeRegistrationsThisEpoch, NodeSubnetStake,
+    OverwatchNodeIndex, OverwatchSubnetWeights, PeerIdOverwatchNodeId, PeerIdSubnetNodeId,
+    PeerInfo, PendingSubnetNodeQueueEpochs, PendingSubnetOwner, PendingU32Update,
+    PrevSubnetActivationEpoch, ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData,
+    RegistrationCostDecayBlocks, RegistrationSubnetData, RequireSubnetRegistrationWhitelist,
+    SlotAssignment, SubnetBootnodeAccess, SubnetBootnodes, SubnetConsensusAttestorWeights,
     SubnetConsensusSubmission, SubnetData, SubnetDelegateStakeRewardsPercentage,
     SubnetElectedValidator, SubnetEnactmentEpochs, SubnetIdFriendlyUid, SubnetMaxStakeBalance,
     SubnetMinStakeBalance, SubnetName, SubnetNetFlow, SubnetNetFlows, SubnetNode, SubnetNodeClass,
@@ -32,13 +28,12 @@ use crate::{
     SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData,
     SubnetOwner, SubnetRegistrationEpoch, SubnetRegistrationEpochs, SubnetRegistrationWhitelist,
     SubnetRemovalCheckInterval, SubnetRemovalReason, SubnetRepo, SubnetReputation,
-    SubnetReputationFactorSchedule, SubnetReputationFactorSchedules, SubnetSlot, SubnetState,
-    SubnetsData, TotalAccountDelegateStake, TotalActiveSubnets, TotalAdmittedNodes,
-    TotalAdmittedSubnetNodes, TotalDelegateStake, TotalElectableNodes,
-    TotalNetworkUnbondingBalance, TotalNodes, TotalOverwatchNodeStakeBalance,
-    TotalQueuedSwapPrincipal, TotalStake, TotalSubnetDelegateStakeBalance,
-    TotalSubnetDelegateStakeShares, TotalSubnetElectableNodes, TotalSubnetNodeUids,
-    TotalSubnetNodes, TotalSubnetStake, TotalSubnetUids, TotalSubnets,
+    SubnetReputationFactors, SubnetReputationFactorsConfig, SubnetSlot, SubnetState, SubnetsData,
+    TotalAccountDelegateStake, TotalActiveSubnets, TotalAdmittedNodes, TotalAdmittedSubnetNodes,
+    TotalDelegateStake, TotalElectableNodes, TotalNetworkUnbondingBalance, TotalNodes,
+    TotalOverwatchNodeStakeBalance, TotalQueuedSwapPrincipal, TotalStake,
+    TotalSubnetDelegateStakeBalance, TotalSubnetDelegateStakeShares, TotalSubnetElectableNodes,
+    TotalSubnetNodeUids, TotalSubnetNodes, TotalSubnetStake, TotalSubnetUids, TotalSubnets,
     TotalValidatorDelegateStakeBalance, TotalValidatorIds, TotalValidatorNodes,
     UniqueParamSubnetNodeId, ValidatorColdkey, ValidatorNodeDelegateStakeWeights,
     ValidatorSubnetNodes, NETWORK_EPOCH_PRELIMINARIES_SLOT,
@@ -504,32 +499,9 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
             effective_subnet_epoch: 99,
             owner: owner.clone(),
         };
-        let pending_u128 = PendingU128Update::<Test> {
-            value: Network::percentage_factor_as_u128(),
-            effective_subnet_epoch: 99,
-            owner: owner.clone(),
-        };
 
         PendingSubnetOwner::<Test>::insert(subnet_id, account(778));
         PendingSubnetNodeQueueEpochs::<Test>::insert(subnet_id, pending_u32.clone());
-
-        PendingProbationRounds::<Test>::insert(subnet_id, pending_u32.clone());
-        PendingQueueImmunityEpochs::<Test>::insert(subnet_id, pending_u32);
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::insert(
-            subnet_id,
-            PendingSubnetDelegateStakeRewardsPercentageUpdate::<Test> {
-                value: Network::percentage_factor_as_u128(),
-                effective_subnet_epoch: 99,
-                owner: owner.clone(),
-            },
-        );
-        PendingMinSubnetNodeReputation::<Test>::insert(subnet_id, pending_u128.clone());
-        PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::insert(
-            subnet_id,
-            pending_u128.clone(),
-        );
-        PendingConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, pending_u128.clone());
-        PendingConsensusValidatorStakeWeightPower::<Test>::insert(subnet_id, pending_u128);
 
         let mut initial_validators = BTreeMap::new();
         initial_validators.insert(active_validator_id, 2);
@@ -555,9 +527,9 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
 
         SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::insert(subnet_id, 20);
         SubnetReputation::<Test>::insert(subnet_id, 21);
-        SubnetReputationFactorSchedules::<Test>::insert(
+        SubnetReputationFactorsConfig::<Test>::insert(
             subnet_id,
-            SubnetReputationFactorSchedule::default(),
+            SubnetReputationFactors::default(),
         );
         SubnetNetFlows::<Test>::insert(
             subnet_id,
@@ -662,15 +634,15 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
         ));
 
         assert!(!ProbationRounds::<Test>::contains_key(subnet_id));
-        assert!(!PendingProbationRounds::<Test>::contains_key(subnet_id));
+
         assert!(!QueueImmunityEpochs::<Test>::contains_key(subnet_id));
-        assert!(!PendingQueueImmunityEpochs::<Test>::contains_key(subnet_id));
+
         assert!(!SubnetMinStakeBalance::<Test>::contains_key(subnet_id));
         assert!(!SubnetMaxStakeBalance::<Test>::contains_key(subnet_id));
         assert!(!SubnetDelegateStakeRewardsPercentage::<Test>::contains_key(
             subnet_id
         ));
-        assert!(!PendingSubnetDelegateStakeRewardsPercentage::<Test>::contains_key(subnet_id));
+
         assert!(!LastSubnetDelegateStakeRewardsUpdate::<Test>::contains_key(
             subnet_id
         ));
@@ -685,20 +657,18 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
         assert!(!ConsensusValidatorNodeCountDecay::<Test>::contains_key(
             subnet_id
         ));
-        assert!(!PendingConsensusValidatorNodeCountDecay::<Test>::contains_key(subnet_id));
+
         assert!(!LastConsensusValidatorNodeCountDecayUpdate::<Test>::contains_key(subnet_id));
         assert!(!ConsensusValidatorStakeWeightPower::<Test>::contains_key(
             subnet_id
         ));
-        assert!(!PendingConsensusValidatorStakeWeightPower::<Test>::contains_key(subnet_id));
+
         assert!(!LastConsensusValidatorStakeWeightPowerUpdate::<Test>::contains_key(subnet_id));
 
         assert!(!SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::contains_key(subnet_id));
-        assert!(
-            !PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::contains_key(subnet_id)
-        );
+
         assert!(!SubnetReputation::<Test>::contains_key(subnet_id));
-        assert!(!SubnetReputationFactorSchedules::<Test>::contains_key(
+        assert!(!SubnetReputationFactorsConfig::<Test>::contains_key(
             subnet_id
         ));
         assert!(!SubnetNetFlows::<Test>::contains_key(subnet_id));

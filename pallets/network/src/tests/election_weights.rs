@@ -163,7 +163,7 @@ fn snapshot_balances(balances: &[u128], power: u128) -> ConsensusAttestorWeightS
             BTreeMap::from([((subnet, node), TOKEN)]),
         );
     }
-    let mut policy = Network::consensus_policy_snapshot(subnet, 0);
+    let mut policy = Network::consensus_policy_snapshot(subnet);
     policy.consensus_validator_stake_weight_power = power;
     Network::snapshot_consensus_attestor_weights(subnet, &policy, &identities)
 }

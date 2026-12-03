@@ -23,14 +23,14 @@ common=(target/release/hypertensor-node benchmark pallet
   --output-analysis max --output-pov-analysis max
   --template .maintain/frame-weight-template.hbs)
 # Production permits 16 physical subnets; the pallet's shared benchmark domain reaches 17.
-# Sample the actual 0..16 subnet dimension separately from the 0..62 cleanup-stage selector.
+# Sample the actual 0..16 subnet dimension separately from the 0..55 cleanup-stage selector.
 "${common[@]}" \
   --extrinsic do_remove_subnet,owner_deactivate_subnet,collective_remove_subnet,activate_subnet,activate_subnet_success,do_epoch_preliminaries,subnet_existence_check,removed_subnet_cleanup_selector,removed_subnet_cleanup_progress \
   --low 0 --high 16 --steps 17 --output "$output_dir/fixed-weights.rs" --json-file "$output_dir/fixed-results.json" \
   > "$output_dir/run.log" 2>&1
 "${common[@]}" \
   --extrinsic removed_subnet_cleanup_step,removed_subnet_cleanup_empty_step \
-  --steps 63 --json-file "$output_dir/stage-results.json" \
+  --steps 56 --json-file "$output_dir/stage-results.json" \
   >> "$output_dir/run.log" 2>&1
 python3 - "$output_dir" <<'PY'
 import json

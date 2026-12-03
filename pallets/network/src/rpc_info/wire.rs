@@ -189,13 +189,7 @@ impl<T: Config> Pallet<T> {
             min_stake: value.min_stake.into(),
             max_stake: value.max_stake.into(),
             queue_immunity_epochs: value.queue_immunity_epochs,
-            pending_queue_immunity_epochs: value.pending_queue_immunity_epochs.map(|pending| {
-                rpc::PendingValueUpdate {
-                    value: pending.value,
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }
-            }),
+
             target_node_registrations_per_epoch: value.target_node_registrations_per_epoch,
             node_registrations_this_epoch: value.node_registrations_this_epoch,
             subnet_node_queue_epochs: value.subnet_node_queue_epochs,
@@ -208,42 +202,18 @@ impl<T: Config> Pallet<T> {
             ),
 
             probation_rounds: value.probation_rounds,
-            pending_probation_rounds: value.pending_probation_rounds.map(|pending| {
-                rpc::PendingValueUpdate {
-                    value: pending.value,
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }
-            }),
+
             delegate_stake_percentage: value.delegate_stake_percentage.into(),
-            pending_delegate_stake_percentage: value.pending_delegate_stake_percentage.map(
-                |pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                },
-            ),
+
             last_delegate_stake_rewards_update: value.last_delegate_stake_rewards_update,
             consensus_validator_node_count_decay: value.consensus_validator_node_count_decay.into(),
-            pending_consensus_validator_node_count_decay: value
-                .pending_consensus_validator_node_count_decay
-                .map(|pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }),
+
             last_consensus_validator_node_count_decay_update: value
                 .last_consensus_validator_node_count_decay_update,
             consensus_validator_stake_weight_power: value
                 .consensus_validator_stake_weight_power
                 .into(),
-            pending_consensus_validator_stake_weight_power: value
-                .pending_consensus_validator_stake_weight_power
-                .map(|pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }),
+
             last_consensus_validator_stake_weight_power_update: value
                 .last_consensus_validator_stake_weight_power_update,
             node_burn_rate_alpha: value.node_burn_rate_alpha.into(),
@@ -256,29 +226,12 @@ impl<T: Config> Pallet<T> {
             subnet_node_min_weight_decrease_reputation_threshold: value
                 .subnet_node_min_weight_decrease_reputation_threshold
                 .into(),
-            pending_subnet_node_min_weight_decrease_reputation_threshold: value
-                .pending_subnet_node_min_weight_decrease_reputation_threshold
-                .map(|pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }),
+
             reputation: value.reputation.into(),
             min_subnet_node_reputation: value.min_subnet_node_reputation.into(),
-            pending_min_subnet_node_reputation: value.pending_min_subnet_node_reputation.map(
-                |pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                },
-            ),
+
             reputation_factors,
-            pending_reputation_factors: value.pending_reputation_factors.map(|pending| {
-                rpc::PendingSubnetReputationFactors {
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    factors: rpc_reputation_factors(pending.factors),
-                }
-            }),
+
             bootnode_access: value.bootnode_access.into_iter().collect(),
             bootnodes: value
                 .bootnodes
