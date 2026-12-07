@@ -163,9 +163,72 @@ fn snapshot_balances(balances: &[u128], power: u128) -> ConsensusAttestorWeightS
             BTreeMap::from([((subnet, node), TOKEN)]),
         );
     }
-    let mut policy = Network::consensus_policy_snapshot(subnet, 0);
+    let mut policy = Network::attestation_policy_snapshot(subnet, 0);
     policy.consensus_validator_stake_weight_power = power;
-    Network::snapshot_consensus_attestor_weights(subnet, &policy, &identities)
+    Network::snapshot_consensus_voting_weights(subnet, &policy, &identities)
+}
+
+#[test]
+fn voting_snapshot_reads_node_counts_only_when_decay_is_enabled() {
+    let subnet = 1;
+    let validator = 7;
+    let identities = BTreeMap::from([(1, validator), (2, validator)]);
+    let node_count_key = ValidatorSubnetNodes::<Test>::hashed_key_for(validator);
+    for (registered_count, decay, expected) in [
+        (None, TOKEN, [300, 900]),
+        (Some(4), TOKEN, [300, 900]),
+        (None, 0, [150, 450]),
+        (Some(1), 0, [150, 450]),
+        (Some(4), 0, [75, 225]),
+        (Some(4), TOKEN / 2, [150, 450]),
+    ] {
+        let mut ext = new_test_ext();
+        let (matrix, attestation) = ext.execute_with(|| {
+            ValidatorDelegateStakeBalance::<Test>::insert(validator, 1_200);
+            ValidatorNodeDelegateStakeWeights::<Test>::insert(
+                validator,
+                BTreeMap::from([((subnet, 1), TOKEN / 4), ((subnet, 2), 3 * TOKEN / 4)]),
+            );
+            if let Some(count) = registered_count {
+                ValidatorSubnetNodes::<Test>::insert(
+                    validator,
+                    BTreeMap::from([(subnet, (1..=count).collect::<BTreeSet<u32>>())]),
+                );
+            }
+            let matrix = MatrixParameters {
+                validator_node_count_decay: decay,
+                validator_stake_weight_power: TOKEN,
+                ..MatrixConfig::<Test>::get()
+            };
+            let mut attestation = Network::attestation_policy_snapshot(subnet, 0);
+            attestation.consensus_validator_node_count_decay = decay;
+            attestation.consensus_validator_stake_weight_power = TOKEN;
+            (matrix, attestation)
+        });
+        // Backend storage is required for the recorder to observe reads; overlay values
+        // would hide the lookup this regression test is meant to detect.
+        ext.commit_all().unwrap();
+        for use_matrix in [true, false] {
+            let recorder = Default::default();
+            let snapshot = ext.execute_with_recorder(Clone::clone(&recorder), || {
+                if use_matrix {
+                    Network::snapshot_consensus_voting_weights(subnet, &matrix, &identities)
+                } else {
+                    Network::snapshot_consensus_voting_weights(subnet, &attestation, &identities)
+                }
+            });
+            assert_eq!(
+                snapshot.weights,
+                BTreeMap::from([(1, expected[0]), (2, expected[1])])
+            );
+            assert_eq!(snapshot.total_weight, expected.iter().sum::<u128>());
+            let read_node_count = recorder
+                .recorded_keys()
+                .values()
+                .any(|keys| keys.contains_key(node_count_key.as_slice()));
+            assert_eq!(read_node_count, decay < TOKEN);
+        }
+    }
 }
 
 #[test]

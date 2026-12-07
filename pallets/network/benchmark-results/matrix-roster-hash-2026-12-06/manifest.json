@@ -1,0 +1,40 @@
+{
+  "runtime_sha256": "1cea54050e88bbc759a3ec6c248ffa2980547ac5e42a438cbe12a9119a13fc4b",
+  "node": "/home/bob/hypertensor-blockchain-revive/target/release/hypertensor-node",
+  "node_sha256": "3f04dd2e2c62817452493a92d167f96b66f82c772fddd83c70c7e8086f33afc9",
+  "source_sha256": {
+    "Cargo.lock": "70aeb2b657bc64ffe98b137ac06d829dcdd09b74044dccfbb0fe21d433a65645",
+    "pallets/network/src/lib.rs": "0ff3df55a8546c9275d69dc3c1428196234b2132c2d94260f8cf66fb2861122a",
+    "pallets/network/src/matrix_weights.rs": "6a7930d377a41c403a2975246702db8db319c2dc74e992ac1686150c9624a970",
+    "pallets/network/src/consensus/matrix/mod.rs": "c178dedeec508c977e7c8a5ba92b98bba29d2420f05df170560f6f69cf71cdb2",
+    "pallets/network/src/consensus/matrix/types.rs": "df43c61df77722dc66143c28d1733e9ba0babcae9eee7f83c336def6daeda98e",
+    "pallets/network/src/consensus/matrix/math.rs": "2e9642c11ec34e139b7f223ed6c52e9ab0e9eb61bcfadc3586ed8ffb7fc65378",
+    "pallets/network/src/consensus/matrix/settlement.rs": "4b550c6f82c51a7822536af9fcad8c793f368de009e598b3bd156d2af813aa9e",
+    "pallets/network/src/consensus/matrix/slot.rs": "912906fee64f72f28b797cc5101e2ade8890a3f4e86b50299db3e381180a1e1b",
+    "pallets/network/src/consensus/matrix/policy.rs": "06c7fa35f4c2ad132f1e77096f1671cae747cc1d20598dda5350f1c4968084e4",
+    "pallets/network/src/consensus/attestation/policy.rs": "cde4e010e6398e2ac221df9cd29b8322c0ff95c8b2309fdf19c2240acdeb2177",
+    "pallets/network/src/consensus/policy.rs": "99e6c265e8f422313eb73aa375a8742d9a780c9b8953e5be92d7f045f907d2da",
+    "pallets/network/src/consensus/voting.rs": "a3cb382a8106131cdf59e685911ef2131026bc8e2c8767a4e866dc16e5cfb5fd",
+    "pallets/network/src/utilities/owner.rs": "ec618304e9885881ae943835308f2f838f53b765b6f2c0ceabb5478a7adfa9d0",
+    "pallets/network/src/benchmarking.rs": "9c51d4a76f339be75207b10d6bc461461d1a1d88c4cfecd4b7c04199e32bfe9d",
+    "pallets/network/src/benchmarking/matrix.rs": "207f5317b4d936c1fab4f8db1aa26a15083a817bf52a3f886ce30327a9ea155a",
+    "runtime/src/configs/common.rs": "803b3230dca9403dbf12a20726f036037c2ebeed7c2dae03f32338183c7d74ce",
+    ".maintain/frame-weight-template.hbs": "ab4fc9550056511c1ff009bdb70355d260917627f2c939eb2c3ed1acdfa78002",
+    ".maintain/benchmark-matrix-submissions.py": "21ffc012b5056a065c5ac8d97309321123decc364a89686dcc08ab06733410bc"
+  },
+  "commit": "53766a381eeaa039cf257444380f9effb6bf62e2",
+  "host": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "methods": [
+    "commit_matrix_scores",
+    "commit_matrix_scores_override",
+    "commit_matrix_scores_repeated",
+    "reveal_matrix_scores",
+    "reveal_matrix_scores_override",
+    "reveal_matrix_scores_repeated",
+    "reveal_matrix_scores_mismatch",
+    "reveal_matrix_scores_invalid"
+  ],
+  "repeat": 50,
+  "wasm_build_type": "release",
+  "production_bounds_unchanged": true
+}

@@ -345,7 +345,7 @@ Allocation remains a ceiling, not a guaranteed payout: existing eligibility, tim
 
 - [Annual emissions and foundation split](src/supply/inflation.rs): `get_epoch_emissions`.
 - [Subnet weights and reward budgets](src/utilities/slot.rs): `calculate_subnet_weights`,
-  `get_net_flow_weights_for_eligible`, `subnet_reward_split`, and `emission_settlement_step`.
+  `get_net_flow_weights_for_eligible`, `subnet_reward_split`, and `attestation_settlement_step`.
 - [Signed net-flow EMA and softmax](src/utilities/subnet_net_flow.rs): epoch accounting and normalization.
 - [Consensus reward distribution](src/bank/rewards.rs): `distribute_rewards_for_round`,
   `settle_subnet_owner_reward`, and `handle_subnet_delegate_stake_reward`.
@@ -353,7 +353,9 @@ Allocation remains a ceiling, not a guaranteed payout: existing eligibility, tim
   atomic category handlers, FIFO retries, expiry, and slash reservations.
 - [Consensus scores and timing factors](src/consensus/attestation/subnet_validator.rs):
   canonicalization and the validator/attestor reward multiplier functions.
-- [Round policy snapshots](src/utilities/era.rs): `consensus_policy_snapshot`.
+- Round policy snapshots: [Attestation](src/consensus/attestation/policy.rs)
+  (`attestation_policy_snapshot`) and [Matrix](src/consensus/matrix/policy.rs)
+  (`matrix_policy_snapshot`).
 - [Storage defaults and configuration](src/lib.rs): reward percentages and subnet weight factors.
 
 ## Matrix consensus node weights
@@ -385,17 +387,18 @@ quorum gates Matrix rewards or reputation. Any nonempty eligible row is accepted
 the scorer's own row is excluded from its accuracy reference, but sibling nodes
 are included. Zero-weight reveals contribute no voting influence.
 
-Partial lists contain absolute Q18 scores in [0, Q]; omissions are not zeros. Received
+Partial lists accept integer scores in [0, u128::MAX]; omissions are not zeros.
+Scores are stored unchanged and reward shares normalize later to Q18. Received
 performance averages only the positive-weight nodes that assessed that target. Accuracy
 is the mean per-target quadratic quality `max(0, 1 - (error / τ)²)` over targets
 with another positive-weight assessment. The Q18 `accuracy_error_threshold` (τ)
 defaults to 0.5 and is updated through `set_matrix_config`, with `0 < τ <= 1`;
 each round freezes its value. The curve reaches zero at τ with no soft tail.
 There is no coverage penalty. Empty lists abstain; nonempty zero-only lists are assessments.
-Assessed Active nodes can receive performance rewards without submitting their
+Assessed Matrix nodes can receive performance rewards without submitting their
 own scores. Accuracy is zero for missing/empty rows, and otherwise follows the
-normal reference calculation. Both components normalize across assessed Active
-targets; Probation targets remain excluded. A positive-weight, non-abstaining peer
+normal reference calculation. Both components normalize across all assessed
+targets, including newcomers in their first eligible round. A positive-weight, non-abstaining peer
 row supplies an assessment even when its entry for the target is zero. Results
 record `has_received_assessment` to distinguish that zero from no external evidence.
 No assessment means no node reward. An explicit zero can still allow accuracy
@@ -405,13 +408,12 @@ allocation disables the performance component, including worker-only rewards.
 If every row is missing or empty, `NoScores` retains the full scheduled
 allocation in the capacitor without behavioral reputation changes. A lone revealer
 has no external assessment or reference, so its own node weight is zero; assessed
-workers can earn from that row. Absence/minimum-weight penalties and Probation
-progress require an external weighted assessment; cancelled rounds freeze reputation
-and progression. Matrix requires three admitted nodes but does not require three
+workers can earn from that row. Absence/minimum-weight penalties require an
+external weighted assessment; cancelled rounds freeze reputation. Matrix requires three admitted nodes but does not require three
 submissions or validator identities.
 
 Both mechanisms share `MinSubnetNodes` (default 3). Independent
-`MaxAttestationSubnetNodes` (256) and `MaxMatrixSubnetNodes` (64) cap admissions.
+`MaxAttestationSubnetNodes` (256) and `MaxMatrixSubnetNodes` (128) cap admissions.
 The collective updates these through `set_subnet_node_limits`, or changes one maximum
 with `set_max_attestation_subnet_nodes` / `set_max_matrix_subnet_nodes`; the subnet’s
 consensus mechanism is permanent from registration.
@@ -419,16 +421,27 @@ consensus mechanism is permanent from registration.
 Matrix algorithm parameters (reward blend, accuracy threshold, and commit timing)
 are collective-only settings in `MatrixConfig`, updated through
 `set_matrix_config(parameters)`. Reputation fields belong to `MatrixReputation`:
-the owner schedules them through `owner_set_matrix_reputation(subnet_id, reputation)`
+the owner updates them immediately through `owner_set_matrix_reputation(subnet_id, reputation)`
 within collective `MatrixReputationLimits`. This includes accuracy gain thresholds,
-accuracy tolerance, gain/loss maxima, performance threshold, and promotion reputation.
-The owner cooldown is at least one subnet epoch. `set_matrix_reputation_bounds(bounds)`
+accuracy tolerance and gain/loss maxima.
+There is no pending Matrix reputation schedule. `set_matrix_reputation_bounds(bounds)`
 updates collective limits immediately for future rounds; existing owner requests
 and defaults are clamped at snapshot time. Both collective calls require the runtime's
 supermajority origin and their implementations live in `admin/admin.rs`.
-Open rounds retain independent algorithm and reputation snapshots. The default performance threshold is zero; at or
-below the configured threshold, assessed nodes receive the absence penalty and
-Probation progress resets. This threshold does not rewrite received scores or
-reward weights. Promotion requires the configured reputation (default Q) and the
-shared number of Probation rounds. Q18 precision and the supported roster bounds
-remain protocol constraints.
+Open rounds retain independent algorithm and reputation snapshots. Received
+performance of zero can trigger the absence penalty; reputation gains depend on
+accuracy evidence. Matrix has no node classifications, probation, or promotion.
+New nodes can score, receive scores, and earn rewards from the next subnet epoch.
+Automatic removal is suppressed for the first 10 eligible subnet epochs by default.
+The owner can set 1–100 epochs through `owner_set_matrix_node_immunity_epochs`.
+Rounds freeze protected IDs; reputation changes and rewards continue while immune,
+including recovery below minimum reputation. After expiry, the ordinary minimum
+reputation removal rule resumes. Collective removal and voluntary exits remain available.
+Registration into a full active Matrix subnet uses the immediately preceding
+subnet epoch's final reward weights to replace the lowest-weight nonimmune live
+node, breaking ties by lowest node ID. This uses the original stored weight,
+including zero, regardless of withheld reward credits. It preserves the open
+round and the removed node's stake; a failed registration rolls back removal.
+There is no configurable performance threshold. These reputation checks do not
+rewrite received scores or reward weights. Q18 precision and the supported roster
+bounds remain protocol constraints.

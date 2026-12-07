@@ -14,40 +14,45 @@ impl<T: Config> Pallet<T> {
         let Some(round) = MatrixRounds::<T>::get(subnet_id, epoch) else {
             return;
         };
-        let rows: BTreeMap<_, _> = MatrixRows::<T>::iter_prefix((subnet_id, epoch)).collect();
-        // Validate stored evidence before arithmetic; malformed state never invents a decision.
-        let sum = round
-            .stake
-            .weights
-            .values()
-            .fold(U256::zero(), |sum, w| sum + U256::from(*w));
-        let valid = round.reputation.is_valid()
-            && round.nodes.len() >= DefaultMinSubnetNodes::get() as usize
-            && round.nodes.len() <= T::MaxMatrixSubnetNodesUpperBound::get() as usize
-            && round.nodes.windows(2).all(|n| n[0].id < n[1].id)
-            && round.parameters.is_valid()
-            && round.identities.keys().eq(round.stake.weights.keys())
-            && round.identities.iter().all(|(id, validator)| {
-                round.nodes.iter().any(|n| {
-                    n.id == *id
-                        && n.validator_id == *validator
-                        && n.classification.node_class == SubnetNodeClass::Active
-                })
-            })
-            && sum == U256::from(round.stake.total_weight)
-            && rows
-                .iter()
-                .all(|(id, row)| round.identities.contains_key(id) && round.valid_scores(*id, row));
-        let result = if valid && !Self::consensus_round_precedes_network_resume(subnet_id, epoch) {
-            math::calculate(&round, &rows)
+        // A real unpause invalidates rounds opened at or before its cutoff, including
+        // same-block resumes. Avoid loading or validating their score evidence; the
+        // shared cancellation path below still retains allocation and fences settlement.
+        let result = if Self::consensus_round_precedes_network_resume(subnet_id, epoch) {
+            None
         } else {
-            MatrixResult {
-                outcome: MatrixOutcome::Cancelled,
-                revealed_weight: 0,
-                revealed_nodes: 0,
-                nodes: BTreeMap::new(),
-            }
-        };
+            let rows: BTreeMap<_, _> = MatrixRows::<T>::iter_prefix((subnet_id, epoch)).collect();
+            // Validate stored evidence before arithmetic; malformed state never invents a decision.
+            let sum = round
+                .stake
+                .weights
+                .values()
+                .fold(U256::zero(), |sum, w| sum + U256::from(*w));
+            let valid = round.reputation.is_valid()
+                && round.nodes.len() >= DefaultMinSubnetNodes::get() as usize
+                && round.nodes.len() <= T::MaxMatrixSubnetNodesUpperBound::get() as usize
+                && round.nodes.windows(2).all(|n| n[0].id < n[1].id)
+                && round.parameters.is_valid()
+                && round
+                    .nodes
+                    .iter()
+                    .map(|node| node.id)
+                    .eq(round.stake.weights.keys().copied())
+                && round
+                    .immune_nodes
+                    .iter()
+                    .all(|id| round.node(*id).is_some())
+                && sum == U256::from(round.stake.total_weight)
+                && rows
+                    .iter()
+                    .all(|(id, row)| round.node(*id).is_some() && round.valid_scores(*id, row));
+            valid.then(|| math::calculate(&round, &rows))
+        }
+        .unwrap_or_else(|| MatrixResult {
+            outcome: MatrixOutcome::Cancelled,
+            revealed_weight: 0,
+            revealed_nodes: 0,
+            nodes: BTreeMap::new(),
+        });
         if result.outcome != MatrixOutcome::Accepted {
             Self::cancel_consensus_round(subnet_id, epoch);
             if result.outcome == MatrixOutcome::NoScores {
@@ -55,13 +60,7 @@ impl<T: Config> Pallet<T> {
                 // changes, but existing below-minimum reputations still stage removal.
                 // Fence the outcome even if the shared retention helper found no marker.
                 Self::finalize_consensus_round(subnet_id, epoch);
-                Self::update_matrix_reputations(
-                    &mut WeightMeter::new(),
-                    subnet_id,
-                    current_epoch,
-                    &round,
-                    &result,
-                );
+                Self::update_matrix_reputations(subnet_id, &round, &result);
             }
         } else {
             let mut meter = WeightMeter::new();
@@ -88,25 +87,13 @@ impl<T: Config> Pallet<T> {
                 SubnetRewardCapacitor::<T>::insert(subnet_id, balance);
             }
             let mut deferred = Vec::new();
-            let reward_eligible = Self::update_matrix_reputations(
-                &mut meter,
-                subnet_id,
-                current_epoch,
-                &round,
-                &result,
-            );
-            let participation_ratio = Self::percent_div(
-                result.revealed_nodes as u128,
-                round.identities.len() as u128,
-            );
+            let reward_eligible = Self::update_matrix_reputations(subnet_id, &round, &result);
+            let participation_ratio =
+                Self::percent_div(result.revealed_nodes as u128, round.nodes.len() as u128);
             let mut node_rewards = Vec::new();
             let mut node_delegate_stake_rewards = Vec::new();
             let mut node_delegate_account_allocations = Vec::new();
-            if result
-                .nodes
-                .values()
-                .filter(|n| n.performance > round.reputation.performance_threshold)
-                .count()
+            if result.nodes.values().filter(|n| n.performance > 0).count()
                 >= round.policy.min_subnet_nodes as usize
             {
                 Self::increase_subnet_reputation(
@@ -175,10 +162,8 @@ impl<T: Config> Pallet<T> {
     /// Compute each node's reputation once, without any participation or identity quorum.
     /// Missing evidence is not a poor assessment, and scoring others is optional.
     fn update_matrix_reputations(
-        meter: &mut WeightMeter,
         subnet_id: u32,
-        current_epoch: u32,
-        round: &MatrixRound,
+        round: &MatrixRound<T::Hash>,
         result: &MatrixResult,
     ) -> BTreeSet<u32> {
         let thresholds = math::reputation_thresholds(round, result);
@@ -195,72 +180,45 @@ impl<T: Config> Pallet<T> {
                 continue;
             };
             let metrics = &result.nodes[&node.id];
+            let immune = round.immune_nodes.contains(&node.id);
             let has_received_assessment = metrics.has_received_assessment;
             let mut reputation = previous;
-            if reputation >= round.policy.min_subnet_node_reputation {
-                if node.classification.node_class == SubnetNodeClass::Active {
-                    if metrics.has_accuracy_reference {
-                        let (increase, decrease) = math::reputation_rates(
-                            &round.reputation,
-                            metrics.accuracy,
-                            thresholds[&node.id],
-                        );
-                        reputation = reputation
-                            .saturating_add(Self::percent_mul(reputation, increase))
-                            .min(PERCENTAGE_FACTOR_U128);
-                        reputation = Self::decrease_rep(reputation, decrease, None);
-                    }
-                } else if metrics.performance > round.reputation.performance_threshold {
-                    reputation = Self::increase_rep(reputation, factors.included_increase, None);
+            if immune || reputation >= round.policy.min_subnet_node_reputation {
+                if metrics.has_accuracy_reference {
+                    let (increase, decrease) = math::reputation_rates(
+                        &round.reputation,
+                        metrics.accuracy,
+                        thresholds[&node.id],
+                    );
+                    reputation = reputation
+                        .saturating_add(Self::percent_mul(reputation, increase))
+                        .min(PERCENTAGE_FACTOR_U128);
+                    reputation = Self::decrease_rep(reputation, decrease, None);
                 }
                 // A lone revealer has no external assessment. Do not penalize it for
                 // other nodes failing to provide a score or for the resulting zero weight.
-                if has_received_assessment
-                    && metrics.performance <= round.reputation.performance_threshold
-                {
+                if has_received_assessment && metrics.performance == 0 {
                     reputation = Self::decrease_rep(reputation, factors.absent_decrease, None);
                 }
-                if node.classification.node_class == SubnetNodeClass::Active {
-                    if has_received_assessment
-                        && metrics.weight < round.policy.min_weight_decrease_reputation_threshold
-                    {
-                        reputation =
-                            Self::decrease_rep(reputation, factors.below_min_weight_decrease, None);
-                    }
-                    // Cap the total loss, including service penalties, against this
-                    // round's starting reputation. Gains never enlarge the loss budget.
-                    let floor = previous
-                        - Self::percent_mul(previous, round.reputation.max_reputation_decrease);
-                    reputation = reputation.max(floor);
+                if has_received_assessment
+                    && metrics.weight < round.policy.min_weight_decrease_reputation_threshold
+                {
+                    reputation =
+                        Self::decrease_rep(reputation, factors.below_min_weight_decrease, None);
                 }
+                // Cap total loss, including service penalties, against starting reputation.
+                let floor = previous
+                    - Self::percent_mul(previous, round.reputation.max_reputation_decrease);
+                reputation = reputation.max(floor);
             }
             Self::persist_node_reputation_change(subnet_id, node.id, previous, reputation);
-            if reputation < round.policy.min_subnet_node_reputation {
+            if reputation < round.policy.min_subnet_node_reputation && !immune {
                 dirty |= Self::stage_pending_admitted_node_removal(
                     subnet_id,
                     &mut pending,
                     &mut new_pending,
                     node.id,
                 );
-                continue;
-            }
-            if node.classification.node_class == SubnetNodeClass::Probation {
-                if has_received_assessment {
-                    if metrics.performance > round.reputation.performance_threshold {
-                        Self::handle_probation_node(
-                            meter,
-                            subnet_id,
-                            node.id,
-                            reputation,
-                            round.reputation.probation_promotion_reputation,
-                            round.policy.probation_rounds,
-                            current_epoch,
-                            &pending,
-                        );
-                    } else {
-                        SubnetNodeProbationProgress::<T>::remove(subnet_id, node.id);
-                    }
-                }
                 continue;
             }
             reward_eligible.insert(node.id);

@@ -1,0 +1,12 @@
+{
+  "commit": {
+    "ref_time": 1996456600,
+    "proof_size": 27048,
+    "encoded_length": 152
+  },
+  "reveal": {
+    "ref_time": 1941296200,
+    "proof_size": 30342,
+    "encoded_length": 2694
+  }
+}

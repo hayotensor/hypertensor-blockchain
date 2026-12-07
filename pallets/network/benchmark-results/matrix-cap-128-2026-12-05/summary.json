@@ -1,0 +1,41 @@
+{
+  "matrix_ceiling": 128,
+  "declared_submission_ms": 29.15,
+  "declared_submission_proof_bytes": 131072,
+  "timing_samples": 160,
+  "storage_samples": 8,
+  "measurements": [
+    {
+      "benchmark": "capacity_matrix_commit",
+      "nodes": 128,
+      "maximum_execution_plus_db_ms": 1.0764690000000001,
+      "estimated_proof_bytes": 12778,
+      "reads": 16,
+      "writes": 3
+    },
+    {
+      "benchmark": "capacity_matrix_reveal",
+      "nodes": 128,
+      "maximum_execution_plus_db_ms": 1.1660270000000001,
+      "estimated_proof_bytes": 14339,
+      "reads": 17,
+      "writes": 3
+    },
+    {
+      "benchmark": "capacity_matrix_commit_loaded",
+      "nodes": 128,
+      "maximum_execution_plus_db_ms": 1.3837650000000001,
+      "estimated_proof_bytes": 17702,
+      "reads": 17,
+      "writes": 3
+    },
+    {
+      "benchmark": "capacity_matrix_reveal_loaded",
+      "nodes": 128,
+      "maximum_execution_plus_db_ms": 1.329501,
+      "estimated_proof_bytes": 19263,
+      "reads": 18,
+      "writes": 3
+    }
+  ]
+}

@@ -326,7 +326,7 @@ fn nonqualifying_rounds_freeze_progress() {
             if case == "missing" {
                 elect(subnet, epoch);
                 set_block_to_subnet_slot_epoch(epoch + 1, subnet);
-                Network::emission_settlement_step(&mut WeightMeter::new(), epoch + 1, subnet);
+                Network::attestation_settlement_step(&mut WeightMeter::new(), epoch + 1, subnet);
             } else {
                 let score = match case {
                     "below_identity" => None,

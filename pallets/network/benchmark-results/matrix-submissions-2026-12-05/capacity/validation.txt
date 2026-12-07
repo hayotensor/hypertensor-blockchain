@@ -1,0 +1,2 @@
+PASS: 18 periodic plans independently checked for exact counts, phase windows, time/proof/encoded length and remaining capacity.
+PASS: compiled runtime Matrix declarations match installed generated weights plus transaction overhead.

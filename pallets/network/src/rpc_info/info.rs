@@ -19,10 +19,25 @@ impl<T: Config> Pallet<T> {
     pub fn get_subnet_info(subnet_id: u32) -> Option<SubnetInfo<T>> {
         let subnet_data = SubnetsData::<T>::try_get(subnet_id).ok()?;
         let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        let reputation_factor_schedule = SubnetReputationFactorSchedules::<T>::get(subnet_id);
-        let reputation_factors = reputation_factor_schedule.factors_for_epoch(current_subnet_epoch);
-        let pending_reputation_factors =
-            reputation_factor_schedule.pending_after(current_subnet_epoch);
+        let (reputation_factors, pending_reputation_factors) =
+            if subnet_data.consensus_mechanism == ConsensusMechanism::Matrix {
+                let factors = SubnetMatrixServiceReputationFactors::<T>::get(subnet_id);
+                (
+                    SubnetReputationFactors {
+                        absent_decrease: factors.absent_decrease,
+                        included_increase: 0,
+                        below_min_weight_decrease: factors.below_min_weight_decrease,
+                        ..SubnetReputationFactors::default()
+                    },
+                    None,
+                )
+            } else {
+                let schedule = SubnetReputationFactorSchedules::<T>::get(subnet_id);
+                (
+                    schedule.factors_for_epoch(current_subnet_epoch),
+                    schedule.pending_after(current_subnet_epoch),
+                )
+            };
 
         Some(SubnetInfo {
             id: subnet_data.id,
@@ -44,6 +59,9 @@ impl<T: Config> Pallet<T> {
             ),
             pending_queue_immunity_epochs: PendingQueueImmunityEpochs::<T>::get(subnet_id)
                 .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
+            matrix_node_immunity_epochs: (subnet_data.consensus_mechanism
+                == ConsensusMechanism::Matrix)
+                .then(|| SubnetMatrixNodeImmunityEpochs::<T>::get(subnet_id)),
             target_node_registrations_per_epoch: TargetNodeRegistrationsPerEpoch::<T>::get(
                 subnet_id,
             ),
@@ -55,9 +73,19 @@ impl<T: Config> Pallet<T> {
             pending_subnet_node_queue_epochs: PendingSubnetNodeQueueEpochs::<T>::get(subnet_id)
                 .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
 
-            probation_rounds: Self::get_probation_rounds_for_epoch(subnet_id, current_subnet_epoch),
-            pending_probation_rounds: PendingProbationRounds::<T>::get(subnet_id)
-                .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
+            probation_rounds: if subnet_data.consensus_mechanism == ConsensusMechanism::Matrix {
+                0
+            } else {
+                Self::get_probation_rounds_for_epoch(subnet_id, current_subnet_epoch)
+            },
+            pending_probation_rounds: if subnet_data.consensus_mechanism
+                == ConsensusMechanism::Matrix
+            {
+                None
+            } else {
+                PendingProbationRounds::<T>::get(subnet_id)
+                    .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch)
+            },
             delegate_stake_percentage: Self::get_subnet_delegate_stake_rewards_percentage_for_epoch(
                 subnet_id,
                 current_subnet_epoch,

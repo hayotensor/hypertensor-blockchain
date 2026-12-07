@@ -306,7 +306,5 @@ pub fn matrix_reputation(value: &abi::MatrixReputation) -> pallet_network::Matri
         reputation_accuracy_tolerance: value.reputationAccuracyTolerance,
         max_reputation_decrease: value.maxReputationDecrease,
         max_reputation_increase: value.maxReputationIncrease,
-        performance_threshold: value.performanceThreshold,
-        probation_promotion_reputation: value.probationPromotionReputation,
     }
 }

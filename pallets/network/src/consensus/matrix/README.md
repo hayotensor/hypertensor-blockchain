@@ -1,6 +1,6 @@
 # Matrix consensus
 
-Matrix lets the Active nodes in a subnet assess one another. Each eligible scorer
+Matrix lets the admitted nodes in a subnet assess one another. Each eligible scorer
 may score **any subset of other nodes in the round's target roster**. The chain
 combines those assessments using frozen validator-delegate voting weights, then
 calculates emissions and reputation.
@@ -41,7 +41,7 @@ benchmarks and predate the accuracy-based reputation and node-participation and 
 - [Worked example: from scores to emissions](#worked-example-from-scores-to-emissions)
 - [Rewards and settlement](#rewards-and-settlement)
 - [Accuracy-based reputation](#accuracy-based-reputation)
-- [Other reputation changes and Probation](#other-reputation-changes-and-probation)
+- [Other reputation changes](#other-reputation-changes)
 - [Slashing and removal](#slashing-and-removal)
 - [Pauses, invalid rounds, and cleanup](#pauses-invalid-rounds-and-cleanup)
 - [Operating and inspecting a Matrix subnet](#operating-and-inspecting-a-matrix-subnet)
@@ -59,7 +59,7 @@ These quantities serve different purposes:
 | Received performance `P_i` | How highly other nodes score node `i` | One component of its emission share; zero performance also affects reputation |
 | Scoring accuracy `A_i` | How closely its assessments match the independent reference | The other emission component and the accuracy reputation curve |
 | Final emission weight `W_i` | Its percentage of the node reward budget | Gross node-related emissions for the round |
-| Reputation `R_i` | A persistent measure updated across qualifying rounds | Continued membership and, for Probation nodes, promotion readiness |
+| Reputation `R_i` | A persistent measure updated across qualifying rounds | Continued membership |
 
 A high voting weight is not an automatic reward entitlement. A node with zero
 voting weight can still earn emissions if it receives a usable peer assessment
@@ -70,19 +70,19 @@ reputation for inaccurate scoring.
 flowchart TD
     S[Freeze roster, voting weights, and policy] --> C[Commit a score-row hash]
     C --> R[Reveal the original row and salt]
-    R --> N[Validate partial rows and absolute scores]
+    R --> N[Validate partial row targets]
     N --> V{Valid round evidence?}
     V -->|No| F[Cancel; retain allocation; freeze reputation]
     V -->|Yes| Q{Any nonempty revealed rows?}
     Q -->|No| Z[NoScores; retain allocation; no behavioral reputation changes]
     Q -->|Yes, any turnout| P[Compute received performance]
     Q -->|Yes, any turnout| A[Compute scoring accuracy from other nodes]
-    P --> G[Select assessed Active nodes, including workers who submit no row]
+    P --> G[Select assessed nodes, including workers who submit no row]
     G --> W[Normalize both factors, blend, and normalize final weights]
     A --> W
     W --> E[Allocate the node reward budget]
     A --> U[Update reputation where evidence exists]
-    U --> M[Evaluate removal or promotion]
+    U --> M[Evaluate removal]
     M --> E
 ```
 
@@ -105,9 +105,9 @@ service-reputation, and reward-credit helpers remain available to both mechanism
 `tests/consensus_mechanism_gates.rs` covers these boundaries, including retained
 foreign round records and removed subnets. `tests/registration_consensus.rs` checks
 simultaneous Attestation and Matrix subnets with different caps through bootstrap
-registration, queue admission, and activation.
+registration, active-subnet admission, and activation.
 
-Reputation is separate: each owner schedules a `MatrixReputation` for its subnet,
+Reputation is separate: each owner sets a `MatrixReputation` for its subnet,
 subject to collective `MatrixReputationLimits`. Both policies are frozen in each
 round: `parameters` for the algorithm and `reputation` for reputation behavior.
 
@@ -122,11 +122,14 @@ These are integer proportions, not token amounts. For example, `Q / 10` is 10%.
 | Validator node-count decay | 100% | `validator_node_count_decay` in `[0, Q]`; `Q` disables sibling-node decay |
 | Validator stake-weight power | 100% | `validator_stake_weight_power` in `[0, Q]`; `Q` preserves linear stake and zero equalizes positive weights |
 
-The shared policy snapshot also supplies minimum node reputation (default 10%),
-other reputation factors, minimum emission-weight
-threshold, Probation requirement, reward splits, and stake-weight transformations.
-Using one immutable snapshot keeps all participants subject to the same rules for
-the entire round.
+`MatrixPolicySnapshot` supplies minimum node reputation (default 10%), the two
+service-reputation factors, minimum emission-weight threshold, minimum node count,
+subnet reputation gain and reward splits. Voting
+transformations are frozen separately in `MatrixParameters`; accuracy reputation
+rules are frozen in `MatrixReputation`. All remain immutable for the entire round.
+`AttestationPolicySnapshot` and its reader are separate. Matrix does not read
+Attestation's dedicated quorum, proposer-reward or slash settings. The two service factors come from `SubnetMatrixServiceReputationFactors`;
+Attestation inclusion recovery, participation penalties, and probation policy are excluded from Matrix's snapshot.
 
 To change τ, submit `set_matrix_config(parameters)` with `accuracy_error_threshold`
 set to the desired Q18 value, together with the other Matrix parameters. The default
@@ -137,28 +140,66 @@ Zero and values above Q are rejected. An update affects newly opened rounds only
 ## Who scores and who receives scores
 
 **Scoring is optional, and each submitted row can cover any subset of targets.** A node
-does not score itself, and only snapshotted eligible Active nodes can submit rows.
-Active workers may earn through received performance alone. Probation nodes are
-assessed by others while they establish a track record.
+does not score itself, and every node in the frozen roster can submit rows.
+Workers may earn through received performance alone. All Matrix nodes use the
+same reputation and reward rules from their first eligible round.
+
+Matrix has one admitted node state, with no queue, probation, or promotion.
+During subnet registration, bootstrap nodes are fully admitted immediately.
+Once the subnet is active, new nodes occupy admitted capacity immediately and
+can score, receive scores, and earn rewards starting in the next subnet-local
+epoch. The current round's roster stays frozen. When an active subnet is full,
+registration replaces the unprotected live node with the lowest final reward
+`weight` in the immediately preceding subnet epoch's `MatrixResults`; ties use
+the lowest node ID. Removal and registration are one transaction: any failure
+restores the old node, balances, indexes, counters, and events. The removed node
+keeps its stake and ownership record for withdrawal.
+
+Only nodes with a recorded previous-epoch weight are candidates. A valid
+`NoScores` result records zero weights, so those nodes tie by ID. Missing or
+cancelled previous results return `MatrixPreviousEpochWeightsUnavailable`;
+older results are never substituted. If no live candidate is outside immunity,
+registration returns `NoMatrixNodeEligibleForReplacement`. Registration below
+capacity needs no previous result. Bootstrap subnets at capacity still return
+`MaxSubnetNodes`. That error also applies when a lowered cap is below the existing
+population: one registration cannot evict multiple nodes.
+
+Shared node storage represents every Matrix node as `Active` for membership
+bookkeeping; `classification.start_epoch` records its first eligible epoch.
+Matrix nodes never enter `SubnetNodeElectionSlots` or `NodeElectionSlotIndex` and
+do not contribute to `TotalSubnetElectableNodes` or `TotalElectableNodes`.
+Subnet health checks use `TotalAdmittedSubnetNodes` for Matrix.
+Matrix round snapshots store only `MatrixNode { id, validator_id }` and do not
+use node classifications or Attestation election membership to select scorers.
 
 | Node status at snapshot | Can commit/reveal? | Included as a target? | Can receive node-related emissions for this round? |
 | --- | --- | --- | --- |
-| Active and eligible to participate | Yes, with its effective hotkey | Yes, optionally selected by other scorers | Yes, if another positive-weight node assesses it and it ends settlement eligible with a positive weight |
-| Probation | No | Yes | No, including a round that promotes it |
-| Queued | No | No | No |
+| Admitted and epoch-eligible | Yes, with its effective hotkey | Yes, optionally selected by other scorers | Yes, if another positive-weight node assesses it and it ends settlement eligible with a positive weight |
 | Quarantined or pending removal | No | Excluded when the round opens | No |
 
-To submit scores, an Active node must be in the snapshotted eligible node map; Active
-classification alone does not bypass that requirement. That map records each
-node's validator for authorization and stake allocation, without requiring
-distinct validators. Both mechanisms use the shared `MinSubnetNodes`, default
+To submit scores, a node must be in the frozen, node-ID-sorted `nodes` roster.
+Each entry records its validator ID for authorization and stake allocation; no
+separate identity map is stored and distinct validators are not required.
+Both mechanisms use the shared `MinSubnetNodes`, default
 **3 admitted nodes**. Population limits are separate from `MatrixParameters`:
 
 | Storage | Default | Applies to |
 | --- | ---: | --- |
 | `MinSubnetNodes` | 3 | Registration requirements and activation for both mechanisms; Matrix round opening |
 | `MaxAttestationSubnetNodes` | 256 | Admitted Active and Probation nodes in Attestation subnets |
-| `MaxMatrixSubnetNodes` | 64 | Admitted Active and Probation nodes in Matrix subnets |
+| `MaxMatrixSubnetNodes` | 128 | Admitted nodes in Matrix subnets |
+
+Settlement validates that the frozen roster is strictly ordered with unique node
+IDs, then checks that frozen voting-weight keys exactly match those IDs, including
+zero-weight participants. Every immune node and revealed scorer must belong to
+the roster. Gaps in node IDs are valid. These checks use the round snapshot;
+they do not replace it with current membership.
+
+Opening reads pending admitted-node removals once and filters admitted nodes by
+removal status and first eligible epoch. Each commit and reveal checks
+the submitting node against those current removals directly. Quarantine is live:
+a node marked for removal after committing cannot reveal while that marker remains,
+even though its round snapshot and roster hash stay frozen.
 
 The supermajority collective calls `set_subnet_node_limits(min, max_attestation,
 max_matrix)` to update these atomically. It can also update one cap through
@@ -167,14 +208,14 @@ preserving the shared minimum and the other cap. These individual calls emit
 `MaxAttestationSubnetNodesUpdated` or `MaxMatrixSubnetNodesUpdated` with the new value.
 All three calls require 4/5 collective approval in this runtime.
 The minimum must be at least 3 and no
-greater than either maximum. Bootstrap registration and queue admission consult
-only the subnet's own mechanism cap. Queued nodes retain their separate queue limit.
+greater than either maximum. Bootstrap registration and immediate Matrix admission
+consult only the subnet's own mechanism cap. Attestation retains its separate queue limit.
 The consensus mechanism is permanent from registration; there is no setter.
 
 Lowering a maximum blocks further admissions without evicting existing nodes or
 invalidating their rounds. Raising the minimum applies to activation and future
 rounds; an already-open round can still reveal and settle. Runtime encoding and
-weight ceilings bound the configurable maxima: 512 for Attestation and 64 for Matrix.
+weight ceilings bound the configurable maxima: 512 for Attestation and 128 for Matrix.
 `MatrixScores<T>` uses the stable runtime ceiling, so changing admission storage
 cannot make existing rows undecodable or change a committed score vector.
 
@@ -192,8 +233,9 @@ the new effective hotkey can reveal the already-committed row.
 percentage of its voting influence to each node it owns. Matrix freezes the
 resulting node weights at the start of the round.
 
-Matrix calls the same `snapshot_consensus_attestor_weights` helper used by
-Attestation. It does not maintain a second stake-weight calculation.
+Both mechanisms call `snapshot_consensus_voting_weights` in the shared
+[`consensus/voting.rs`](../voting.rs) module. Matrix supplies its frozen
+`MatrixParameters`; Attestation supplies its `AttestationPolicySnapshot`.
 For Matrix, the collective controls `validator_node_count_decay` and
 `validator_stake_weight_power` in `MatrixConfig`, each in `[0, Q]` and defaulting
 to `Q`. The Attestation owner settings do not affect Matrix. Effective policy
@@ -247,14 +289,13 @@ changes cannot alter the current round's voting weights. They affect later round
 ### What is frozen
 
 At the assigned subnet slot, the previous local round settles and the next round
-opens before optional cleanup and queue admission. A new snapshot records:
+opens before optional cleanup and registration-burn maintenance. A new snapshot records:
 
-- Ordered target nodes, their validator identities, and their classifications.
-- Eligible Active submitters and their frozen voting weights, including zeros.
-- The original total voting weight and identity membership.
-- Reward splits, reputation policy, stake transformations, and Probation policy.
-- Matrix emission and reputation settings. Shared Attestation quorum fields are
-  carried in the policy structure but do not gate Matrix settlement.
+- Ordered admitted nodes and their validator identities.
+- Frozen voting weights for every roster node, including zeros.
+- The original total voting weight.
+- Reward splits, reputation policy, and stake transformations.
+- Matrix emission and reputation settings, without Attestation quorum or probation fields.
 - Commit, reveal, and end block boundaries.
 
 Activation must first reach the existing consensus-eligibility epoch. Registering
@@ -304,14 +345,18 @@ revealed bytes match the previously committed bytes.
 Build a strictly node-ID-ordered vector of `{ subnet_node_id: u32, score: u128 }`
 containing the targets you assessed. Every listed target must belong to
 `round.nodes` and differ from your own node. Self entries, duplicate IDs, unknown
-IDs, out-of-order entries, and scores above Q are rejected. Omitted targets are
+IDs and out-of-order entries are rejected. Omitted targets are
 allowed. An empty list is also valid and records an abstention.
 
-Every score is an **absolute Q18 value between 0 and 1**, inclusive. For example,
-`0.7` is encoded as `700_000_000_000_000_000`. The subnet's off-chain protocol must
-define a common measurement scale across its sectors. A list does not need to sum
-to Q: scoring two targets `0.7` each leaves both scores at `0.7`, and scoring just
-one target `0.7` also leaves it at `0.7`. There is no per-row rescaling.
+Each score may use the **full unsigned `u128` range**, from zero through
+`340282366920938463463374607431768211455`. Scores need not sum to Q or fit within
+0–Q. The runtime stores the submitted integers unchanged; there is no per-row
+rescaling. Reward shares are normalized to Q18 later.
+
+This input-range change does not change the scoring formulas. Accuracy still uses
+raw score differences against the configured error threshold, so changing score
+units can change accuracy and reputation. Full-width input support establishes
+arithmetic safety; it does not make the existing calculation independent of scale.
 
 Choose a fresh secret 32-byte salt. Persist the exact score list, salt, subnet ID,
 round epoch, and node ID until the reveal is confirmed. The commitment binds the
@@ -328,8 +373,17 @@ The commitment is `T::Hashing::hash_of` of this SCALE tuple:
  scores: Vec<SubnetNodeConsensusData>, salt: [u8; 32])
 ```
 
-`roster_hash = T::Hashing::hash_of(round.nodes)`, including the stored validator
-identities and classifications. The tag and salt are fixed arrays without length
+`round.roster_hash` is computed once as `T::Hashing::hash_of(round.nodes)` after
+sorting the roster when the round opens. Each `MatrixNode` encodes its `id: u32`
+followed by `validator_id: u32`, with no classification or epoch field. It is stored alongside `nodes` in
+`MatrixRounds(subnet_id, subnet_epoch)` and remains immutable for that round.
+Reveals reuse this stored hash; later membership changes or new rounds do not
+replace it. Off-chain clients may read it directly or independently derive the
+same value from the frozen roster. The commitment encoding and bytes are
+identical either way. Decode the round using current runtime metadata, which
+includes the `roster_hash` field.
+
+The tag and salt are fixed arrays without length
 prefixes; the score vector has the normal SCALE compact length prefix.
 `Pallet::matrix_commitment` is the canonical helper. The bundled runtime uses
 Blake2b-256. Solidity ABI encoding and Keccak do not produce this commitment.
@@ -340,13 +394,13 @@ Encoding test vector:
 | --- | --- |
 | Subnet / epoch / scorer | `7 / 11 / 1` |
 | Roster `(node_id, validator_id)` | `(1,1), (2,2), (3,3)` |
-| Classifications | All Active, start epoch `0` |
+| SCALE-encoded roster | `0c010000000100000002000000020000000300000003000000` |
 | Raw scores | `(2,5), (3,10)` |
 | Salt | Byte `0x42` repeated 32 times |
-| Roster hash | `3be00b8e24b50815a9db9da85ef610076e32e431baba4e48b67f29db2c603295` |
-| Commitment | `fee5e7c5835d70e94b468107b8f1bade5dda6ba3d6f85f2ff94406105b7f443c` |
+| Roster hash | `573f429f0bc8f1b5a8a4cf7b5f5eb0c6dd00d2eefd01221efe7462c68db98ce9` |
+| Commitment | `8dc18f2d3e8cc8ee7b0519c1a652ce69aab04c537420031f4d1bf8203b859c44` |
 
-The tiny scores in this encoding test are literal Q18 base units, not 5% and 10%.
+The scores in this encoding test are literal integers, not 5% and 10%.
 
 The effective hotkey submits:
 
@@ -402,7 +456,7 @@ still apply to every submission.
 has assessed that node and nobody can supply its scoring reference. Its performance,
 accuracy, and final emission weight are zero. The chain does not invent a self-score
 or equal-share fallback. Its reputation stays unchanged because missing external
-evidence is not a negative assessment. The other Active nodes can receive
+evidence is not a negative assessment. The other admitted nodes can receive
 performance rewards from its assessments without revealing scores themselves.
 An explicit zero received performance or low final weight can still trigger its
 separate reputation penalty when weighted assessments exist.
@@ -415,8 +469,7 @@ comparable targets, accuracy is unavailable and there is no accuracy reputation
 adjustment. Disjoint sectors do not invalidate a round.
 
 Accuracy reputation changes require a usable reference, not a participation quota.
-Probation progression requires a weighted assessment of the Probation node, not
-an identity supermajority. Scoring is optional, so Matrix does not apply the shared
+Scoring is optional, so Matrix does not apply the shared
 Attestation non-participation reputation penalty. A valid nonempty row with zero
 voting weight contributes no influence to other nodes' assessments.
 
@@ -424,12 +477,12 @@ voting weight contributes no influence to other nodes' assessments.
 
 ### 1. Preserve absolute assessments and missing entries
 
-Write `q_ij` for node `i`'s submitted Q18 score of target `j`. It exists only if
-that target appears in the list. Every score is between 0 and Q; row sums have
+Write `q_ij` for node `i`'s submitted u128 score of target `j`. It exists only if
+that target appears in the list. Scores can reach `u128::MAX`; row sums have
 no role in the calculation. Scores in different sectors must use the same
 subnet-defined scale.
 
-Let `V` be the eligible Active nodes with nonempty reveals, `t_i` their frozen
+Let `V` be the roster nodes with nonempty reveals, `t_i` their frozen
 voting weights, and `S_j = {i in V: i explicitly assessed j}`. Self-scoring is
 forbidden, so `j` cannot belong to `S_j`.
 
@@ -448,8 +501,7 @@ A zero-weight scorer cannot alone create a usable weighted assessment.
 
 **Simple explanation:** average only the scores actually received by this target,
 using the frozen influence of the nodes that supplied them. The rest of the
-subnet does not dilute that average. The same calculation covers Probation targets,
-although they cannot receive node rewards yet.
+subnet does not dilute that average. The same calculation applies to every target.
 
 - One positive-weight assessor giving `0.7` produces `P_j = 0.7`, even if the
   other eight possible assessors in a 10-node roster submit nothing for that target.
@@ -471,7 +523,7 @@ C_i  = {j in i's submitted targets: D_ij > 0}
 ```
 
 `C_i` is the set of comparable targets. Missing references are excluded; explicit
-zero references remain. References stay on the absolute Q18 scale and are not
+zero references remain. References stay in the submitted score units and are not
 renormalized across targets. Unrelated assessments in another sector cannot
 change this target's reference.
 
@@ -544,15 +596,15 @@ without submitting their own scores.
 
 ### 5. Combine accuracy and performance into emission weights
 
-First form the reward cohort `E`: Active target nodes that received an assessment
+First form the reward cohort `E`: target nodes that received an assessment
 from at least one other node with positive frozen voting weight.
-A node does **not** need to submit scores to join `E`. Probation nodes remain
-ineligible for node rewards, including their promotion round.
+A node does **not** need to submit scores to join `E`. Newcomers can earn rewards
+in their first eligible round.
 
 Normalize accuracy and performance **separately across `E`**, then blend:
 
 ```text
-E     = {i: i is Active and D_i > 0}
+E     = {i in the roster: D_i > 0}
 A_i   = 0 for nodes without a usable accuracy reference
 A_hat = normalize_to_Q18({A_i: i in E})
 P_hat = normalize_to_Q18({P_i: i in E})
@@ -601,9 +653,56 @@ component is enabled. The scorer receives nothing because nobody assessed it.
 The subnet's off-chain protocol determines which work merits each score. Commit/reveal
 binds submissions to the round; it does not establish the truth of the underlying work.
 
+### Arithmetic bounds and node count
+
+Scoring prepares temporary roster indexes during settlement. Weighted totals and
+node metrics use vectors aligned with the frozen roster; each submitted target
+has one cached `u32` position reused for accuracy calculation. Original score
+rows are borrowed, and omitted targets need no cache entry. The cache is released
+before reward normalization, which also uses vectors and preserves ascending
+node-ID tie-breaking. The final result retains its node-ID-keyed map.
+
+This preparation adds no work to commit/reveal and changes no stored encoding.
+For `E` submitted score entries, the target-index buffer occupies `4 × E` bytes:
+65,024 bytes for 128 complete rows, or 1,024 bytes when each of 128 nodes scores
+two targets. Other temporary vectors grow with roster size. These buffer sizes
+are separate from total allocator overhead and the memory used by loaded rows.
+
+Let `M = u128::MAX`, `Q = 10^18`, and `N` be the number of nodes. Settlement verifies
+that all voting weights sum to a stored u128 total and that each row lists a target
+at most once. Consequently:
+
+| Operation | Upper bound | Arithmetic type |
+| --- | --- | --- |
+| Weighted score column | `M × total_voting_weight <= M²` | U256 |
+| Received performance or independent reference | `M` after division | u128 |
+| Sum of performance values during normalization | `N × M` | U256 |
+| Performance normalization numerator | `M × Q` | U256 |
+| Accuracy numerator; final blend normalization numerator | `Q³` | U256 |
+| Per-scorer sum of target qualities | `(N - 1) × Q` | u128 |
+
+An error is squared only when it is below the validated threshold `τ <= Q`.
+All these bounds fit at 128 nodes and even at the u32 node-ID population limit.
+There is **no arithmetic-overflow node count within the representable roster**
+while the aggregate voting-weight invariant holds. The production cap is 128;
+memory and execution cost impose separate limits.
+
+Ignoring representation and memory limits, the first count-dependent scoring
+accumulator bound is `quality_sum` at `floor(M / Q) + 1` perfect
+comparable targets, requiring at least **340282366920938463465 nodes**. This is a
+closed-form bound, not a supported or practically executable subnet size.
+Without the aggregate voting-weight validation, just two assessors each supplying
+maximum stake and maximum score could overflow a weighted column. Such snapshots
+are rejected before scoring.
+
+Tests cover full-width commits, reveals and settlement at the 128-node cap; every
+population from 3 through 128; arithmetic-only simulations at 65, 128, 256 and 512;
+near-maximum score differences; malformed aggregate stake; and the closed-form
+bounds above. These tests do not authorize increasing the production node cap.
+
 ## Worked example: from scores to emissions
 
-Assume three Active nodes with the voting weights below. Their validator
+Assume three admitted nodes with the voting weights below. Their validator
 ownership can be the same or different. All three reveal, and their frozen voting
 weights are `A = 50`, `B = 30`, `C = 20`.
 These absolute scores are shown as readable decimals (multiply by Q to encode):
@@ -674,7 +773,7 @@ flowchart TD
     W --> R[Remaining node reward credited to direct node stake]
 ```
 
-For each eligible Active node:
+For each eligible node:
 
 ```text
 gross_node_allocation = floor(W_i × RewardsData.subnet_node_rewards / Q)
@@ -690,7 +789,7 @@ user-circulating shares is not credited as though it had delegates. See
 
 A `NoScores` or `Cancelled` round retains its recorded scheduled subnet allocation
 in `SubnetRewardCapacitor`, with no rewards. `NoScores` leaves behavioral
-reputation and Probation progress unchanged because no weighted assessments exist. `Cancelled` freezes all reputation and Probation updates. The stored balance
+reputation unchanged because no weighted assessments exist. `Cancelled` freezes all reputation updates. The stored balance
 saturates at `u128::MAX`.
 
 An accepted round with positive node weights and a positive scheduled allocation
@@ -718,15 +817,15 @@ is retained for the shared bounded retry process with its original destinations 
 pool generations; it does not require re-running the consensus round.
 
 A node quarantined or removed after revealing keeps its historical assessment in
-the matrix, but its payment is withheld. A node that falls below minimum reputation
-during settlement is also excluded from its node reward. Withheld percentages are
+the matrix, but its payment is withheld. A node outside its immunity period that
+falls below minimum reputation during settlement is also excluded from its node reward. Withheld percentages are
 not redistributed to peers. Atomic rounding dust is not issued.
 
 ## Accuracy-based reputation
 
 ### Peer comparison and accuracy tolerance
 
-Active Matrix nodes use their raw quadratic scoring accuracy, not their normalized
+Matrix nodes use their raw quadratic scoring accuracy, not their normalized
 reward share. Accuracy losses begin only when a node falls more than the configured
 absolute tolerance below the median accuracy of its peers. The default tolerance
 is **10 percentage points**: a peer median of 30% gives a loss cutoff of 20%.
@@ -739,7 +838,7 @@ Keeping the gain threshold at least as high as the loss cutoff prevents overlap
 under any valid configuration. Low accuracy alone never earns a gain just because
 all peers also have low accuracy. The interval between cutoffs is neutral.
 
-The benchmark includes every snapshotted Active scorer with a usable independent
+The benchmark includes every snapshotted scorer with a usable independent
 accuracy reference. Each node counts once, regardless of voting stake or validator
 ownership. Genuine zero accuracy counts; missing references and abstentions do not.
 Receiving assessments or earning a reward is not required to join the benchmark.
@@ -815,7 +914,7 @@ full reputation scale. A peer median of 90% gives an 80% loss cutoff and a 90%
 gain cutoff; raw accuracy of 95% then earns a 2.5% gain. Without usable peers,
 there is no accuracy loss, but that same gain requirement applies.
 
-For three Active positive-weight scorers where A scores both peers 0.02, B scores
+For three positive-weight scorers where A scores both peers 0.02, B scores
 both peers 0.03, and C scores both peers 0.30, default accuracy and reputation
 adjustments are:
 
@@ -840,14 +939,15 @@ evidence, not a prediction for changing peer populations or scoring accuracy.
 
 ### Eligibility and configuration
 
-An accuracy adjustment requires an accepted round, an Active snapshot node with
-usable accuracy evidence, an existing reputation entry at or above the snapshotted
-removal minimum, and no pending removal. A node with no usable accuracy reference
+An accuracy adjustment requires an accepted round, a snapshot node with
+usable accuracy evidence, an existing reputation entry, and no pending removal.
+The node must either have immunity or reputation at or above the snapshotted
+removal minimum. A node with no usable accuracy reference
 gets neither an accuracy gain nor an accuracy loss. Its service penalties can
 still apply when other nodes actually assessed it. Cancelled rounds apply no
 reputation adjustments; empty rounds create no non-participation penalty.
 
-All seven reputation fields belong to `MatrixReputation`, defined separately in
+All five reputation fields belong to `MatrixReputation`, defined separately in
 [the reputation policy module](../../utilities/matrix_reputation.rs). Defaults and
 initial inclusive owner ranges are:
 
@@ -857,24 +957,33 @@ initial inclusive owner ranges are:
 | `reputation_gain_peer_factor` | 95% | 90% | 99% |
 | `reputation_accuracy_tolerance` | 10 percentage points | 5 points | 20 points |
 | `max_reputation_decrease` | 10% | 1% | 10% |
-| `max_reputation_increase` | 5% | 0% | 5% |
-| `performance_threshold` | 0% | 0% | 50% |
-| `probation_promotion_reputation` | 100% | 80% | 100% |
+| `max_reputation_increase` | 5% | 0% | 7% |
 
 The exact subnet owner signs `owner_set_matrix_reputation(subnet_id, reputation)`
-with all seven fields in Q18. Other accounts, validator coldkeys/hotkeys without
+with all five fields in Q18. Other accounts, validator coldkeys/hotkeys without
 subnet ownership, Root, and collective origins cannot use this signed owner call.
 The subnet must exist and use Matrix; Registered and Active subnets can be configured.
 The call obeys the global network pause and rejects out-of-range values atomically.
 
-`SubnetMatrixReputation(subnet_id)` stores the requested current and pending policy.
-Updates take effect at the current subnet epoch plus
-`max(SubnetOwnerFactorCooldownEpochs, 1)`. A replacement restarts this delay; once a
-pending policy matures, the next owner update preserves it as current before
-scheduling its replacement. Ownership changes use the canonical current owner for
-future submissions. Permanent subnet removal deletes this policy schedule.
-`MatrixReputationUpdateScheduled` reports the full requested policy, owner, subnet,
-and effective subnet epoch. The policy never changes an already-open round.
+`SubnetMatrixReputation(subnet_id)` stores the current requested policy directly.
+Validated updates write immediately, with no pending policy or activation cooldown.
+Repeated updates replace the current request; every newly opened round snapshots
+its effective value. Ownership changes use the canonical current owner for future
+submissions. Permanent subnet removal deletes this configuration.
+`MatrixReputationUpdated` reports the full requested policy, owner, and subnet.
+The policy never changes an already-open round.
+
+The same immediate-update rule applies to Matrix's snapshotted service reputation
+factors, minimum node reputation, minimum-weight reputation threshold, and subnet
+delegate reward percentage. Service factors are stored in
+`SubnetMatrixServiceReputationFactors`; the scalar settings use their current
+storage values. Their owner calls emit `MatrixServiceReputationFactorsUpdated`,
+`MatrixMinSubnetNodeReputationUpdated`, `MatrixMinWeightReputationThresholdUpdated`,
+and `MatrixDelegateStakeRewardsPercentageUpdated`.
+Delegate percentage updates retain the absolute-change bound and block-based
+update-rate limit. Attestation retains its existing pending schedules and queue
+controls. Queue duration and queue immunity do not apply to Matrix. Matrix's separate
+node-removal immunity is described below.
 
 The collective sets inclusive field-by-field bounds through
 `set_matrix_reputation_bounds(MatrixReputationBounds { min, max })`, requiring the
@@ -884,47 +993,47 @@ implementations live in [admin.rs](../../admin/admin.rs); owner updates live in
 [owner.rs](../../utilities/owner.rs).
 
 Bounds apply immediately to future round snapshots, including previously requested
-current/pending policies and compiled defaults. Each new round clamps requested
+current policies and compiled defaults. Each new round clamps requested
 values to the then-current bounds, without scanning subnets. Stored requests are
 retained: if bounds later widen, a previously clamped request can become effective
 again. Read `MatrixRounds(...).reputation` for an open round's authoritative policy;
-`matrix_reputation_for_epoch` resolves a requested policy under the current bounds.
+`matrix_reputation` resolves a requested policy under the current bounds.
 An existing round never consults changed bounds during settlement. Bounds changes
 emit `MatrixReputationBoundsUpdated` with the complete limits.
 
 Collective bounds must respect the protocol's arithmetic limits: gain minimum is
-strictly between zero and Q; gain peer factor and performance threshold are below
-Q; tolerance, gain/loss maxima, and promotion reputation are at most Q. Within
+strictly between zero and Q; gain peer factor is below
+Q; tolerance and gain/loss maxima are at most Q. Within
 those limits the collective can broaden the initial owner ranges. A tolerance of
 Q disables accuracy losses; zero permits losses for any shortfall below peers.
 A maximum increase of zero disables accuracy gains. A maximum decrease of zero
-prevents net Active-node losses, including service penalties; the initial owner
+prevents net node reputation losses, including service penalties; the initial owner
 range excludes that value. Existing shared service-penalty factors and minimum
 node reputation keep their separate bounded owner controls.
 
 Gains are capped at Q. Proportional gains cannot increase zero reputation, and
-nodes already below the removal minimum are removed without recovery. Accuracy's
+nodes outside immunity that are already below the removal minimum are removed
+without recovery. Immune nodes can recover from below the minimum through accuracy gains. Accuracy's
 reward-blend allocation does not enable or disable this reputation rule.
 
-## Other reputation changes and Probation
+## Other reputation changes
 
 ### Order matters
 
-Here “positive performance” means strictly above the snapshotted
-`performance_threshold`, which defaults to zero. The threshold governs reputation
-and progression; it does not rewrite performance scores or their reward shares.
+Here “positive performance” means strictly greater than zero. A received zero
+can trigger the absence penalty; there is no configurable performance threshold.
+These checks do not rewrite performance scores or their reward shares.
 
 For an eligible node in a valid round, settlement calculates reputation locally
 in this order. No identity or stake participation threshold gates these changes:
 
 | Order | Condition | Adjustment |
 | ---: | --- | --- |
-| 1 | Active node with an independent accuracy reference | Apply the configured accuracy gain or loss |
-| 1, alternative | Probation node with positive received performance | Apply the shared `included_increase` recovery formula |
-| 2 | At least one other positive-weight node assessed it, but received performance is at or below the threshold | Apply `absent_decrease` |
-| 3 | An external weighted assessment exists and the Active node's final emission weight is strictly below the configured minimum weight | Apply `below_min_weight_decrease` |
-| 4 | Active node after all adjustments | Enforce the total loss cap against starting reputation |
-| 5 | Final reputation is below the minimum | Mark for removal; skip its node reward |
+| 1 | Node with an independent accuracy reference | Apply the configured accuracy gain or loss |
+| 2 | At least one other positive-weight node assessed it, but received performance is zero | Apply `absent_decrease` |
+| 3 | An external weighted assessment exists and the node's final emission weight is strictly below the configured minimum weight | Apply `below_min_weight_decrease` |
+| 4 | Node after all adjustments | Enforce the total loss cap against starting reputation |
+| 5 | Final reputation is below the minimum and the node is not immune | Mark for removal; skip its node reward |
 
 Each of these two shared decrease factors defaults to **10% of reputation at
 that step**. The minimum-weight threshold itself defaults to **zero**, disabling
@@ -941,7 +1050,7 @@ floor_Q = R_start_Q - floor(R_start_Q × max_reputation_decrease_Q / Q)
 R_final_Q = max(R_after_service_penalties_Q, floor_Q)
 ```
 
-Only Active Matrix nodes use this total-loss cap. It also applies to assessed
+Every Matrix node uses this total-loss cap. It also applies to assessed
 workers without accuracy evidence. An accuracy gain is still applied when a
 service penalty will follow; its capped value is used before each penalty.
 
@@ -955,33 +1064,6 @@ Changes use the round's snapshotted factors; later policy changes cannot alter t
 The final change is persisted once and emits `NodeReputationUpdate`. An unchanged
 value produces neither that write nor that event.
 
-### Probation and promotion
-
-Probation nodes cannot submit rows or earn node-related emissions, but Active
-nodes can score them. When a valid round supplies at least one external
-positive-weight assessment of the Probation node:
-
-- Positive received performance applies the shared reputation recovery and increments
-  `SubnetNodeProbationProgress`.
-- Performance at or below the configured threshold incurs the absence decrease
-  and resets that progress.
-- Promotion requires `probation_promotion_reputation` (default 100%) and the
-  configured number of qualifying rounds. `ProbationRounds` defaults to two.
-- Quarantined nodes cannot progress. Cancelled rounds and rounds with no external
-  weighted assessment freeze progress. One positive-weight revealer is enough to
-  assess and advance a Probation node.
-
-The shared recovery uses `min(1, R + f × R^(1 + f))` in 0–1 notation, where `f`
-is `included_increase` (default 10%). This is distinct from Active Matrix nodes'
-peer-relative accuracy rule. A node already below the minimum is removed rather than
-receiving this recovery.
-
-Promotion emits `SubnetNodePromoted` and enables a subsequent snapshot, possibly
-opened later in the same hook. It does not grant rewards for the completed
-Probation round. Bootstrap nodes admitted while a subnet is still Registered can
-start Active through the existing registration lifecycle; later admitted newcomers
-normally enter Probation.
-
 ### Subnet reputation
 
 Subnet reputation is separate from each node's reputation. An accepted Matrix round
@@ -993,6 +1075,40 @@ Attestation proposer-absence reputation/slashing path. Shared subnet lifecycle
 checks still apply independently of this consensus mechanism.
 
 ## Slashing and removal
+
+### Node removal immunity
+
+Matrix nodes receive **10 eligible subnet epochs** of immunity by default. The
+subnet owner can call `owner_set_matrix_node_immunity_epochs(subnet_id, value)`
+to choose **1–100 epochs**, inclusive. These limits are runtime constants
+`MinMatrixNodeImmunityEpochs` and `MaxMatrixNodeImmunityEpochs`. The current value
+is stored in `SubnetMatrixNodeImmunityEpochs` and exposed as
+`matrixNodeImmunityEpochs` in subnet RPC information.
+
+Protection starts at the node's first eligible consensus epoch. If a node joins
+an active subnet during epoch `e`, it can score from `e + 1`; with the default
+it is protected in rounds `e + 1` through `e + 10`. Round `e + 11` is the first
+unprotected round. Bootstrap nodes start their window at the subnet's initial
+consensus-eligibility epoch, so time spent in subnet registration does not use up
+protection. These are ordinary subnet-local epochs, not successful-round counts
+or the queue's pause-adjusted clock. Paused epochs advance this clock, although
+no automatic Matrix settlement/removal runs during the pause.
+
+Each round freezes the duration in `policy.node_immunity_epochs` and the protected
+IDs in `immune_nodes`. Protection covers settlement of the entire round. Owner
+updates take effect immediately for future snapshots, including existing nodes;
+they cannot rewrite an open round or restore a node already quarantined. The
+update emits `MatrixNodeImmunityEpochsUpdated`. Subnet removal deletes the setting.
+
+Immunity blocks automatic quarantine/removal for low reputation and replacement
+by a registering node. Registration uses the current round's frozen protection;
+nodes outside that roster use its duration with their first eligible epoch. If
+no current round exists, registration uses the current owner setting and the
+same eligibility-based clock. Scoring, rewards,
+and reputation gains/losses continue normally. An immune node below the minimum
+can still recover and earn rewards. After protection expires, the normal removal
+threshold applies. Voluntary exits, collective removals, and whole-subnet removal
+remain available. Immunity does not add a queue or another node classification.
 
 ### Does Matrix slash a node's stake?
 
@@ -1007,7 +1123,7 @@ presence does not make them active Matrix rules.
 | Lower scoring accuracy | Accuracy component of emissions; possibly reputation | No |
 | Missed/abstained reveal | No accuracy component; assessed workers can still earn performance rewards; no automatic reputation penalty | No |
 | No nonempty revealed lists | Recorded allocation retained; behavioral reputation unchanged | No |
-| Reputation below minimum | Quarantine/removal from subnet participation | No |
+| Reputation below minimum, outside immunity | Quarantine/removal from subnet participation | No |
 | A hypothetical rule deducting already-staked tokens | Would reduce a stake balance | Such a Matrix rule is not implemented |
 
 Registration burns, transaction/gas charges, and the chain's block-validator
@@ -1019,15 +1135,17 @@ same role as a BABE/GRANDPA block-producing validator. See the
 
 The default minimum node reputation is **10%**. Removal uses the round's
 snapshotted minimum and a strict comparison: `R < minimum`.
-Exactly the minimum is not below it.
+Exactly the minimum is not below it. Immune nodes are exempt from automatic removal.
 
 ```mermaid
 flowchart TD
     R[Compute final reputation for the node] --> M{Below snapshotted minimum?}
     M -->|No| E[Continue normal eligibility and reward processing]
-    M -->|Yes| P[Stage pending admitted-node removal]
+    M -->|Yes| I{Immune in this round?}
+    I -->|Yes| E
+    I -->|No| P[Stage pending admitted-node removal]
     P --> Q[Quarantine: no node reward or new consensus submissions]
-    Q --> C[Shared bounded cleanup removes membership and election entries]
+    Q --> C[Shared bounded cleanup removes admitted membership]
     C --> S[Preserve stake and canonical ownership records]
     S --> W[Coldkey may use the normal withdrawal and unbonding path]
 ```
@@ -1044,8 +1162,8 @@ Withdrawal and unbonding remain explicit staking operations; removal is neither
 a slash nor an automatic transfer to a wallet. See [staking and exits](../../../../../AGENTS.md#remove-stake-and-claim)
 and the [node-staking implementation](../../stake/node_staking.rs).
 
-In a valid round, including `NoScores`, a node already below the minimum can be
-staged for removal without another accuracy adjustment. This checks its existing
+In a valid round, including `NoScores`, a node already below the minimum and
+outside immunity can be staged for removal without another accuracy adjustment. This checks its existing
 reputation. Cancelled rounds do not stage removals.
 
 ## Pauses, invalid rounds, and cleanup
@@ -1060,9 +1178,9 @@ Older skipped rounds are not replayed; their skipped allocations are not invente
 A missing round is simply not settled.
 
 Before calculation, settlement validates the stored roster order and bounds
-(3 through 64), eligible node ownership, stake total, parameters, and the shape
-and absolute Q18 bounds of all stored partial rows. Unusable evidence produces `Cancelled`
-with no node metrics. Valid evidence with no nonempty rows produces `NoScores`,
+(3 through 128), eligible node ownership, stake total, parameters, and the shape
+of all stored partial rows. Scores may use the full u128 range. Unusable evidence
+produces `Cancelled` with no node metrics. Valid evidence with no nonempty rows produces `NoScores`,
 with zero node metrics and no behavioral reputation changes. Both outcomes use the shared
 allocation-retention path, but only `Cancelled` freezes all reputation changes.
 
@@ -1083,7 +1201,7 @@ following sequence applies to nodes that choose to submit assessments.
 1. Read the subnet's mechanism and the exact `MatrixRounds(subnet_id, epoch)` record.
    Verify that your node is an eligible submitter and determine its effective hotkey.
 2. Run the subnet's off-chain work/scoring protocol. Build an ordered subset of the stored
-   roster with absolute Q18 scores. Include explicit zeros only for targets assessed as zero.
+   roster with unsigned u128 scores. Include explicit zeros only for targets assessed as zero.
 3. Save the raw row and a fresh secret salt. Calculate the commitment with the
    canonical SCALE layout and submit during the commit phase.
 4. Confirm commitment inclusion. Reveal the saved bytes during the reveal phase;
@@ -1106,15 +1224,16 @@ application. Do not disclose salts before the reveal phase.
 | `MatrixConfig` | No key; network-wide | Current algorithm parameters; writes apply immediately for future snapshots |
 | `MinSubnetNodes` | No key; network-wide | Universal minimum admitted population, default 3 |
 | `MaxAttestationSubnetNodes` | No key; network-wide | Attestation admission cap, default 256 |
-| `MaxMatrixSubnetNodes` | No key; network-wide | Matrix admission cap, default 64 |
+| `MaxMatrixSubnetNodes` | No key; network-wide | Matrix admission cap, default 128 |
 | `MatrixReputationLimits` | No key; network-wide | Collective minimum/maximum for each reputation field |
-| `SubnetMatrixReputation` | Subnet ID | Requested current and pending owner reputation policy |
-| `MatrixRounds` | Subnet ID, local epoch | Frozen roster, weights, shared policy, algorithm `parameters`, bounded `reputation`, and block boundaries |
+| `SubnetMatrixReputation` | Subnet ID | Current requested owner reputation policy |
+| `SubnetMatrixNodeImmunityEpochs` | Subnet ID | Owner-configured automatic-removal immunity, default 10; runtime bounds 1–100 |
+| `SubnetMatrixServiceReputationFactors` | Subnet ID | Current service reputation factors |
+| `MatrixRounds` | Subnet ID, local epoch | Frozen roster and `roster_hash`, weights, protected `immune_nodes`, Matrix policy, algorithm `parameters`, bounded `reputation`, and block boundaries |
 | `MatrixCommitments` | Subnet ID, local epoch, node ID | Commitment hash |
-| `MatrixRows` | Subnet ID, local epoch, node ID | Exact revealed partial list of absolute Q18 scores |
+| `MatrixRows` | Subnet ID, local epoch, node ID | Exact revealed partial list of u128 scores |
 | `MatrixResults` | Subnet ID, local epoch | Outcome, revealed weight, nonempty-row node count, and per-node metrics |
 | `SubnetNodeReputation` | Subnet ID, node ID | Current reputation, which may differ from a past round's value |
-| `SubnetNodeProbationProgress` | Subnet ID, node ID | Qualifying Probation progress |
 | `PendingAdmittedNodeRemovals` | Subnet ID | Nodes already quarantined pending physical removal |
 | `SubnetRewardCapacitor` | Subnet ID | Retained allocation available for future eligible supplements |
 | `ConsensusRoundSettlementStatus` | Subnet ID, local epoch | Whether a round's outcome has been finalized |
@@ -1140,7 +1259,7 @@ for Matrix rounds. No synthetic proposer is stored.
 | `MatrixScoresRevealed` | A reveal accepted, including whether it abstained |
 | `MatrixRoundSettled` | Final outcome: `Accepted`, `NoScores`, or `Cancelled` |
 | `ConsensusRoundCancelled` | Shared cancellation/allocation-retention path processed |
-| `NodeReputationUpdate` / `SubnetReputationUpdate` | Reputation changed |
+| `NodeReputationUpdate` / `SubnetReputationUpdate` | Stored reputation changed; unchanged values emit no event |
 | `SubnetNodePromoted` / `SubnetNodeRemoved` | Membership progression or completed removal |
 | `SubnetRewards` | Shared reward reporting for settlement |
 
@@ -1157,7 +1276,7 @@ for Matrix rounds. No synthetic proposer is stored.
 | `NotCommitPeriod` / `NotRevealPeriod` | The current block is outside the snapshotted commit or reveal phase |
 | `AlreadyCommitted` / `AlreadyRevealed` | That node already completed the relevant action |
 | `NoCommitFound` | Reveal was attempted without a stored commitment |
-| `InvalidMatrixScores` | Self/unknown/duplicate target, invalid ordering, or score above Q |
+| `InvalidMatrixScores` | Self/unknown/duplicate target or invalid ordering |
 | `RevealMismatch` | Scores, salt, or commitment inputs do not match |
 
 Wrong-hotkey calls also fail the shared ownership checks. These submission errors
@@ -1170,7 +1289,7 @@ no accuracy component but may still receive performance rewards from peer assess
 | --- | --- | --- |
 | Frozen voting and policy snapshots | Prevents mid-round stake/configuration changes from rewriting the calculation | Does not freeze future rounds |
 | Commit/reveal | Prevents choosing a new commitment after current-round reveals begin | Does not prevent prior-round copying or coordination before commits |
-| Absolute Q18 scores and per-target averages | Keeps partial and full lists comparable; omissions do not dilute assessments | Requires a common off-chain measurement scale |
+| Raw u128 scores and per-target averages | Keeps partial and full lists comparable; omissions do not dilute assessments | Requires a common off-chain measurement scale |
 | Accuracy over overlapping targets | Supports independent sectors without a coverage requirement | Does not reward scoring volume; selecting easy targets can yield high accuracy |
 | No self-score | Removes a direct self-vote | Does not exclude all same-validator siblings from received performance |
 | Accuracy reference from other nodes | Excludes the scorer's own row from its accuracy benchmark | Does not prevent collusion, including among nodes sharing a validator |
@@ -1201,9 +1320,13 @@ score data still grow approximately quadratically when all nodes submit.
 | Snapshots, commitments, submission guards | [mod.rs](mod.rs) |
 | Normalization, performance, independent accuracy, emission weights, reputation rates | [math.rs](math.rs) |
 | Settlement, reputation ordering, reward eligibility | [settlement.rs](settlement.rs) |
+| Matrix-only settlement/opening resource reservations | [slot.rs](slot.rs) |
+| Mechanism dispatch and shared optional maintenance | [utilities/slot.rs](../../utilities/slot.rs) |
 | Incremental Matrix history deletion | [history.rs](history.rs) |
-| Shared voting-weight snapshot | [Attestation snapshot helper](../attestation/subnet_validator.rs) |
-| Shared reward credits and Probation progression | [rewards.rs](../../bank/rewards.rs) |
+| Matrix policy snapshot and reader | [types.rs](types.rs), [policy.rs](policy.rs) |
+| Attestation policy snapshot and reader | [Attestation policy](../attestation/policy.rs) |
+| Shared voting-weight snapshot | [voting.rs](../voting.rs) |
+| Shared reward credits | [rewards.rs](../../bank/rewards.rs) |
 | Shared reputation helpers | [reputation.rs](../../utilities/reputation.rs) |
 | Removal and preserved stake ownership | [subnet_node.rs](../../utilities/subnet_node.rs) |
 | Runtime defaults and epoch configuration | [common.rs](../../../../../runtime/src/configs/common.rs) |
@@ -1232,6 +1355,68 @@ To additionally generate PNG previews for visual inspection:
 python3 pallets/network/src/consensus/matrix/figures/generate.py --preview-dir /tmp/matrix-readme-figures
 ```
 
+## Subnet-slot resource accounting
+
+At an assigned subnet slot, `on_initialize` reads the subnet's consensus mechanism
+and dispatches to exactly one handler. Matrix reserves its settlement and next
+round opening together in [slot.rs](slot.rs). Attestation reserves its own settlement
+and proposer election in [its slot module](../attestation/slot.rs). Neither mechanism
+adds the other's consensus resource weights. Both reservations are checked separately
+against the runtime's `MaximumHooksWeight` during integrity testing.
+
+Matrix's reservation remains conservative and provisional: 400 ms of execution
+allowance for settlement and 50 ms for opening, plus independent database and
+proof allowances at the runtime Matrix node ceiling. These are resource weights,
+distinct from stake voting weights or reward shares. The shared voting-weight
+snapshot helper does not combine Attestation and Matrix consensus rounds.
+
+After mandatory consensus work, the common dispatcher meters pending admitted-node
+cleanup and burn maintenance against the remaining budget. Matrix skips node queue
+admission and queued-node cleanup. Its fixed-size burn update reserves a conservative
+1 ms and 64 KiB plus database weight separately from mandatory consensus work.
+The hook then considers stake swaps. A direct request to open a Matrix round
+reserves only opening, without also charging settlement. Insufficient reference
+time or proof budget prevents mandatory slot execution before either settlement
+or opening changes state.
+
+The [2026-12-03 slot-separation report](../../../benchmark-results/matrix-slot-separation-2026-12-03/README.md)
+records the returned hook charge, runtime budget percentages, fresh compiled-Wasm
+measurements and regression results for this accounting.
+
+The default admission cap and runtime ceiling are now **128 nodes**. The
+[2026-12-06 production-ceiling benchmark](../../../benchmark-results/matrix-block-weight-2026-12-06/README.md)
+measures the current queue-free, all-Active implementation. A complete settlement
+and next-round hook charges **29.35% of full-block reference time and 20.21% of
+full-block proof** (587.093 ms and 6,780,791 bytes), with empty optional removal
+and swap work. Across 320 compiled-Wasm timing samples, the largest tested
+execution plus database cost is **6.08%** of full-block reference time, and the
+estimated proof allowance is **2.62%**. Installed conservative reservations are
+unchanged by that benchmark. Commit/reveal transactions are separate; the report
+includes their signed weights and whole-round accounting.
+
+The
+[2026-12-05 active/full-queue campaign](../../../benchmark-results/matrix-active-queue-2026-12-05/README.md)
+validated this ceiling before adoption, when Matrix still used the registration queue.
+At that revision, with 128 Active nodes the hook charged
+29.39% of full-block reference time and 21.02% of full-block proof allowance.
+With the then-maximum 64 queued nodes it charged 30.49% and 25.48%, respectively.
+These are separate resource limits, not percentages to add together. Matrix's
+reservation formulas remain provisional; this cap update does not recalibrate them.
+
+Commit and reveal submissions now use independently generated weights from the
+[removal-lookup calibration](../../../benchmark-results/matrix-removal-lookups-2026-12-06/README.md).
+Each reserves the maximum of its successful and rejected paths in time and proof,
+with a measured timing margin and explicit database charges. These weights cover
+the 128-node ceiling and are separate from Attestation, Matrix administration,
+and settlement reservations. The older fixed submission charges and resulting
+capacity limits below are historical. The split reduces Matrix's encoded policy
+from 428 to 136 bytes. Each mechanism's slot constructs its own policy after
+settling the preceding round; shared reward arithmetic reads only the two reward
+percentages from that mechanism's snapshot.
+Each Matrix round also stores its 32-byte roster hash once at opening; reveal
+verification reuses it. Submission proof allowances include this field. The
+commitment encoding remains unchanged, and hook reservations remain provisional.
+
 <a id="capacity-measurements"></a>
 
 ## Capacity measurements — 2026-11-25
@@ -1240,14 +1425,14 @@ These measurements predate the 2026-11-26 accuracy-based reputation update and
 the subsequent switch to node-based participation without quorum. They are
 historical evidence, not a calibration of the current settlement implementation.
 References to failed quorum below describe that measured revision only. Current
-benchmarks use sparse-stake and no-scores cases instead. The configured Matrix
-cap remains 64 nodes.
+benchmarks use sparse-stake and no-scores cases instead. At the time of this historical campaign, the configured Matrix
+cap was 64 nodes. The current cap is 128.
 
 **512 is the largest tested Matrix population that fits the measured per-subnet
 budget.** Its settlement and next snapshot use 892.9 ms of reference-time
 weight: 44.6% of a full block and 89.3% of the Network hook allowance.
 The current network hard bound is 512. This study does not establish a ceiling
-above that bound. **The configured Matrix limit remains 64.**
+above that bound. **The configured Matrix limit at that revision was 64.**
 
 The tables use benchmark-derived costs. The current runtime's provisional charges
 are recorded below; raising the cap also requires replacing those charges and
@@ -1360,9 +1545,9 @@ recommendation. These are different workload policies, not different per-subnet
 algorithmic limits. No integer-by-integer search between the sampled sizes was
 performed. A different schedule or mix of subnet mechanisms changes this model.
 
-### What the current runtime actually charges
+### What the runtime charged at that revision
 
-The 64-node runtime still uses its provisional fixed weights. Each signed commit
+The then-64-node runtime used its provisional fixed weights. Each signed commit
 or reveal currently books **29.745787 ms**, about
 1.49% of the full execution budget per transaction. The recorded
 64-node hook fixture (failed quorum, next snapshot and empty queue maintenance)

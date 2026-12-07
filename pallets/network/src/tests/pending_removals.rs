@@ -2,7 +2,7 @@ use super::mock::*;
 use super::test_utils::*;
 use crate::weights::WeightInfo;
 use crate::{
-    AttestEntry, ConsensusPolicySnapshot, ConsensusSubmissionData, ConsensusSubnetNode, Error,
+    AttestEntry, AttestationPolicySnapshot, ConsensusSubmissionData, ConsensusSubnetNode, Error,
     Event, MinSubnetMinStake, MinSubnetNodes, NodeSubnetStake, PendingAdmittedNodeRemovals,
     PendingQueuedNodeRemovals, QueuedSubnetNodesData, RewardsData, SubnetConsensusAttestorWeights,
     SubnetConsensusSubmission, SubnetConsensusSubmissionMaxItems, SubnetElectedValidator,
@@ -1281,7 +1281,7 @@ fn more_than_four_threshold_crossings_withhold_without_redistribution() {
             non_attestor_decrease: test_percent(1, 10),
             ..Default::default()
         };
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             min_attestation_percentage: test_percent(2, 3),
             super_majority_attestation_ratio: test_percent(2, 3),
             validator_identity_attestation_percentage: test_percent(2, 3),
@@ -1453,7 +1453,7 @@ fn pending_proposer_forfeits_every_node_related_allocation_without_redistributio
             below_min_weight_decrease: test_percent(1, 5),
             ..Default::default()
         };
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             min_attestation_percentage: test_percent(2, 3),
             super_majority_attestation_ratio: test_percent(2, 3),
             validator_identity_attestation_percentage: test_percent(2, 3),

@@ -83,7 +83,7 @@ fn propose(subnet: u32, epoch: u32, budget: u128, score: u128, votes: usize) {
 
 fn settle(subnet: u32, current_subnet_epoch: u32) {
     set_block_to_subnet_slot_epoch(current_subnet_epoch, subnet);
-    Network::emission_settlement_step(&mut WeightMeter::new(), current_subnet_epoch, subnet);
+    Network::attestation_settlement_step(&mut WeightMeter::new(), current_subnet_epoch, subnet);
 }
 
 fn balances(subnet: u32) -> (u128, u128, u128) {
@@ -141,7 +141,7 @@ fn settlement_uses_its_subnet_epoch_when_the_global_epoch_has_advanced() {
 
             let before = balances(subnet);
             let settle_round = || {
-                Network::emission_settlement_step(
+                Network::attestation_settlement_step(
                     &mut WeightMeter::new(),
                     settlement_subnet_epoch,
                     subnet,

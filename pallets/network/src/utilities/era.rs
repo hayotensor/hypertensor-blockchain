@@ -64,55 +64,6 @@ impl<T: Config> Pallet<T> {
             && epoch >= previous_activation_epoch.saturating_add(activation_cooldown_epochs)
     }
 
-    pub fn consensus_policy_snapshot(subnet_id: u32, subnet_epoch: u32) -> ConsensusPolicySnapshot {
-        ConsensusPolicySnapshot {
-            min_attestation_percentage: T::MinAttestationPercentage::get(),
-            super_majority_attestation_ratio: T::SuperMajorityAttestationRatio::get(),
-            base_validator_reward: BaseValidatorReward::<T>::get(),
-            subnet_owner_percentage: SubnetOwnerPercentage::<T>::get(),
-            validator_reward_k: ValidatorRewardK::<T>::get(),
-            validator_reward_midpoint: ValidatorRewardMidpoint::<T>::get(),
-            attestor_reward_exponent: AttestorRewardExponent::<T>::get(),
-            attestor_min_reward_factor: AttestorMinRewardFactor::<T>::get(),
-            base_slash_percentage: BaseSlashPercentage::<T>::get(),
-            max_slash_amount: MaxSlashAmount::<T>::get(),
-            strong_rejection_threshold: StrongRejectionThreshold::<T>::get(),
-            validator_absent_subnet_reputation_factor:
-                ValidatorAbsentSubnetReputationFactor::<T>::get(),
-            in_consensus_subnet_reputation_factor: InConsensusSubnetReputationFactor::<T>::get(),
-            not_in_consensus_subnet_reputation_factor:
-                NotInConsensusSubnetReputationFactor::<T>::get(),
-            min_subnet_nodes: MinSubnetNodes::<T>::get(),
-            validator_identity_attestation_percentage:
-                ConsensusValidatorIdentityAttestationPercentage::<T>::get(),
-            min_subnet_node_reputation: Self::get_min_subnet_node_reputation_for_epoch(
-                subnet_id,
-                subnet_epoch,
-            ),
-            min_weight_decrease_reputation_threshold:
-                Self::get_subnet_node_min_weight_decrease_reputation_threshold_for_epoch(
-                    subnet_id,
-                    subnet_epoch,
-                ),
-            subnet_delegate_stake_rewards_percentage:
-                Self::get_subnet_delegate_stake_rewards_percentage_for_epoch(
-                    subnet_id,
-                    subnet_epoch,
-                ),
-            consensus_validator_node_count_decay:
-                Self::get_consensus_validator_node_count_decay_for_epoch(subnet_id, subnet_epoch),
-            consensus_validator_stake_weight_power:
-                Self::get_consensus_validator_stake_weight_power_for_epoch(subnet_id, subnet_epoch),
-
-            probation_rounds: Self::get_probation_rounds_for_epoch(subnet_id, subnet_epoch),
-            queue_immunity_epochs: Self::get_queue_immunity_epochs_for_epoch(
-                subnet_id,
-                subnet_epoch,
-            ),
-            reputation_factors: Self::get_reputation_factors_for_epoch(subnet_id, subnet_epoch),
-        }
-    }
-
     pub fn get_current_block_as_u64() -> u64 {
         TryInto::try_into(<frame_system::Pallet<T>>::block_number())
             .ok()
@@ -664,13 +615,14 @@ impl<T: Config> Pallet<T> {
                 }
             }
 
-            // Check min nodes (we don't kick active subnet for this to give them time to recoup)
-            // We decrease reputation only
-            // A subnet can have n-1 min electable nodes, we'll allow them to get more nodes until
-            // they read the min nodes count
-            let electable_nodes = TotalSubnetElectableNodes::<T>::get(subnet_id);
+            // Allow active subnets time to recover their consensus population before removal.
+            // Matrix uses admitted membership; only Attestation requires election candidates.
+            let consensus_nodes = match data.consensus_mechanism {
+                ConsensusMechanism::Attestation => TotalSubnetElectableNodes::<T>::get(subnet_id),
+                ConsensusMechanism::Matrix => TotalAdmittedSubnetNodes::<T>::get(subnet_id),
+            };
 
-            if electable_nodes < min_subnet_nodes {
+            if consensus_nodes < min_subnet_nodes {
                 let new_subnet_reputation = Self::decrease_rep(
                     SubnetReputation::<T>::get(subnet_id),
                     LessThanMinNodesSubnetReputationFactor::<T>::get(),
@@ -776,7 +728,7 @@ impl<T: Config> Pallet<T> {
         });
 
         if let Some(node_id) = subnet_node_id {
-            let policy = Self::consensus_policy_snapshot(subnet_id, subnet_epoch);
+            let policy = Self::attestation_policy_snapshot(subnet_id, subnet_epoch);
             let Some(validator_id) = eligible_validator_identity_ids.get(&node_id).copied() else {
                 return;
             };
@@ -790,7 +742,7 @@ impl<T: Config> Pallet<T> {
                 policy,
             };
 
-            let attestor_weights = Self::snapshot_consensus_attestor_weights(
+            let attestor_weights = Self::snapshot_consensus_voting_weights(
                 subnet_id,
                 &elected_round.policy,
                 &elected_round.eligible_validator_identity_ids,

@@ -449,7 +449,9 @@ parameter_types! {
     pub const NetworkInitialSubnetUid: u32 = 128_000;
     pub const NetworkMaxPhysicalSubnetsUpperBound: u32 = 16;
     pub const NetworkMaxSubnetNodesUpperBound: u32 = 512;
-    pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = 64;
+    pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = 128;
+    pub const NetworkMinMatrixNodeImmunityEpochs: u32 = 1;
+    pub const NetworkMaxMatrixNodeImmunityEpochs: u32 = 100;
     pub const NetworkMaxValidatorNodesUpperBound: u32 = 512;
     pub const NetworkMaxOverwatchNodesUpperBound: u32 = 64;
     pub const NetworkMaxOverwatchCommitCutoffPercent: u128 = 950_000_000_000_000_000;
@@ -470,6 +472,7 @@ parameter_types! {
 
 impl pallet_network::Config for Runtime {
     type WeightInfo = pallet_network::weights::SubstrateWeight<Runtime>;
+    type MatrixWeightInfo = pallet_network::matrix_weights::SubstrateWeight<Runtime>;
     type RuntimeEvent = RuntimeEvent;
     type Currency = Balances;
     type MajorityCollectiveOrigin =
@@ -492,6 +495,8 @@ impl pallet_network::Config for Runtime {
     type MaxPhysicalSubnetsUpperBound = NetworkMaxPhysicalSubnetsUpperBound;
     type MaxSubnetNodesUpperBound = NetworkMaxSubnetNodesUpperBound;
     type MaxMatrixSubnetNodesUpperBound = NetworkMaxMatrixSubnetNodesUpperBound;
+    type MinMatrixNodeImmunityEpochs = NetworkMinMatrixNodeImmunityEpochs;
+    type MaxMatrixNodeImmunityEpochs = NetworkMaxMatrixNodeImmunityEpochs;
     type MaxValidatorNodesUpperBound = NetworkMaxValidatorNodesUpperBound;
     type MaxOverwatchNodesUpperBound = NetworkMaxOverwatchNodesUpperBound;
     type MaxOverwatchCommitCutoffPercent = NetworkMaxOverwatchCommitCutoffPercent;

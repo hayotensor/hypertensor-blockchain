@@ -1,0 +1,8 @@
+PASS: 1,411 pallet tests; 88 runtime unit tests; one runtime integration test; 36 collective tests; one opt-in runtime capacity report.
+PASS: full signed 128-node commit and reveal blocks fit beside the Network hook reservation.
+PASS: 800 timing and 16 storage samples fit installed Matrix weights, including the execution margin.
+PASS: exact regeneration from saved benchmark outputs and additional timing samples.
+PASS: 18 periodic capacity schedules independently validated.
+PASS: shared weights.rs hash unchanged; all seven non-Matrix transaction declarations unchanged.
+PASS: final optimized Wasm runtime rebuilt with installed weights.
+PASS: targeted diff whitespace and Python compilation checks.

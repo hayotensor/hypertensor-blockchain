@@ -1,4 +1,5 @@
 //! Matrix consensus: frozen stake, committed score rows, independent accuracy references.
+use crate::matrix_weights::WeightInfo as MatrixWeightInfo;
 use crate::*;
 use frame_support::{
     dispatch::{DispatchResultWithPostInfo, Pays},
@@ -10,27 +11,46 @@ pub mod types;
 pub use types::*;
 mod history;
 pub(crate) mod math;
+mod policy;
+mod registration;
 mod settlement;
+mod slot;
 
 impl<T: Config> Pallet<T> {
-    /// Provisional, deliberately separate from generated weights. Includes 64-node snapshot
-    /// reads, hashing, score validation and trie proof allowance. Benchmark calibration is pending.
-    pub fn matrix_submission_weight() -> Weight {
+    /// Conservative allowance for Matrix configuration calls. Submission weights
+    /// are independently benchmarked below; this allowance is not used by them.
+    pub fn matrix_admin_weight() -> Weight {
         Weight::from_parts(25_000_000_000, 128 * 1024)
             .saturating_add(T::DbWeight::get().reads_writes(150, 4))
     }
 
-    pub(crate) fn matrix_slot_weight() -> Weight {
-        // 0.45 seconds for bounded matrix work plus the existing 64-node financial envelope.
-        let shared = Self::subnet_slot_mandatory_weight(
-            T::MaxMatrixSubnetNodesUpperBound::get(),
-            0,
-            T::MaxMatrixSubnetNodesUpperBound::get(),
-        );
-        shared
-            .saturating_add(Self::subnet_lifecycle_read_weight())
-            .saturating_add(Weight::from_parts(450_000_000_000, 2 * 1024 * 1024))
-            .saturating_add(T::DbWeight::get().reads_writes(603, 150))
+    /// A commit executes one path. Reserve the largest benchmarked time and proof
+    /// independently, including the populated-key duplicate rejection.
+    pub fn matrix_commit_weight() -> Weight {
+        T::MatrixWeightInfo::commit_matrix_scores()
+            .max(T::MatrixWeightInfo::commit_matrix_scores_override())
+            .max(T::MatrixWeightInfo::commit_matrix_scores_repeated())
+            .saturating_add(Self::matrix_immunity_snapshot_overhead())
+    }
+
+    /// Full 128-node snapshots and maximum score rows bound smaller submissions.
+    /// Duplicate rows and late validation failures have their own proof samples.
+    pub fn matrix_reveal_weight() -> Weight {
+        T::MatrixWeightInfo::reveal_matrix_scores()
+            .max(T::MatrixWeightInfo::reveal_matrix_scores_override())
+            .max(T::MatrixWeightInfo::reveal_matrix_scores_repeated())
+            .max(T::MatrixWeightInfo::reveal_matrix_scores_mismatch())
+            .max(T::MatrixWeightInfo::reveal_matrix_scores_invalid())
+            .saturating_add(Self::matrix_immunity_snapshot_overhead())
+    }
+
+    /// Allow decoding a full immunity set until submission weights are recalibrated.
+    /// Four bytes of policy, up to two compact-length bytes and one u32 per node.
+    fn matrix_immunity_snapshot_overhead() -> Weight {
+        Weight::from_parts(
+            1_000_000_000,
+            6 + 4 * u64::from(T::MaxMatrixSubnetNodesUpperBound::get()),
+        )
     }
 
     pub(crate) fn is_matrix_subnet(subnet_id: u32) -> bool {
@@ -52,7 +72,7 @@ impl<T: Config> Pallet<T> {
             return;
         }
         let parameters = MatrixConfig::<T>::get();
-        let Some(reputation) = Self::matrix_reputation_for_epoch(subnet_id, epoch) else {
+        let Some(reputation) = Self::matrix_reputation(subnet_id) else {
             return;
         };
         if !parameters.is_valid() {
@@ -61,13 +81,30 @@ impl<T: Config> Pallet<T> {
         let Some(commit_blocks) = parameters.commit_blocks(T::EpochLength::get()) else {
             return;
         };
-        let pending = Self::pending_subnet_node_removal_ids(subnet_id);
+        let pending = PendingAdmittedNodeRemovals::<T>::get(subnet_id);
+        let policy = Self::matrix_policy_snapshot(subnet_id);
+        let Some(first_subnet_epoch) = subnet.consensus_eligible_from_subnet_epoch else {
+            return;
+        };
+        let mut immune_nodes = BTreeSet::new();
         // Admitted storage is bounded by the same capacity enforced during registration/admission.
         let mut nodes: Vec<_> = SubnetNodesData::<T>::iter_prefix(subnet_id)
             .map(|(_, node)| node)
-            .filter(|node| {
-                node.classification.node_class != SubnetNodeClass::Queued
-                    && !pending.contains(&node.id)
+            .filter(|node| node.classification.start_epoch <= epoch && !pending.contains(&node.id))
+            .map(|node| {
+                // Bootstrap nodes receive their full window starting with subnet consensus.
+                if Self::matrix_node_is_immune(
+                    node.classification.start_epoch,
+                    first_subnet_epoch,
+                    epoch,
+                    policy.node_immunity_epochs,
+                ) {
+                    immune_nodes.insert(node.id);
+                }
+                MatrixNode {
+                    id: node.id,
+                    validator_id: node.validator_id,
+                }
             })
             .take(T::MaxMatrixSubnetNodesUpperBound::get() as usize + 1)
             .collect();
@@ -77,20 +114,11 @@ impl<T: Config> Pallet<T> {
             return;
         }
         nodes.sort_by_key(|node| node.id);
-        let eligible = Self::effective_consensus_validator_ids(subnet_id);
-        let identities: BTreeMap<_, _> = nodes
-            .iter()
-            .filter(|n| {
-                n.classification.node_class == SubnetNodeClass::Active
-                    && eligible.binary_search(&n.id).is_ok()
-            })
-            .map(|n| (n.id, n.validator_id))
-            .collect();
-        if identities.is_empty() {
-            return;
-        }
-        let policy = Self::consensus_policy_snapshot(subnet_id, epoch);
-        let stake = Self::snapshot_consensus_attestor_weights(subnet_id, &policy, &identities);
+        // Every admitted, epoch-eligible node can score. Attestation election
+        // membership and node classifications do not select Matrix participants.
+        // The shared voting helper consumes this temporary map; only the roster is persisted.
+        let identities: BTreeMap<_, _> = nodes.iter().map(|n| (n.id, n.validator_id)).collect();
+        let stake = Self::snapshot_consensus_voting_weights(subnet_id, &parameters, &identities);
         let Some(slot) = SubnetSlot::<T>::get(subnet_id) else {
             return;
         };
@@ -107,8 +135,9 @@ impl<T: Config> Pallet<T> {
             start_block,
             reveal_block: start_block + commit_blocks,
             end_block,
+            roster_hash: T::Hashing::hash_of(&nodes),
             nodes,
-            identities,
+            immune_nodes,
             stake,
             policy,
             parameters,
@@ -122,21 +151,21 @@ impl<T: Config> Pallet<T> {
         });
     }
 
+    /// Preserve the commitment encoding while reusing this round's frozen roster hash.
     pub fn matrix_commitment(
         subnet_id: u32,
         epoch: u32,
         node: u32,
-        round: &MatrixRound,
+        round: &MatrixRound<T::Hash>,
         scores: &MatrixScores<T>,
         salt: &[u8; 32],
     ) -> T::Hash {
-        let roster_hash = T::Hashing::hash_of(&round.nodes);
         T::Hashing::hash_of(&(
             b"matrix/scores/v1",
             subnet_id,
             epoch,
             node,
-            roster_hash,
+            round.roster_hash,
             scores,
             salt,
         ))
@@ -147,7 +176,7 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         epoch: u32,
         node: u32,
-    ) -> Result<MatrixRound, sp_runtime::DispatchError> {
+    ) -> Result<MatrixRound<T::Hash>, sp_runtime::DispatchError> {
         ensure!(
             Self::is_matrix_subnet(subnet_id),
             Error::<T>::InvalidConsensusMechanism
@@ -164,11 +193,11 @@ impl<T: Config> Pallet<T> {
         );
         let owned = Self::ensure_hotkey_owns_subnet_node(subnet_id, node, hotkey)?;
         ensure!(
-            round.identities.get(&node) == Some(&owned.validator_id),
+            round.node(node).map(|entry| entry.validator_id) == Some(owned.validator_id),
             Error::<T>::InvalidValidatorId
         );
         ensure!(
-            !Self::pending_subnet_node_removal_ids(subnet_id).contains(&node),
+            !PendingAdmittedNodeRemovals::<T>::get(subnet_id).contains(&node),
             Error::<T>::MatrixNodeQuarantined
         );
         Ok(round)

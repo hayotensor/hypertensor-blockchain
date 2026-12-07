@@ -8,7 +8,7 @@
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
     <dc:title>emission weights</dc:title>
-    <dc:description>Worked example: each factor normalizes across assessed Active nodes before a 50/50 blend; final shares sum to 100%.</dc:description>
+    <dc:description>Worked example: each factor normalizes across assessed nodes before a 50/50 blend; final shares sum to 100%.</dc:description>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -76,7 +76,7 @@ L 0 3.5
      </g>
     </g>
     <g id="text_4">
-     <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="248.376521" y="351.116707" transform="rotate(-0 248.376521 351.116707)">Assessed Active node</text>
+     <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="248.376521" y="351.116707" transform="rotate(-0 248.376521 351.116707)">Assessed node</text>
     </g>
    </g>
    <g id="matplotlib.axis_2">
@@ -349,7 +349,7 @@ z
      </g>
     </g>
     <g id="text_20">
-     <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="673.695812" y="351.116707" transform="rotate(-0 673.695812 351.116707)">Assessed Active node</text>
+     <text style="font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #172033" x="673.695812" y="351.116707" transform="rotate(-0 673.695812 351.116707)">Assessed node</text>
     </g>
    </g>
    <g id="matplotlib.axis_4">

@@ -341,6 +341,7 @@ pub struct SubnetInfo<AccountId> {
     pub max_stake: RpcU128,
     pub queue_immunity_epochs: u32,
     pub pending_queue_immunity_epochs: Option<PendingValueUpdate<u32, AccountId>>,
+    pub matrix_node_immunity_epochs: Option<u32>,
     pub target_node_registrations_per_epoch: u32,
     pub node_registrations_this_epoch: u32,
     pub subnet_node_queue_epochs: u32,
@@ -377,6 +378,7 @@ pub struct SubnetInfo<AccountId> {
     pub bootnodes: Vec<BootnodeInfo>,
     pub total_nodes: u32,
     pub total_admitted_nodes: u32,
+    /// Physical Attestation election candidates; zero for Matrix.
     pub total_electable_nodes: u32,
     pub current_min_delegate_stake: RpcU128,
     pub total_subnet_stake: RpcU128,
@@ -429,6 +431,7 @@ pub struct SubnetNodeInfo<AccountId> {
     pub non_unique: Option<RpcBytes>,
     pub stake_balance: RpcU128,
     pub subnet_node_reputation: Option<RpcU128>,
+    /// Attestation election index; absent for Matrix nodes.
     pub node_slot_index: Option<u32>,
     /// Qualifying inclusions toward promotion; zero for Queued and Active nodes.
     pub probation_progress: u32,

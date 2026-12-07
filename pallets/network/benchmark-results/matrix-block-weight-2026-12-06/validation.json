@@ -1,0 +1,14 @@
+{
+  "source_hashes_verified": 179,
+  "runtime_hash_verified": true,
+  "benchmark_node_hash_verified": true,
+  "measurement_arithmetic_verified": true,
+  "signed_transaction_charge_arithmetic_verified": true,
+  "documentation_links_verified": true,
+  "pallet_tests": 171,
+  "runtime_tests": 3,
+  "native_hook_scenarios": 4,
+  "python_tests": 3,
+  "wasm_timing_samples": 320,
+  "wasm_storage_samples": 16
+}

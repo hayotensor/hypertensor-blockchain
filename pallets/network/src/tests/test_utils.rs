@@ -70,9 +70,9 @@ pub fn insert_elected_subnet_node(subnet_id: u32, subnet_epoch: u32, subnet_node
         eligible_subnet_node_ids: vec![subnet_node_id],
         eligible_validator_identity_ids: BTreeMap::from([(subnet_node_id, validator_id)]),
         validator_node_stake_balance: NodeSubnetStake::<Test>::get(subnet_node_id, subnet_id),
-        policy: Network::consensus_policy_snapshot(subnet_id, subnet_epoch),
+        policy: Network::attestation_policy_snapshot(subnet_id, subnet_epoch),
     };
-    let weights = Network::snapshot_consensus_attestor_weights(
+    let weights = Network::snapshot_consensus_voting_weights(
         subnet_id,
         &round.policy,
         &round.eligible_validator_identity_ids,
@@ -1151,13 +1151,10 @@ pub fn build_registered_subnet(
         let account_subnet_stake = NodeSubnetStake::<Test>::get(validator_id, subnet_id);
         assert_eq!(account_subnet_stake, amount);
 
-        let mut is_electable = false;
-        for node_id in SubnetNodeElectionSlots::<Test>::get(subnet_id).iter() {
-            if *node_id == subnet_node_id {
-                is_electable = true;
-            }
-        }
-        assert!(is_electable);
+        assert_eq!(
+            SubnetNodeElectionSlots::<Test>::get(subnet_id).contains(&subnet_node_id),
+            subnet.consensus_mechanism == crate::ConsensusMechanism::Attestation
+        );
 
         let validator_subnet_nodes = ValidatorSubnetNodes::<Test>::get(validator_id);
         assert!(validator_subnet_nodes

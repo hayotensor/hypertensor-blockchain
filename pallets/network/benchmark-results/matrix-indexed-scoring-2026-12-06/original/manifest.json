@@ -1,0 +1,6 @@
+{
+  "pallets/network/src/consensus/matrix/math.rs": "46efecf6d7925b47b14175d59e94fb53d808b664f5dd836e21af26872b21fc25",
+  "pallets/network/src/tests/matrix.rs": "2c865bd00bb44a1394472f8b15273111ce51515eca343303a5dfb582ab24ca52",
+  "pallets/network/src/benchmarking.rs": "0772757886435d893eb27a50381247497426fd6825ed95935077a1ab7abad139",
+  "pallets/network/src/consensus/matrix/README.md": "b5411df8af14ad4c1c8ca8d1ea48dcff458b9f5c5e7575582fd0c7d950147ab6"
+}

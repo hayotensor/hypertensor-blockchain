@@ -1,0 +1,23 @@
+{
+  "pallet-tests.log": [
+    "test result: ok. 1416 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 130.52s",
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+  ],
+  "runtime-tests.log": [
+    "test result: ok. 88 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 119.50s",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    "test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+  ],
+  "precompile-tests.log": [
+    "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s",
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+  ],
+  "native-capacity.log": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.94s",
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s"
+  ],
+  "wasm": "Final optimized Wasm hash and source hashes verified.",
+  "benchmark": "400 submission timing samples, 8 storage samples, 40 policy timing samples, 2 policy storage samples verified.",
+  "format": "Changed policy modules and focused tests pass rustfmt. Workspace-wide check reports existing formatting differences; see workspace-fmt-check.log.",
+  "signed_weights": "Dispatch declarations match native signed-call charges plus configured extensions, base extrinsic and encoded-length overhead."
+}

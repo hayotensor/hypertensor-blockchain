@@ -1008,7 +1008,7 @@ fn independent_node_caps_require_supermajority_collective_in_runtime() {
             );
             assert_eq!(
                 pallet_network::MaxMatrixSubnetNodes::<Runtime>::get(),
-                if matrix { 7 } else { 64 }
+                if matrix { 7 } else { 128 }
             );
         });
     }

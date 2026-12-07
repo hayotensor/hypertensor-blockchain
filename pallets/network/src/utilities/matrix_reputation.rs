@@ -15,9 +15,6 @@ pub struct MatrixReputation {
     pub max_reputation_decrease: u128,
     /// Maximum accuracy gain as a fraction of starting reputation, before service penalties.
     pub max_reputation_increase: u128,
-    /// Received performance must strictly exceed this threshold to qualify as positive work.
-    pub performance_threshold: u128,
-    pub probation_promotion_reputation: u128,
 }
 
 impl Default for MatrixReputation {
@@ -29,8 +26,6 @@ impl Default for MatrixReputation {
             reputation_accuracy_tolerance: q / 10,
             max_reputation_decrease: q / 10,
             max_reputation_increase: q / 20,
-            performance_threshold: 0,
-            probation_promotion_reputation: q,
         }
     }
 }
@@ -44,19 +39,15 @@ impl MatrixReputation {
             && self.reputation_accuracy_tolerance <= q
             && self.max_reputation_decrease <= q
             && self.max_reputation_increase <= q
-            && self.performance_threshold < q
-            && self.probation_promotion_reputation <= q
     }
 
-    fn values(&self) -> [u128; 7] {
+    fn values(&self) -> [u128; 5] {
         [
             self.reputation_gain_min_accuracy,
             self.reputation_gain_peer_factor,
             self.reputation_accuracy_tolerance,
             self.max_reputation_decrease,
             self.max_reputation_increase,
-            self.performance_threshold,
-            self.probation_promotion_reputation,
         ]
     }
 }
@@ -78,8 +69,6 @@ impl Default for MatrixReputationBounds {
                 reputation_accuracy_tolerance: 5 * q / 100,
                 max_reputation_decrease: q / 100,
                 max_reputation_increase: 0,
-                performance_threshold: 0,
-                probation_promotion_reputation: 80 * q / 100,
             },
             max: MatrixReputation {
                 reputation_gain_min_accuracy: 95 * q / 100,
@@ -87,8 +76,6 @@ impl Default for MatrixReputationBounds {
                 reputation_accuracy_tolerance: 20 * q / 100,
                 max_reputation_decrease: q / 10,
                 max_reputation_increase: 7 * q / 100,
-                performance_threshold: q / 2,
-                probation_promotion_reputation: q,
             },
         }
     }
@@ -144,46 +131,14 @@ impl MatrixReputationBounds {
                 self.min.max_reputation_increase,
                 self.max.max_reputation_increase,
             ),
-            performance_threshold: value.performance_threshold.clamp(
-                self.min.performance_threshold,
-                self.max.performance_threshold,
-            ),
-            probation_promotion_reputation: value.probation_promotion_reputation.clamp(
-                self.min.probation_promotion_reputation,
-                self.max.probation_promotion_reputation,
-            ),
         })
     }
 }
 
-#[derive(Encode, Decode, DecodeWithMemTracking, Clone, Copy, PartialEq, Eq, Debug, TypeInfo)]
-pub struct PendingMatrixReputation {
-    pub effective_subnet_epoch: u32,
-    pub reputation: MatrixReputation,
-}
-
-#[derive(
-    Default, Encode, Decode, DecodeWithMemTracking, Clone, Copy, PartialEq, Eq, Debug, TypeInfo,
-)]
-pub struct MatrixReputationSchedule {
-    pub current: MatrixReputation,
-    pub pending: Option<PendingMatrixReputation>,
-}
-
-impl MatrixReputationSchedule {
-    pub fn for_epoch(&self, epoch: u32) -> MatrixReputation {
-        match self.pending {
-            Some(pending) if epoch >= pending.effective_subnet_epoch => pending.reputation,
-            _ => self.current,
-        }
-    }
-}
-
 impl<T: Config> Pallet<T> {
-    /// Resolve requested policy for a subnet epoch under the current collective limits.
+    /// Resolve current requested policy under collective limits for a new round.
     /// Existing rounds use their stored reputation snapshot instead.
-    pub fn matrix_reputation_for_epoch(subnet_id: u32, epoch: u32) -> Option<MatrixReputation> {
-        MatrixReputationLimits::<T>::get()
-            .clamp(SubnetMatrixReputation::<T>::get(subnet_id).for_epoch(epoch))
+    pub fn matrix_reputation(subnet_id: u32) -> Option<MatrixReputation> {
+        MatrixReputationLimits::<T>::get().clamp(SubnetMatrixReputation::<T>::get(subnet_id))
     }
 }

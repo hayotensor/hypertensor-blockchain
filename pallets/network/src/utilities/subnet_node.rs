@@ -359,7 +359,7 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Inserts a node into the election slots, the list of nodes available to be chosen as validator
+    /// Checks for duplicate membership in the Attestation election candidates.
     /// Note: ONLY CALL THIS FUNCTION IF MAX NODES IS CHECKED
     pub fn can_insert_node_into_election_slot(subnet_id: u32, subnet_node_id: u32) -> bool {
         !SubnetNodeElectionSlots::<T>::get(subnet_id).contains(&subnet_node_id)
@@ -425,7 +425,9 @@ impl<T: Config> Pallet<T> {
             return Ok(false);
         };
 
-        if subnet_node.classification.node_class == SubnetNodeClass::Active {
+        if subnet_node.classification.node_class == SubnetNodeClass::Active
+            && Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation)
+        {
             // --- Try removing node from election slots (only happens if Active classification)
             // Updates:
             // - `SubnetNodeElectionSlots`
@@ -648,6 +650,7 @@ impl<T: Config> Pallet<T> {
         Self::pending_node_removal_sets_weight()
             .saturating_mul(2)
             .saturating_add(maximum_admitted)
+            .saturating_add(Self::subnet_lifecycle_read_weight())
             .saturating_add(Self::node_metadata_cleanup_queue_weight())
             .saturating_add(Self::pending_node_removal_marker_clear_weight())
     }
@@ -671,7 +674,11 @@ impl<T: Config> Pallet<T> {
         } else {
             T::WeightInfo::remove_admitted_subnet_node_large(n, e)
         };
-        removal.saturating_add(Self::node_metadata_cleanup_queue_weight())
+        // The mechanism read gates Attestation-only election cleanup. Keep the generated
+        // removal model conservative until it is regenerated with that read included.
+        removal
+            .saturating_add(Self::subnet_lifecycle_read_weight())
+            .saturating_add(Self::node_metadata_cleanup_queue_weight())
     }
 
     /// Dispatch-time counterpart of `admitted_subnet_node_removal_weight`. These generated models
@@ -692,7 +699,9 @@ impl<T: Config> Pallet<T> {
         } else {
             T::WeightInfo::remove_admitted_subnet_node_dispatch_large(n, e)
         };
-        removal.saturating_add(Self::node_metadata_cleanup_queue_weight())
+        removal
+            .saturating_add(Self::subnet_lifecycle_read_weight())
+            .saturating_add(Self::node_metadata_cleanup_queue_weight())
     }
 
     /// Return a conservative weight for either node-removal branch, including the reads needed

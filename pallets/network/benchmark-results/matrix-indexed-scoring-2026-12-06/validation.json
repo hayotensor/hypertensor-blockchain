@@ -1,0 +1,51 @@
+{
+  "baseline-golden": {
+    "passed": 1,
+    "failed": 0,
+    "ignored": 0,
+    "measured": 0,
+    "filtered_out": 1451
+  },
+  "pallet-tests": {
+    "passed": 368,
+    "failed": 0,
+    "ignored": 1,
+    "measured": 0,
+    "filtered_out": 1084
+  },
+  "final-scoring-tests": {
+    "passed": 2,
+    "failed": 0,
+    "ignored": 0,
+    "measured": 0,
+    "filtered_out": 1451
+  },
+  "runtime-tests": {
+    "passed": 5,
+    "failed": 0,
+    "ignored": 1,
+    "measured": 0,
+    "filtered_out": 84
+  },
+  "baseline_wasm_sha256": "8dc53369f2218bb6af984a69ddf13464a7cc6b5fe73b87646b8187023556e411",
+  "updated_wasm_sha256": "e31f0e5bb1bf0c4515bba26afbbbdfb8575c5c271d81b622b16c3faeaebc0c04",
+  "unchanged_source_inputs": {
+    "pallets/network/src/consensus/matrix/mod.rs": true,
+    "pallets/network/src/consensus/matrix/types.rs": true,
+    "pallets/network/src/consensus/matrix/settlement.rs": true,
+    "pallets/network/src/consensus/matrix/registration.rs": true,
+    "pallets/network/src/consensus/matrix/slot.rs": true,
+    "pallets/network/src/matrix_weights.rs": true,
+    "pallets/network/src/benchmarking.rs": true,
+    "runtime/src/configs/common.rs": true
+  },
+  "golden_cases": 512,
+  "cache_bytes_per_target": 4,
+  "maximum_cache_bytes_at_128_nodes": 65024,
+  "final_source_hashes_match_capture": true,
+  "benchmark_timing_samples": 2240,
+  "benchmark_storage_samples": 64,
+  "storage_access_counts_unchanged": true,
+  "measured_proof_bytes_unchanged": true,
+  "scoped_format_and_diff_checks_passed": true
+}

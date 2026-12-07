@@ -7,6 +7,188 @@ use frame_support::{
 };
 use pallet_revive::evm::runtime::EthExtra;
 
+/// Read production declarations for capacity planning, including signed-extension,
+/// base-extrinsic and encoded-length charges. No transactions are submitted here.
+#[test]
+#[ignore = "opt-in twelve-subnet transaction capacity report"]
+fn twelve_subnet_extrinsic_weight_report() {
+    use pallet_network as n;
+    super::npos::ext().execute_with(|| {
+        let limits = BlockWeights::get();
+        for (label, weight) in [
+            ("block", limits.max_block),
+            (
+                "normal",
+                limits.get(DispatchClass::Normal).max_total.unwrap(),
+            ),
+            ("base_block", limits.base_block),
+            ("network_hook", MaximumHooksWeight::get()),
+        ] {
+            println!(
+                "capacity_limit,{label},{},{}",
+                weight.ref_time(),
+                weight.proof_size()
+            );
+        }
+        println!(
+            "capacity_length,{}",
+            BlockLength::get().max.get(DispatchClass::Normal)
+        );
+        println!(
+            "capacity_epoch,{}",
+            <Runtime as n::Config>::EpochLength::get()
+        );
+        let scores = (1..=128)
+            .map(|subnet_node_id| n::SubnetNodeConsensusData {
+                subnet_node_id,
+                score: n::PERCENTAGE_FACTOR_U128,
+            })
+            .collect::<Vec<_>>();
+        let mut calls: Vec<(&str, RuntimeCall)> = vec![
+            (
+                "transfer",
+                pallet_balances::Call::transfer_keep_alive {
+                    dest: AccountId::new([2; 32]),
+                    value: TENSOR,
+                }
+                .into(),
+            ),
+            (
+                "node_stake",
+                n::Call::add_node_stake {
+                    subnet_id: 1,
+                    subnet_node_id: 1,
+                    stake_to_be_added: TENSOR,
+                }
+                .into(),
+            ),
+            (
+                "subnet_delegate_stake",
+                n::Call::add_subnet_delegate_stake {
+                    subnet_id: 1,
+                    stake_to_be_added: TENSOR,
+                    min_shares_out: 1,
+                }
+                .into(),
+            ),
+            (
+                "validator_delegate_stake",
+                n::Call::add_validator_delegate_stake {
+                    validator_id: 1,
+                    delegate_stake_to_be_added: TENSOR,
+                    min_shares_out: 1,
+                }
+                .into(),
+            ),
+            (
+                "matrix_commit",
+                n::Call::commit_matrix_scores {
+                    subnet_id: 1,
+                    subnet_epoch: 1,
+                    subnet_node_id: 1,
+                    commitment: Default::default(),
+                }
+                .into(),
+            ),
+            (
+                "matrix_reveal",
+                n::Call::reveal_matrix_scores {
+                    subnet_id: 1,
+                    subnet_epoch: 1,
+                    subnet_node_id: 1,
+                    scores: scores[1..].to_vec().try_into().unwrap(),
+                    salt: [27; 32],
+                }
+                .into(),
+            ),
+            (
+                "attestation_proposal",
+                n::Call::propose_attestation {
+                    subnet_id: 1,
+                    data: scores,
+                    prioritize_queue_node_id: None,
+                    remove_queue_node_id: None,
+                    args: None,
+                    attest_data: None,
+                }
+                .into(),
+            ),
+            (
+                "attest",
+                n::Call::attest {
+                    subnet_id: 1,
+                    subnet_node_id: 1,
+                    data: None,
+                }
+                .into(),
+            ),
+        ];
+        let proof_args: n::ValidatorArgs<Runtime> = vec![0; 4096].try_into().unwrap();
+        calls.push((
+            "attest_4k",
+            n::Call::attest {
+                subnet_id: 1,
+                subnet_node_id: 1,
+                data: Some(proof_args),
+            }
+            .into(),
+        ));
+        for (label, call) in calls {
+            let mut extra = EthExtraImpl::get_eth_extension(1_000_000, 0);
+            extra.9 = Default::default();
+            let signature: Signature = sp_core::sr25519::Signature::from_raw([0; 64]).into();
+            let extrinsic: UncheckedExtrinsic = generic::UncheckedExtrinsic::new_signed(
+                call,
+                AccountId::new([1; 32]),
+                signature,
+                extra,
+            )
+            .into();
+            let info = extrinsic.get_dispatch_info();
+            assert_eq!(info.class, DispatchClass::Normal);
+            let length = extrinsic.encoded_size();
+            let weight = info
+                .total_weight()
+                .saturating_add(limits.get(info.class).base_extrinsic)
+                .saturating_add_proof_size(length as u64);
+            println!(
+                "capacity_call,{label},{},{},{length}",
+                weight.ref_time(),
+                weight.proof_size()
+            );
+        }
+    });
+}
+
+#[test]
+fn matrix_node_ceiling_accepts_128_and_rejects_129() {
+    use frame_support::{assert_noop, instances::Instance1};
+    super::npos::ext().execute_with(|| {
+        assert_eq!(NetworkMaxMatrixSubnetNodesUpperBound::get(), 128);
+        assert_eq!(pallet_network::MaxMatrixSubnetNodes::<Runtime>::get(), 128);
+        let council = || {
+            RuntimeOrigin::from(pallet_collective::RawOrigin::<AccountId, Instance1>::Members(4, 5))
+        };
+        assert_ok!(Network::set_max_matrix_subnet_nodes(council(), 128));
+        assert_noop!(
+            Network::set_max_matrix_subnet_nodes(council(), 129),
+            pallet_network::Error::<Runtime>::InvalidMaxSubnetNodes
+        );
+        assert_eq!(
+            pallet_network::MaxAttestationSubnetNodes::<Runtime>::get(),
+            256
+        );
+        let row = vec![
+            pallet_network::SubnetNodeConsensusData {
+                subnet_node_id: 1,
+                score: 1,
+            };
+            129
+        ];
+        assert!(pallet_network::MatrixScores::<Runtime>::try_from(row).is_err());
+    });
+}
+
 #[test]
 fn matrix_signed_transaction_overhead() {
     super::npos::ext().execute_with(|| {
@@ -30,7 +212,9 @@ fn matrix_signed_transaction_overhead() {
             "matrix_normal_length,{}",
             BlockLength::get().max.get(DispatchClass::Normal)
         );
-        let scores: pallet_network::MatrixScores<Runtime> = (2..=64)
+        println!("matrix_epoch_length,{}", EpochLength::get());
+        let scores: pallet_network::MatrixScores<Runtime> = (2
+            ..=NetworkMaxMatrixSubnetNodesUpperBound::get())
             .map(|subnet_node_id| pallet_network::SubnetNodeConsensusData {
                 subnet_node_id,
                 score: pallet_network::PERCENTAGE_FACTOR_U128,
@@ -97,14 +281,14 @@ fn matrix_signed_transaction_overhead() {
     });
 }
 
-/// Exercise actual signed admission with today's provisional Matrix weights.
+/// Exercise actual signed admission with the generated Matrix submission weights.
 /// This measures charged weight, independently of the Wasm execution benchmarks.
 #[test]
 fn matrix_current_signed_block_capacity() {
     use pallet_network as n;
     use sp_core::Pair;
     use sp_runtime::{
-        traits::Header as _,
+        traits::{Hash as _, Header as _},
         transaction_validity::{InvalidTransaction, TransactionValidityError},
     };
 
@@ -175,13 +359,21 @@ fn matrix_current_signed_block_capacity() {
                     },
                 })
                 .collect();
+            let matrix_nodes: Vec<_> = members
+                .iter()
+                .map(|node| n::MatrixNode {
+                    id: node.id,
+                    validator_id: node.validator_id,
+                })
+                .collect();
             let round = n::MatrixRound {
                 reputation: n::MatrixReputation::default(),
                 start_block: 0,
                 reveal_block: if reveal { block } else { block + 10 },
                 end_block: block + 20,
-                nodes: members.clone(),
-                identities: (1..=nodes).map(|id| (id, id)).collect(),
+                roster_hash: <Runtime as frame_system::Config>::Hashing::hash_of(&matrix_nodes),
+                nodes: matrix_nodes,
+                immune_nodes: Default::default(),
                 stake: n::ConsensusAttestorWeightSnapshot {
                     weights: (1..=nodes).map(|id| (id, 1)).collect(),
                     total_weight: nodes.into(),
@@ -274,9 +466,10 @@ fn matrix_current_signed_block_capacity() {
                 }
             }
             assert!(
-                accepted > 0 && rejected,
-                "must reach the actual weight limit"
+                !rejected,
+                "one full Matrix round must fit alongside the Network hook reserve"
             );
+            assert_eq!(accepted, nodes);
             let after = System::block_weight().total();
             let normal = *System::block_weight().get(DispatchClass::Normal);
             assert!(after.all_lte(BlockWeights::get().max_block));
@@ -307,10 +500,6 @@ fn matrix_current_signed_block_capacity() {
                 n::SlotAssignment::<Runtime>::insert(block, subnet);
                 n::TotalSubnetNodes::<Runtime>::insert(subnet, nodes);
                 n::TotalAdmittedSubnetNodes::<Runtime>::insert(subnet, nodes);
-                n::SubnetNodeElectionSlots::<Runtime>::insert(
-                    subnet,
-                    (1..=nodes).collect::<Vec<_>>(),
-                );
                 let next_block = block + <Runtime as n::Config>::EpochLength::get();
                 System::set_block_number(next_block);
                 let charged = Network::on_initialize(next_block);
@@ -322,11 +511,14 @@ fn matrix_current_signed_block_capacity() {
                 assert_eq!(
                     n::MatrixRounds::<Runtime>::get(subnet, 1)
                         .unwrap()
-                        .identities
+                        .nodes
                         .len(),
                     nodes as usize
                 );
-                // Fixed reservation plus empty-queue maintenance, not a timed Wasm sample.
+                assert!(n::SubnetNodeElectionSlots::<Runtime>::get(subnet).is_empty());
+                assert_eq!(n::TotalSubnetElectableNodes::<Runtime>::get(subnet), 0);
+                assert!(n::SubnetNodeQueue::<Runtime>::get(subnet).is_empty());
+                // Fixed reservation plus Matrix burn maintenance, not a timed Wasm sample.
                 println!(
                     "matrix_current_hook_charge,{nodes},{},{}",
                     charged.ref_time(),

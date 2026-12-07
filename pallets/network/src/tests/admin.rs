@@ -2521,7 +2521,7 @@ fn node_limits_require_collective_and_valid_ranges_for_both_mechanisms() {
                 Error::<Test>::InvalidValues
             );
         }
-        for (attestation, matrix) in [(513, 64), (256, 65)] {
+        for (attestation, matrix) in [(513, 64), (256, 129)] {
             assert_noop!(
                 Network::set_subnet_node_limits(
                     RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),

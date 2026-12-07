@@ -2066,7 +2066,7 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
         let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let active_rate = SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id);
         let new_rate = active_rate + 1;
-        let current_policy = Network::consensus_policy_snapshot(subnet_id, current_subnet_epoch);
+        let current_policy = Network::attestation_policy_snapshot(subnet_id, current_subnet_epoch);
 
         assert_ok!(Network::owner_update_delegate_stake_percentage(
             RuntimeOrigin::signed(original_owner.clone()),
@@ -2077,7 +2077,7 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
         let pending = PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).unwrap();
         let events_after_scheduling = network_events();
         assert_eq!(
-            Network::consensus_policy_snapshot(subnet_id, current_subnet_epoch),
+            Network::attestation_policy_snapshot(subnet_id, current_subnet_epoch),
             current_policy,
             "the scheduled rate must not affect the current epoch's policy"
         );
@@ -2097,7 +2097,7 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
         assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_some());
 
         let next_policy =
-            Network::consensus_policy_snapshot(subnet_id, current_subnet_epoch.saturating_add(1));
+            Network::attestation_policy_snapshot(subnet_id, current_subnet_epoch.saturating_add(1));
         assert_eq!(
             next_policy.subnet_delegate_stake_rewards_percentage,
             new_rate

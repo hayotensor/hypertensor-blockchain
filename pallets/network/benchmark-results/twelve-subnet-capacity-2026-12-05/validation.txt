@@ -1,0 +1,3 @@
+PASS: 9 periodic plans independently validated; exact call counts, phase windows, per-block time/proof/encoded length and recorded remaining capacity.
+PASS: source hashes match manifest.
+PASS: runtime declaration-report test (see runtime-weights.log).

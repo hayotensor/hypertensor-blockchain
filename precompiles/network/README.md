@@ -83,9 +83,18 @@ presence without expanding every attestor's metadata. Enum codes follow:
 - Node class: 0 queued, 1 probation, 2 active.
 - Round status: 0 elected, 1 proposed.
 
-Subnet owners configure qualifying probation inclusions with
+Attestation subnet owners configure qualifying probation inclusions with
 `ownerUpdateProbationRounds(subnetId, value)`. Probation nodes can be scored but
 cannot propose, attest, or receive node rewards. Bootstrap nodes enter Active directly.
+Matrix has one admitted state, represented as code 2 in this shared view. Nodes
+joining an active Matrix subnet can score and earn rewards from the next subnet
+epoch; Matrix rejects `ownerUpdateProbationRounds` and has no promotion policy.
+Owners set automatic-removal immunity through
+`ownerSetMatrixNodeImmunityEpochs(uint32 subnetId, uint32 value)` in `ISubnets`.
+The default is 10 eligible subnet epochs and runtime limits are 1–100. Updates
+apply to future Matrix rounds and preserve open snapshots. Collective removals
+and voluntary exits remain available. Read the setting and each round's protected
+IDs through native storage/RPC; the compact contract subnet view is unchanged.
 
 Unbondings are ordered by unlock block and limited by the runtime's hard ceiling.
 Commitment queries use the current Overwatch epoch. Epoch timing exposes the
@@ -161,7 +170,7 @@ Consensus calls enforce the subnet's selected mechanism through native dispatch:
 mismatches return the native `InvalidConsensusMechanism` error.
 
 Node limits use shared `MinSubnetNodes` (default 3) and independent
-`MaxAttestationSubnetNodes` (256) / `MaxMatrixSubnetNodes` (64) storage. Only the
+`MaxAttestationSubnetNodes` (256) / `MaxMatrixSubnetNodes` (128) storage. Only the
 native collective calls update them: `set_subnet_node_limits(min, max_attestation,
 max_matrix)` changes all three together; `set_max_attestation_subnet_nodes(value)`
 and `set_max_matrix_subnet_nodes(value)` change only their respective caps.
@@ -176,10 +185,10 @@ See the [Matrix reputation rules](../../pallets/network/src/consensus/matrix/REA
 
 Subnet owners configure reputation separately through
 `ownerSetMatrixReputation(uint32,MatrixReputation)` in `ISubnets` (native
-`owner_set_matrix_reputation`). Its seven Q18 fields are defined in `NetworkTypes.sol`.
+`owner_set_matrix_reputation`). Its five Q18 fields are defined in `NetworkTypes.sol`.
 Native dispatch requires the exact subnet owner, a Matrix subnet, an unpaused
-network, and values within the collective bounds. The existing owner factor cooldown
-(at least one subnet epoch) applies; open rounds keep their snapshots.
+network, and values within the collective bounds. Updates write current policy
+immediately, without a pending schedule; open rounds keep their snapshots.
 `set_matrix_reputation_bounds(bounds)` is collective-only and has no precompile
 selector. Read `MatrixReputationLimits`, `SubnetMatrixReputation`, and the round's
 `reputation` snapshot through native metadata-backed storage queries.

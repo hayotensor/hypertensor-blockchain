@@ -239,6 +239,4 @@ struct MatrixReputation {
     uint128 reputationAccuracyTolerance;
     uint128 maxReputationDecrease;
     uint128 maxReputationIncrease;
-    uint128 performanceThreshold;
-    uint128 probationPromotionReputation;
 }

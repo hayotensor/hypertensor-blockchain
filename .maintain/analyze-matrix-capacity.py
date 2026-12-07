@@ -29,7 +29,7 @@ def weight(ms, proof, block_ms=2000, block_proof=32 * 1024**2):
 
 
 def analyze(directory, include=()):
-    settlement_cases = ['slot', 'reputation_cap', 'failed_credits', 'promotions', 'sparse_stake', 'no_scores']
+    settlement_cases = ['slot', 'reputation_cap', 'failed_credits', 'sparse_stake', 'sparse_rows', 'no_scores']
     rows = []
     sources = sorted({source for root in (directory, *include)
                       for source in root.rglob('n-*/results.json')},

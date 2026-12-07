@@ -241,7 +241,10 @@ parameter_types! {
     pub const NetworkMaxPhysicalSubnetsUpperBound: u32 =
         crate::physical_subnet_upper_bound(EPOCH_LENGTH);
     pub const NetworkMaxSubnetNodesUpperBound: u32 = 512;
-    pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = 64;
+    // Mutable for opt-in Matrix capacity reports; ordinary tests retain the production ceiling.
+    pub static NetworkMaxMatrixSubnetNodesUpperBound: u32 = 128;
+    pub const NetworkMinMatrixNodeImmunityEpochs: u32 = 1;
+    pub const NetworkMaxMatrixNodeImmunityEpochs: u32 = 100;
     pub const NetworkMaxValidatorNodesUpperBound: u32 = 512;
     pub const NetworkMaxOverwatchNodesUpperBound: u32 = 64;
     pub const NetworkMaxOverwatchCommitCutoffPercent: u128 = 950_000_000_000_000_000;
@@ -264,6 +267,7 @@ parameter_types! {
 
 impl Config for Test {
     type WeightInfo = ();
+    type MatrixWeightInfo = crate::matrix_weights::SubstrateWeight<Test>;
     type RuntimeEvent = RuntimeEvent;
     type Currency = Balances;
     type MajorityCollectiveOrigin =
@@ -286,6 +290,8 @@ impl Config for Test {
     type MaxPhysicalSubnetsUpperBound = NetworkMaxPhysicalSubnetsUpperBound;
     type MaxSubnetNodesUpperBound = NetworkMaxSubnetNodesUpperBound;
     type MaxMatrixSubnetNodesUpperBound = NetworkMaxMatrixSubnetNodesUpperBound;
+    type MinMatrixNodeImmunityEpochs = NetworkMinMatrixNodeImmunityEpochs;
+    type MaxMatrixNodeImmunityEpochs = NetworkMaxMatrixNodeImmunityEpochs;
     type MaxValidatorNodesUpperBound = NetworkMaxValidatorNodesUpperBound;
     type MaxOverwatchNodesUpperBound = NetworkMaxOverwatchNodesUpperBound;
     type MaxOverwatchCommitCutoffPercent = NetworkMaxOverwatchCommitCutoffPercent;

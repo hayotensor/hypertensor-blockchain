@@ -1,0 +1,5 @@
+research_256_runtime_tests: 2 passed, including integrity and exact charged hook assertion
+ordinary_64_runtime_tests: 2 passed; hook charge matches independent weight calculation
+sample_count: 1200 timing samples and 60 storage samples, verification enabled
+analysis_reproduction: passed
+original_source_hashes: unchanged

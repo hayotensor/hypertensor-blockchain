@@ -774,7 +774,7 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn prepare_consensus_capacitor_release(
         weight_meter: &mut WeightMeter,
         subnet_id: u32,
-        policy: &ConsensusPolicySnapshot,
+        policy: &impl crate::consensus::policy::RewardPolicy,
         has_node_weights: bool,
         rewards_data: &mut RewardsData,
     ) -> Option<u128> {

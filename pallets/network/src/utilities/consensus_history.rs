@@ -313,7 +313,7 @@ impl<T: Config> Pallet<T> {
         let original_stage = stage;
         let progress_weight = Self::removed_history_progress_weight();
         if stage == Matrix {
-            // At most one Matrix round (128 row/commitment keys) per removed-subnet visit.
+            // At most one Matrix round (two keys per node at the Matrix ceiling) per visit.
             // A second probe can finish the queue record, but cannot delete another round.
             for visit in 0..2 {
                 let probe = Self::removed_history_step_weight(Matrix);

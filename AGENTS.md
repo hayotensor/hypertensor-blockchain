@@ -30,6 +30,7 @@ describe former parameter names or simplified lifecycle rules.
 | Ownership, key resolution, subnet timing, queues, owner controls | [pallets/network/src/utilities](pallets/network/src/utilities) |
 | Staking, shares, withdrawal ledgers, swaps | [pallets/network/src/stake](pallets/network/src/stake) |
 | Proposals, attestations, immutable round snapshots | [pallets/network/src/consensus/attestation/subnet_validator.rs](pallets/network/src/consensus/attestation/subnet_validator.rs) |
+| Mechanism-specific subnet-slot execution and resource weights | [Attestation slot](pallets/network/src/consensus/attestation/slot.rs), [Matrix slot](pallets/network/src/consensus/matrix/slot.rs); shared dispatcher and maintenance in [utilities/slot.rs](pallets/network/src/utilities/slot.rs) |
 | Acceptance, rewards, penalties, node progression | [pallets/network/src/bank/rewards.rs](pallets/network/src/bank/rewards.rs) |
 | Typed read RPC contract | [pallets/network/rpc/API.md](pallets/network/rpc/API.md) |
 | RPC response types | [pallets/network-rpc-types/src/lib.rs](pallets/network-rpc-types/src/lib.rs) |
@@ -233,13 +234,38 @@ for discovery. An archive node may be necessary for older block hashes.
    optional hotkey override, initial stake, and actual burn. Verify through
    `ValidatorSubnetNodes(validator_id)` or `network_getValidatorNodes`.
    Initial nodes registered while the subnet is `Registered` fast-track to
-   `Active` and emit `SubnetNodeAdmitted`. Nodes joining an active subnet enter
-   `Queued`, are admitted as `Probation`, and become `Active` after qualifying
-   score-vector inclusions and full reputation.
+   `Active` and emit `SubnetNodeAdmitted` for both mechanisms. Nodes joining an
+   active Matrix subnet are admitted immediately, occupy capacity, and can score,
+   receive scores, and earn rewards in the next subnet epoch. Matrix has no queue,
+   probation, or promotion; shared node storage represents its nodes as `Active`.
+   Matrix nodes have no election-slot entries and do not increment electable-node counters;
+   Matrix subnet health checks use admitted-node counts.
+   A full active Matrix subnet replaces the live, nonimmune node with the lowest
+   final reward weight from the immediately preceding subnet epoch; ties use the
+   lowest node ID. It uses `MatrixResults`, including recorded zero weights in
+   `NoScores` rounds. Missing/cancelled previous results reject registration with
+   `MatrixPreviousEpochWeightsUnavailable`; no eligible candidate returns
+   `NoMatrixNodeEligibleForReplacement`. It never falls back to older results.
+   Removal and registration are atomic, and removed nodes retain their stake for
+   withdrawal. Bootstrap subnets at capacity, or a cap lowered below the current
+   population, still reject with `MaxSubnetNodes`. Matrix nodes
+   receive 10 eligible subnet epochs of immunity from automatic removal. The owner
+   sets `owner_set_matrix_node_immunity_epochs(subnet_id, value)` within runtime
+   bounds of 1–100. Bootstrap immunity starts at initial consensus eligibility;
+   active-subnet newcomers start next epoch. Each round freezes its protected node
+   IDs; registration replacement honors the current snapshot too. Owner changes
+   affect future rounds. Ordinary subnet epochs count, including
+   paused epochs. Scoring, rewards and reputation continue during immunity;
+   voluntary exits and collective removals remain available.
+   Nodes joining an active Attestation subnet enter `Queued`, are later admitted
+   as `Probation`, and become `Active` after qualifying score-vector inclusions
+   and full reputation.
 5. Operate the off-chain service immediately and monitor classification. There
-   is no public `activate_subnet_node` extrinsic. Queue maturity, churn limits,
-   and available capacity govern admission; accepted-round progression governs promotion.
-   Merely waiting a fixed number of blocks does not guarantee validator eligibility.
+   is no public `activate_subnet_node` extrinsic. Attestation queue maturity,
+   churn limits, and available capacity govern its admission. Matrix admission
+   depends on available capacity and scoring starts in the next subnet epoch.
+   Attestation promotion requires qualifying accepted rounds; merely waiting a
+   fixed number of blocks does not guarantee validator eligibility.
 
 Queued nodes use a logical queue clock: subtract `TotalNetworkPausedBlocks` from the
 chain block, freezing at `NetworkPauseStartBlock` during an ongoing global pause, then
@@ -290,12 +316,12 @@ runtime to execute a custom scoring algorithm. Registration requires an explicit
 `consensus_mechanism`: `Attestation` or `Matrix`. This choice is permanent from
 registration; no owner or collective call changes it. Both mechanisms use the shared
 `MinSubnetNodes` (default 3). Admitted-node caps are independent:
-`MaxAttestationSubnetNodes` defaults to 256 and `MaxMatrixSubnetNodes` to 64.
+`MaxAttestationSubnetNodes` defaults to 256 and `MaxMatrixSubnetNodes` to 128.
 The supermajority collective sets all three through
 `set_subnet_node_limits(min, max_attestation, max_matrix)`, or changes one cap through
 `set_max_attestation_subnet_nodes(value)` / `set_max_matrix_subnet_nodes(value)`.
-Each individual setter preserves the shared minimum and the other cap. Registration and queue
-admission use the subnet's chosen cap; queued nodes have their own queue limit.
+Each individual setter preserves the shared minimum and the other cap. Registration and
+admission use the subnet's chosen cap; only Attestation uses a separate node queue limit.
 Matrix uses per-node commit/reveal, shared
 validator-delegate voting weights, and a configurable accuracy/performance blend.
 Active Matrix nodes lose reputation only when raw accuracy is more than the configured
@@ -307,12 +333,16 @@ missing accuracy evidence is excluded and real zeros count. With no usable peers
 there is no accuracy loss. `reputation_accuracy_tolerance`, `reputation_gain_min_accuracy`,
 and `reputation_gain_peer_factor` configure these cutoffs through the separate
 `MatrixReputation` owner policy. The owner signs `owner_set_matrix_reputation(subnet_id,
-reputation)` with all seven reputation fields within `MatrixReputationLimits`.
-Changes are scheduled in `SubnetMatrixReputation` after the existing owner factor
-cooldown (at least one subnet epoch). The collective controls inclusive per-field
+reputation)` with all five reputation fields within `MatrixReputationLimits`.
+Changes write immediately to `SubnetMatrixReputation`; open rounds retain their snapshots.
+Matrix service reputation factors, minimum node reputation, minimum-weight reputation
+threshold and subnet delegate reward percentage also update immediately
+for future snapshots. Delegate percentage update-rate limits remain in force.
+Attestation schedules and queue lifecycle delays are unchanged. The collective controls inclusive per-field
 limits with `set_matrix_reputation_bounds(bounds)`; new rounds clamp both owner
 requests and defaults to current limits, while open rounds retain their snapshots.
-Performance threshold and Probation promotion reputation are also owner settings.
+All Matrix nodes follow the same accuracy reputation and service penalty rules.
+There is no configurable performance threshold.
 Maximum gain defaults to 5% of starting reputation. After gains and service
 penalties, total loss is capped at 10% of starting reputation. All parameters are
 snapshotted per round. The collective sets the
@@ -324,12 +354,23 @@ Matrix voting-weight transformations also come from `MatrixConfig`:
 `validator_node_count_decay` and `validator_stake_weight_power` are collective-controlled
 Q18 values in `[0, Q]`, both defaulting to `Q`. The owner voting-weight calls apply
 only to Attestation. Matrix rejects owner updates to Attestation-specific reputation
-penalties; inclusion, service-absence and below-minimum-weight factors remain shared.
+penalties and inclusion recovery; service-absence and below-minimum-weight factors remain shared.
 New rounds snapshot the algorithm and effective reputation separately; existing
-rounds retain theirs. Matrix accepts any eligible nonempty revealed rows regardless of
+rounds retain theirs. `MatrixPolicySnapshot` and `matrix_policy_snapshot` contain
+only Matrix reward and service-reputation policy; Attestation uses
+`AttestationPolicySnapshot` and `attestation_policy_snapshot`. Each mechanism's
+slot creates its own snapshot after settling the preceding round. Shared voting
+arithmetic consumes Matrix's frozen algorithm parameters or Attestation's policy;
+shared reward arithmetic consumes only the two reward percentages.
+Each Matrix round also freezes `roster_hash` alongside its sorted roster in
+`MatrixRounds(subnet_id, subnet_epoch)`. Off-chain nodes may read this hash or
+derive it from that round's `nodes`; reveals reuse the stored value. Live
+membership changes and later rounds never replace an existing round's hash.
+Matrix accepts any eligible nonempty revealed rows regardless of
 turnout, voting stake share, or validator-identity count. Accuracy references exclude
 only the scorer's node; sibling nodes remain included.
-Partial lists contain absolute Q18 scores in [0, Q]; omissions are not zeros. Received
+Partial lists accept integer scores in [0, u128::MAX]; omissions are not zeros.
+Scores are stored unchanged and reward shares normalize later to Q18. Received
 performance averages only the positive-weight nodes that assessed that target. Accuracy
 is the mean per-target quadratic quality `max(0, 1 - (error / τ)²)` over targets
 with another positive-weight assessment. The Q18 `accuracy_error_threshold` (τ)
@@ -339,9 +380,9 @@ tail or coverage penalty. Empty lists abstain; nonempty zero-only lists are asse
 Assessed Active nodes can receive performance rewards without submitting scores. Missing/empty rows have
 no accuracy component and no automatic non-participation penalty. An explicit
 zero assessment differs from no assessment; `has_received_assessment` records this
-in Matrix results. No assessment means no node rewards. Probation retains
-performance-based recovery when weighted assessments exist.
-Matrix requires at least three admitted nodes and initially supports 64. Its complete protocol and metadata-backed
+in Matrix results. No assessment means no node rewards. Matrix round rosters use
+`MatrixNode { id, validator_id }` without classifications; every roster node can score.
+Matrix requires at least three admitted nodes and supports up to 128 admitted nodes. Its complete protocol and metadata-backed
 read contract are in [the Matrix guide](pallets/network/src/consensus/matrix/README.md).
 The consensus-worker instructions below describe Attestation.
 
@@ -541,7 +582,7 @@ reputation and slash only the proposer's direct node stake. Validator delegate p
 other nodes owned by the same identity are unaffected. Use the recorded round policy
 to calculate the node's exposure and thresholds.
 
-Admitted newcomers are Probation nodes: they occupy capacity and can appear in
+In Attestation, admitted newcomers are Probation nodes: they occupy capacity and can appear in
 scores, but cannot propose, attest, or receive node rewards or associated delegate
 allocations. `ProbationRounds` defaults to two qualifying inclusions and promotion
 also requires full reputation. Only ordinary accepted rounds with a nonzero total

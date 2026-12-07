@@ -1,98 +1,145 @@
 //! Integer-only Matrix scoring. Stake transformations remain in the shared snapshot helper.
 use super::*;
+use sp_std::vec;
 
-/// Largest-remainder normalization for reward shares. At most 64 inputs, each
-/// bounded by Q^2 in the blend; totals and multiplication by Q fit in U256.
-pub(crate) fn normalize(values: &BTreeMap<u32, U256>) -> BTreeMap<u32, u128> {
-    let total = values.values().fold(U256::zero(), |a, b| a + *b);
-    let mut result = BTreeMap::new();
+/// Largest-remainder normalization, preserving input positions. IDs explicitly break
+/// equal-remainder ties, so callers need not use contiguous IDs or sorted inputs.
+/// Performance inputs may reach u128::MAX; accuracy inputs are at most Q and
+/// blended inputs at most Q^2. Their sums and products with Q fit in U256.
+pub(crate) fn normalize(values: &[(u32, U256)]) -> Vec<u128> {
+    let total = values
+        .iter()
+        .fold(U256::zero(), |sum, (_, value)| sum + *value);
     if total.is_zero() {
-        return values.keys().map(|id| (*id, 0)).collect();
+        return vec![0; values.len()];
     }
-    let mut remainders = Vec::new();
+    let mut result = Vec::with_capacity(values.len());
+    let mut remainders = Vec::with_capacity(values.len());
     let mut assigned = 0u128;
-    for (&id, &value) in values {
+    for (index, &(id, value)) in values.iter().enumerate() {
         let product = value * U256::from(PERCENTAGE_FACTOR_U128);
         let share = (product / total).as_u128();
         assigned += share;
-        result.insert(id, share);
-        remainders.push((product % total, id));
+        result.push(share);
+        remainders.push((product % total, id, index));
     }
-    remainders.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    for (_, id) in remainders
+    remainders.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    for (_, _, index) in remainders
         .into_iter()
         .take((PERCENTAGE_FACTOR_U128 - assigned) as usize)
     {
-        *result.get_mut(&id).expect("input key exists") += 1;
+        result[index] += 1;
     }
     result
 }
 
-pub(crate) fn calculate<S: Get<u32>>(
-    round: &MatrixRound,
+#[derive(Clone, Default)]
+struct TargetTotals {
+    weighted_sum: U256,
+    assessed_weight: u128,
+}
+
+/// Scores stay borrowed from the loaded rows. Only roster positions are cached.
+struct ScoringRow<'a> {
+    scorer: usize,
+    weight: u128,
+    scores: &'a [SubnetNodeConsensusData],
+    targets_start: usize,
+}
+
+/// Settlement validates the sorted roster, row membership, unique sorted targets,
+/// and frozen voting-weight total before calling this pure calculation.
+pub(crate) fn calculate<S: Get<u32>, Hash>(
+    round: &MatrixRound<Hash>,
     rows: &BTreeMap<u32, BoundedVec<SubnetNodeConsensusData, S>>,
 ) -> MatrixResult {
     let q = PERCENTAGE_FACTOR_U128;
-    let informative: BTreeMap<_, _> = rows
-        .iter()
-        .filter(|(_, row)| !row.is_empty())
-        .filter(|(id, _)| round.identities.contains_key(id))
-        .map(|(&id, row)| (id, row))
-        .collect();
-    let mut columns: BTreeMap<u32, U256> =
-        round.nodes.iter().map(|n| (n.id, U256::zero())).collect();
-    let mut assessed_weight: BTreeMap<u32, u128> = round.nodes.iter().map(|n| (n.id, 0)).collect();
+    let mut informative = Vec::with_capacity(rows.len().min(round.nodes.len()));
+    let mut scorer = 0;
+    let mut entries = 0;
+    // Both inputs are ordered by node ID. Match scorers once, retaining zero-weight
+    // nonempty rows as participants and excluding abstentions.
+    for (&id, row) in rows {
+        if row.is_empty() {
+            continue;
+        }
+        while scorer < round.nodes.len() && round.nodes[scorer].id < id {
+            scorer += 1;
+        }
+        if scorer == round.nodes.len() {
+            break;
+        }
+        if round.nodes[scorer].id != id {
+            continue;
+        }
+        informative.push(ScoringRow {
+            scorer,
+            weight: round.stake.weights.get(&id).copied().unwrap_or(0),
+            scores: row,
+            targets_start: entries,
+        });
+        entries += row.len();
+    }
+    let revealed_nodes = informative.len() as u32;
+    let has_scores = !informative.is_empty();
+    let mut totals = vec![TargetTotals::default(); round.nodes.len()];
+    // One u32 per submitted entry, not a dense matrix or an array sized by node ID.
+    // Unique u32 IDs guarantee every roster position fits in u32, including in
+    // arithmetic tests that simulate populations above the runtime admission cap.
+    let mut targets = Vec::with_capacity(entries);
     let mut total = 0u128;
-    for (&id, row) in &informative {
-        let weight = round.stake.weights.get(&id).copied().unwrap_or(0);
-        total += weight;
-        for score in *row {
-            let contribution = U256::from(weight) * U256::from(score.score);
-            *columns.entry(score.subnet_node_id).or_default() += contribution;
-            *assessed_weight.entry(score.subnet_node_id).or_default() += weight;
+    // Settlement verifies sum(stake.weights) == stake.total_weight <= u128::MAX
+    // and unique targets per row. Thus each column is bounded by
+    // u128::MAX * sum(stake.weights) <= u128::MAX^2, which fits U256 regardless
+    // of the number of assessors. Full-width scores must never be narrowed early.
+    for row in &informative {
+        total += row.weight;
+        let mut target = 0;
+        for score in row.scores {
+            // Each row's cursor only advances; gaps and omitted targets are allowed.
+            while round.nodes[target].id < score.subnet_node_id {
+                target += 1;
+            }
+            debug_assert_eq!(round.nodes[target].id, score.subnet_node_id);
+            targets.push(u32::try_from(target).expect("validated unique u32 roster"));
+            let column = &mut totals[target];
+            column.weighted_sum += U256::from(row.weight) * U256::from(score.score);
+            column.assessed_weight += row.weight;
         }
     }
-    // Every nonempty reveal is usable, regardless of turnout, identity count,
-    // or its share of the frozen voting total. Zero voting weight remains zero
-    // influence; accepting a row does not guarantee a positive emission weight.
-    let has_scores = !informative.is_empty();
-    let mut nodes = BTreeMap::new();
-    for node in &round.nodes {
-        let denominator = assessed_weight[&node.id];
-        let performance = if denominator == 0 {
-            0
-        } else {
-            (columns[&node.id] / U256::from(denominator)).as_u128()
-        };
-        nodes.insert(
-            node.id,
-            MatrixNodeResult {
-                performance,
-                has_received_assessment: denominator > 0,
-                ..Default::default()
+    let mut nodes: Vec<_> = totals
+        .iter()
+        .map(|column| MatrixNodeResult {
+            performance: if column.assessed_weight == 0 {
+                0
+            } else {
+                (column.weighted_sum / U256::from(column.assessed_weight)).as_u128()
             },
-        );
-    }
+            has_received_assessment: column.assessed_weight > 0,
+            ..Default::default()
+        })
+        .collect();
     let tau = round.parameters.accuracy_error_threshold;
     let tau_squared = U256::from(tau) * U256::from(tau);
-    for (&id, row) in &informative {
-        let scorer_weight = round.stake.weights.get(&id).copied().unwrap_or(0);
+    for row in &informative {
         let mut quality_sum = 0u128;
         let mut comparable = 0u128;
-        for score in *row {
-            let target = score.subnet_node_id;
-            let denominator = assessed_weight[&target] - scorer_weight;
+        let positions = &targets[row.targets_start..row.targets_start + row.scores.len()];
+        for (&target, score) in positions.iter().zip(row.scores) {
+            let column = &totals[target as usize];
+            let denominator = column.assessed_weight - row.weight;
             // Omitted targets supply no evidence. A scorer cannot define its own
             // reference; other nodes (including siblings) supply weighted evidence.
             if denominator == 0 {
                 continue;
             }
-            let sum = columns[&target] - U256::from(scorer_weight) * U256::from(score.score);
+            let sum = column.weighted_sum - U256::from(row.weight) * U256::from(score.score);
             let reference = (sum / U256::from(denominator)).as_u128();
             let error = score.score.abs_diff(reference);
             if error < tau {
                 // floor(Q * max(0, 1 - (error / tau)^2)), with one division.
-                // Q * tau^2 <= Q^3 fits U256; the at-most-64 quality sum fits u128.
+                // Only errors below tau <= Q are squared, even for full-width scores.
+                // Q * tau^2 <= Q^3 fits U256; a u32-sized roster's quality sum fits u128.
                 let error_squared = U256::from(error) * U256::from(error);
                 quality_sum +=
                     (U256::from(q) * (tau_squared - error_squared) / tau_squared).as_u128();
@@ -103,50 +150,42 @@ pub(crate) fn calculate<S: Get<u32>>(
         // beyond the cutoff still count in the mean; omitted/uncomparable targets
         // do not. A zero reference is meaningful, as with any weighted assessment.
         let has_accuracy_reference = comparable > 0;
-        let accuracy = if has_accuracy_reference {
+        let metrics = &mut nodes[row.scorer];
+        metrics.accuracy = if has_accuracy_reference {
             quality_sum / comparable
         } else {
             0
         };
-        let metrics = nodes.get_mut(&id).expect("submitter is a target");
-        metrics.accuracy = accuracy;
         metrics.has_accuracy_reference = has_accuracy_reference;
     }
+    // Release the row-index cache before allocating normalization scratch space.
+    drop(targets);
+    drop(informative);
+    drop(totals);
     if has_scores {
         // Being assessed enables rewards. Scoring is optional: workers have zero
         // accuracy but still contribute received performance to the reward blend.
         // An explicit zero assessment remains eligible for accuracy rewards.
-        let eligible: Vec<_> = round
-            .nodes
+        let eligible: Vec<_> = nodes
             .iter()
-            .filter(|node| {
-                node.classification.node_class == SubnetNodeClass::Active
-                    && nodes[&node.id].has_received_assessment
-            })
-            .map(|node| node.id)
+            .enumerate()
+            .filter_map(|(index, node)| node.has_received_assessment.then_some(index))
             .collect();
-        let accuracies = eligible
+        let mut values: Vec<_> = eligible
             .iter()
-            .map(|id| (*id, U256::from(nodes[id].accuracy)))
+            .map(|&index| (round.nodes[index].id, U256::from(nodes[index].accuracy)))
             .collect();
-        let performances = eligible
-            .iter()
-            .map(|id| (*id, U256::from(nodes[id].performance)))
-            .collect();
-        let a = normalize(&accuracies);
-        let p = normalize(&performances);
-        let blend = a
-            .iter()
-            .map(|(&id, &accuracy)| {
-                (
-                    id,
-                    U256::from(round.parameters.accuracy_weight) * U256::from(accuracy)
-                        + U256::from(q - round.parameters.accuracy_weight) * U256::from(p[&id]),
-                )
-            })
-            .collect();
-        for (id, weight) in normalize(&blend) {
-            nodes.get_mut(&id).expect("reward cohort exists").weight = weight;
+        let a = normalize(&values);
+        for (value, &index) in values.iter_mut().zip(&eligible) {
+            value.1 = U256::from(nodes[index].performance);
+        }
+        let p = normalize(&values);
+        for ((value, accuracy), performance) in values.iter_mut().zip(a).zip(p) {
+            value.1 = U256::from(round.parameters.accuracy_weight) * U256::from(accuracy)
+                + U256::from(q - round.parameters.accuracy_weight) * U256::from(performance);
+        }
+        for (index, weight) in eligible.into_iter().zip(normalize(&values)) {
+            nodes[index].weight = weight;
         }
     }
     MatrixResult {
@@ -156,8 +195,13 @@ pub(crate) fn calculate<S: Get<u32>>(
             MatrixOutcome::NoScores
         },
         revealed_weight: total,
-        revealed_nodes: informative.len() as u32,
-        nodes,
+        revealed_nodes,
+        nodes: round
+            .nodes
+            .iter()
+            .zip(nodes)
+            .map(|(node, metrics)| (node.id, metrics))
+            .collect(),
     }
 }
 
@@ -169,16 +213,15 @@ pub(crate) struct ReputationThresholds {
 }
 
 /// Freeze each scorer's thresholds from round evidence before any reputation
-/// updates. All Active scorers with a usable reference count equally, including
+/// updates. All scorers with a usable reference count equally, including
 /// zero accuracy, zero voting stake and siblings. Live removal state is irrelevant.
-pub(crate) fn reputation_thresholds(
-    round: &MatrixRound,
+pub(crate) fn reputation_thresholds<Hash>(
+    round: &MatrixRound<Hash>,
     result: &MatrixResult,
 ) -> BTreeMap<u32, ReputationThresholds> {
     let mut scorers: Vec<_> = round
         .nodes
         .iter()
-        .filter(|node| node.classification.node_class == SubnetNodeClass::Active)
         .filter_map(|node| {
             result
                 .nodes

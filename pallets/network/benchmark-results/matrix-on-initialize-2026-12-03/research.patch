@@ -1,0 +1,137 @@
+--- a/runtime/src/configs/common.rs
++++ b/runtime/src/configs/common.rs
+@@ -449,7 +449,7 @@
+     pub const NetworkInitialSubnetUid: u32 = 128_000;
+     pub const NetworkMaxPhysicalSubnetsUpperBound: u32 = 16;
+     pub const NetworkMaxSubnetNodesUpperBound: u32 = 512;
+-    pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = 64;
++    pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = 256;
+     pub const NetworkMaxValidatorNodesUpperBound: u32 = 512;
+     pub const NetworkMaxOverwatchNodesUpperBound: u32 = 64;
+     pub const NetworkMaxOverwatchCommitCutoffPercent: u128 = 950_000_000_000_000_000;
+--- a/pallets/network/src/benchmarking/matrix.rs
++++ b/pallets/network/src/benchmarking/matrix.rs
+@@ -182,3 +182,17 @@
+     let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+     LastNetworkUnpauseBlock::<T>::put(round.start_block - 1);
+ }
++
++/// Research-only dense, near-agreement high-limb scores exercise the quadratic
++/// branch for every comparable entry, alongside nonzero performance and gains.
++pub(super) fn close_scores<T: Config>(f: &Fixture) {
++    let q = PERCENTAGE_FACTOR_U128;
++    for id in 1..=f.active {
++        let mut scores = raw_scores::<T>(f.nodes, id);
++        for score in &mut scores {
++            score.score = u128::MAX / 2 + score.score % (q / 4);
++        }
++        MatrixRows::<T>::insert((f.subnet, f.epoch, id), scores);
++        SubnetNodeReputation::<T>::insert(f.subnet, id, 4 * q / 5);
++    }
++}
+--- a/pallets/network/src/benchmarking.rs
++++ b/pallets/network/src/benchmarking.rs
+@@ -3319,6 +3319,75 @@
+ mod benchmarks {
+     use super::*;
+ 
++    /// Research-only: full hook, including mandatory work and empty maintenance.
++    #[benchmark(extra)]
++    fn capacity_matrix_hook_dense(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
++        let n = n / 2;
++        let f = matrix::fixture::<T>(n, 0, true);
++        
++        matrix::advance::<T>(&f);
++        let block = frame_system::Pallet::<T>::block_number();
++        let charged;
++        #[block]
++        {
++            charged = Network::<T>::on_initialize(block);
++        }
++        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
++        matrix::verify::<T>(&f, false);
++    }
++
++    /// Research-only: full hook, including mandatory work and empty maintenance.
++    #[benchmark(extra)]
++    fn capacity_matrix_hook_close(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
++        let n = n / 2;
++        let f = matrix::fixture::<T>(n, 0, true);
++        matrix::close_scores::<T>(&f);
++        matrix::advance::<T>(&f);
++        let block = frame_system::Pallet::<T>::block_number();
++        let charged;
++        #[block]
++        {
++            charged = Network::<T>::on_initialize(block);
++        }
++        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
++        matrix::verify::<T>(&f, false);
++    }
++
++    /// Research-only: full hook, including mandatory work and empty maintenance.
++    #[benchmark(extra)]
++    fn capacity_matrix_hook_close_failed(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
++        let n = n / 2;
++        let f = matrix::fixture::<T>(n, 0, true);
++        matrix::close_scores::<T>(&f); TotalStake::<T>::put(u128::MAX);
++        matrix::advance::<T>(&f);
++        let block = frame_system::Pallet::<T>::block_number();
++        let charged;
++        #[block]
++        {
++            charged = Network::<T>::on_initialize(block);
++        }
++        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
++        matrix::verify::<T>(&f, true);
++    }
++
++    /// Research-only: full hook, including mandatory work and empty maintenance.
++    #[benchmark(extra)]
++    fn capacity_matrix_hook_reputation_cap(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
++        let n = n / 2;
++        let f = matrix::fixture::<T>(n, 0, true);
++        matrix::reputation_cap::<T>(&f);
++        matrix::advance::<T>(&f);
++        let block = frame_system::Pallet::<T>::block_number();
++        let charged;
++        #[block]
++        {
++            charged = Network::<T>::on_initialize(block);
++        }
++        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
++        matrix::verify::<T>(&f, false);
++    }
++
++
+     /// Research capacity only: no generated production weights are installed by these probes.
+     #[benchmark(extra)]
+     fn capacity_matrix_open(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+--- a/runtime/src/tests/matrix_capacity.rs
++++ b/runtime/src/tests/matrix_capacity.rs
+@@ -10,6 +10,7 @@
+ #[test]
+ fn matrix_signed_transaction_overhead() {
+     super::npos::ext().execute_with(|| {
++        <Network as Hooks<BlockNumber>>::integrity_test();
+         let limits = BlockWeights::get();
+         for (name, weight) in [
+             ("block", limits.max_block),
+@@ -153,7 +154,8 @@
+             );
+             let before = System::block_weight().total();
+             let subnet = 1;
+-            let nodes = n::MaxMatrixSubnetNodes::<Runtime>::get();
++            let nodes = NetworkMaxMatrixSubnetNodesUpperBound::get();
++            n::MaxMatrixSubnetNodes::<Runtime>::put(nodes);
+             n::SubnetsData::<Runtime>::insert(
+                 subnet,
+                 n::SubnetData {
+@@ -314,6 +316,7 @@
+                 let next_block = block + <Runtime as n::Config>::EpochLength::get();
+                 System::set_block_number(next_block);
+                 let charged = Network::on_initialize(next_block);
++                assert_eq!(charged, Weight::from_parts(800_734_835_000, 9_571_942));
+                 assert!(charged.all_lte(MaximumHooksWeight::get()));
+                 assert_eq!(
+                     n::MatrixResults::<Runtime>::get(subnet, 0).unwrap().outcome,

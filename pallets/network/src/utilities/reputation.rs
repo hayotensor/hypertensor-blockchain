@@ -18,7 +18,7 @@
 // final change before leaving that node's settlement branch.
 
 use super::*;
-use frame_support::{pallet_prelude::DispatchError, weights::Weight};
+use frame_support::weights::Weight;
 
 impl<T: Config> Pallet<T> {
     pub fn get_reputation_factors_for_epoch(
@@ -30,35 +30,30 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn increase_subnet_reputation(subnet_id: u32, factor_1: u128, factor_2: u128) {
-        SubnetReputation::<T>::try_mutate(
-            subnet_id,
-            |n: &mut u128| -> Result<u128, DispatchError> {
-                let prev_reputation = *n;
-                *n = Self::increase_rep(*n, factor_1, Some(factor_2));
-                Self::deposit_event(Event::SubnetReputationUpdate {
-                    subnet_id,
-                    prev_reputation,
-                    new_reputation: *n,
-                });
-                Ok(*n)
-            },
-        );
+        let previous = SubnetReputation::<T>::get(subnet_id);
+        let current = Self::increase_rep(previous, factor_1, Some(factor_2));
+        Self::persist_subnet_reputation_change(subnet_id, previous, current);
     }
 
     pub fn decrease_subnet_reputation(subnet_id: u32, factor_1: u128, factor_2: Option<u128>) {
-        SubnetReputation::<T>::try_mutate(
+        let previous = SubnetReputation::<T>::get(subnet_id);
+        let current = Self::decrease_rep(previous, factor_1, factor_2);
+        Self::persist_subnet_reputation_change(subnet_id, previous, current);
+    }
+
+    /// Persist a completed calculation without another read. Capped, floored and
+    /// rounded no-ops produce neither a write nor an event, including when the
+    /// previous value came from the storage default rather than an existing key.
+    fn persist_subnet_reputation_change(subnet_id: u32, previous: u128, current: u128) {
+        if previous == current {
+            return;
+        }
+        SubnetReputation::<T>::insert(subnet_id, current);
+        Self::deposit_event(Event::SubnetReputationUpdate {
             subnet_id,
-            |n: &mut u128| -> Result<u128, DispatchError> {
-                let prev_reputation = *n;
-                *n = Self::decrease_rep(*n, factor_1, factor_2);
-                Self::deposit_event(Event::SubnetReputationUpdate {
-                    subnet_id,
-                    prev_reputation,
-                    new_reputation: *n,
-                });
-                Ok(*n)
-            },
-        );
+            prev_reputation: previous,
+            new_reputation: current,
+        });
     }
 
     /// Persist one completed node calculation, without re-reading its reputation.

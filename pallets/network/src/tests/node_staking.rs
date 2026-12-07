@@ -80,7 +80,7 @@ fn election_does_not_lock_stake_and_settlement_slashes_the_remaining_balance_onc
 
         set_block_to_subnet_slot_epoch(subnet_epoch + 1, subnet_id);
         let settle = || {
-            Network::emission_settlement_step(&mut WeightMeter::new(), subnet_epoch + 1, subnet_id)
+            Network::attestation_settlement_step(&mut WeightMeter::new(), subnet_epoch + 1, subnet_id)
         };
         settle();
         assert_eq!(NodeSubnetStake::<Test>::get(node_id, subnet_id), 0);

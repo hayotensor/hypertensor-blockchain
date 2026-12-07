@@ -37,24 +37,11 @@ impl<T: Config> Pallet<T> {
             MatrixReputationLimits::<T>::get().contains(&reputation),
             Error::<T>::MatrixReputationOutOfBounds
         );
-        let epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        let cooldown =
-            SubnetOwnerFactorCooldownEpochs::<T>::get().max(MIN_OWNER_FACTOR_COOLDOWN_EPOCHS);
-        let effective_subnet_epoch = epoch
-            .checked_add(cooldown)
-            .ok_or(Error::<T>::InvalidValues)?;
-        let mut schedule = SubnetMatrixReputation::<T>::get(subnet_id);
-        schedule.current = schedule.for_epoch(epoch);
-        schedule.pending = Some(PendingMatrixReputation {
-            effective_subnet_epoch,
-            reputation,
-        });
-        SubnetMatrixReputation::<T>::insert(subnet_id, schedule);
-        Self::deposit_event(Event::MatrixReputationUpdateScheduled {
+        SubnetMatrixReputation::<T>::insert(subnet_id, reputation);
+        Self::deposit_event(Event::MatrixReputationUpdated {
             subnet_id,
             owner,
             reputation,
-            effective_subnet_epoch,
         });
         Ok(())
     }
@@ -183,6 +170,13 @@ impl<T: Config> Pallet<T> {
         if Self::is_matrix_subnet(subnet_id) {
             return MatrixConfig::<T>::get().validator_node_count_decay;
         }
+        Self::get_attestation_validator_node_count_decay_for_epoch(subnet_id, subnet_epoch)
+    }
+
+    pub(crate) fn get_attestation_validator_node_count_decay_for_epoch(
+        subnet_id: u32,
+        subnet_epoch: u32,
+    ) -> u128 {
         Self::effective_u128_value_for_epoch(
             ConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
             PendingConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
@@ -197,6 +191,13 @@ impl<T: Config> Pallet<T> {
         if Self::is_matrix_subnet(subnet_id) {
             return MatrixConfig::<T>::get().validator_stake_weight_power;
         }
+        Self::get_attestation_validator_stake_weight_power_for_epoch(subnet_id, subnet_epoch)
+    }
+
+    pub(crate) fn get_attestation_validator_stake_weight_power_for_epoch(
+        subnet_id: u32,
+        subnet_epoch: u32,
+    ) -> u128 {
         Self::effective_u128_value_for_epoch(
             ConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
             PendingConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
@@ -551,6 +552,10 @@ impl<T: Config> Pallet<T> {
         );
 
         ensure!(
+            Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation),
+            Error::<T>::InvalidConsensusMechanism
+        );
+        ensure!(
             value >= MinProbationRounds::<T>::get() && value <= MaxProbationRounds::<T>::get(),
             Error::<T>::InvalidProbationRounds
         );
@@ -778,9 +783,14 @@ impl<T: Config> Pallet<T> {
             Error::<T>::DelegateStakePercentageUpdateTooSoon
         );
 
-        let current_rate = PendingSubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id)
-            .map(|pending| pending.value)
-            .unwrap_or_else(|| SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id));
+        let is_matrix = Self::is_matrix_subnet(subnet_id);
+        let current_rate = if is_matrix {
+            SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id)
+        } else {
+            PendingSubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id)
+                .map(|pending| pending.value)
+                .unwrap_or_else(|| SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id))
+        };
         let max_change = MaxSubnetDelegateStakeRewardsPercentageChange::<T>::get();
 
         ensure!(
@@ -794,6 +804,18 @@ impl<T: Config> Pallet<T> {
                 && value <= Self::percentage_factor_as_u128(),
             Error::<T>::InvalidDelegateStakePercentage
         );
+
+        // Open Matrix rounds retain their snapshot; future rounds read this value.
+        if is_matrix {
+            SubnetDelegateStakeRewardsPercentage::<T>::insert(subnet_id, value);
+            LastSubnetDelegateStakeRewardsUpdate::<T>::insert(subnet_id, block);
+            Self::deposit_event(Event::MatrixDelegateStakeRewardsPercentageUpdated {
+                subnet_id,
+                owner: coldkey,
+                value,
+            });
+            return Ok(());
+        }
 
         let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
         let effective_subnet_epoch =
@@ -1288,6 +1310,17 @@ impl<T: Config> Pallet<T> {
             Error::<T>::MinSubnetNodeReputation
         );
 
+        // Open Matrix rounds retain their snapshot; future rounds read this value.
+        if Self::is_matrix_subnet(subnet_id) {
+            MinSubnetNodeReputation::<T>::insert(subnet_id, value);
+            Self::deposit_event(Event::MatrixMinSubnetNodeReputationUpdated {
+                subnet_id,
+                owner: coldkey,
+                value,
+            });
+            return Ok(());
+        }
+
         let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
         Self::prepare_pending_owner_u128_update(
             current_subnet_epoch,
@@ -1332,6 +1365,17 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidPercent
         );
 
+        // Open Matrix rounds retain their snapshot; future rounds read this value.
+        if Self::is_matrix_subnet(subnet_id) {
+            SubnetNodeMinWeightDecreaseReputationThreshold::<T>::insert(subnet_id, value);
+            Self::deposit_event(Event::MatrixMinWeightReputationThresholdUpdated {
+                subnet_id,
+                owner: coldkey,
+                value,
+            });
+            return Ok(());
+        }
+
         let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
         Self::prepare_pending_owner_u128_update(
             current_subnet_epoch,
@@ -1375,15 +1419,18 @@ impl<T: Config> Pallet<T> {
 
         ensure!(updates.has_update(), Error::<T>::InvalidValues);
 
-        // Inclusion/service factors are shared. Attestation participation and proposer
+        let mechanism = SubnetsData::<T>::get(subnet_id).map(|subnet| subnet.consensus_mechanism);
+
+        // Matrix uses accuracy-based gains. Inclusion gains and Attestation participation
         // penalties have no Matrix meaning, so reject even a mixed update atomically.
-        if updates.non_attestor_decrease.is_some()
+        if updates.included_increase.is_some()
+            || updates.non_attestor_decrease.is_some()
             || updates.non_consensus_attestor_decrease.is_some()
             || updates.validator_absent_decrease.is_some()
             || updates.validator_non_consensus_decrease.is_some()
         {
             ensure!(
-                Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation),
+                mechanism == Some(ConsensusMechanism::Attestation),
                 Error::<T>::InvalidConsensusMechanism
             );
         }
@@ -1416,6 +1463,23 @@ impl<T: Config> Pallet<T> {
             updates.validator_non_consensus_decrease,
             Error::<T>::InvalidValidatorNonConsensusSubnetNodeReputationFactor,
         )?;
+
+        if mechanism == Some(ConsensusMechanism::Matrix) {
+            let mut factors = SubnetMatrixServiceReputationFactors::<T>::get(subnet_id);
+            if let Some(value) = updates.absent_decrease {
+                factors.absent_decrease = value;
+            }
+            if let Some(value) = updates.below_min_weight_decrease {
+                factors.below_min_weight_decrease = value;
+            }
+            SubnetMatrixServiceReputationFactors::<T>::insert(subnet_id, factors);
+            Self::deposit_event(Event::MatrixServiceReputationFactorsUpdated {
+                subnet_id,
+                owner: coldkey,
+                factors,
+            });
+            return Ok(());
+        }
 
         let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
         let mut schedule = SubnetReputationFactorSchedules::<T>::get(subnet_id);

@@ -1,0 +1,459 @@
+Pallet: "pallet_network", Extrinsic: "commit_matrix_scores", Lowest values: [], Highest values: [], Steps: 2, Repeat: 50
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:1 w:0)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:0)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:1 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeValidatorId` (r:1 w:0)
+Proof: `Network::SubnetNodeValidatorId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeIdHotkey` (r:1 w:0)
+Proof: `Network::SubnetNodeIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorIdHotkey` (r:1 w:0)
+Proof: `Network::ValidatorIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `Network::MatrixCommitments` (r:1 w:1)
+Proof: `Network::MatrixCommitments` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::ExecutionPhase` (r:1 w:0)
+Proof: `System::ExecutionPhase` (`max_values`: Some(1), `max_size`: Some(5), added: 500, mode: `MaxEncodedLen`)
+Storage: `System::EventCount` (r:1 w:1)
+Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Events` (r:1 w:1)
+Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    204.2
+              µs
+
+Reads = 16
+Writes = 3
+Recorded proof Size = 14331
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    204.2
+              µs
+
+Reads = 16
+Writes = 3
+Recorded proof Size = 14331
+
+Pallet: "pallet_network", Extrinsic: "commit_matrix_scores_override", Lowest values: [], Highest values: [], Steps: 2, Repeat: 50
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:1 w:0)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:0)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:1 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeValidatorId` (r:1 w:0)
+Proof: `Network::SubnetNodeValidatorId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeIdHotkey` (r:1 w:0)
+Proof: `Network::SubnetNodeIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `Network::MatrixCommitments` (r:1 w:1)
+Proof: `Network::MatrixCommitments` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::ExecutionPhase` (r:1 w:0)
+Proof: `System::ExecutionPhase` (`max_values`: Some(1), `max_size`: Some(5), added: 500, mode: `MaxEncodedLen`)
+Storage: `System::EventCount` (r:1 w:1)
+Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Events` (r:1 w:1)
+Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    200.5
+              µs
+
+Reads = 15
+Writes = 3
+Recorded proof Size = 13524
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    200.5
+              µs
+
+Reads = 15
+Writes = 3
+Recorded proof Size = 13524
+
+Pallet: "pallet_network", Extrinsic: "commit_matrix_scores_repeated", Lowest values: [], Highest values: [], Steps: 2, Repeat: 50
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:1 w:0)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:0)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:1 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeValidatorId` (r:1 w:0)
+Proof: `Network::SubnetNodeValidatorId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeIdHotkey` (r:1 w:0)
+Proof: `Network::SubnetNodeIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorIdHotkey` (r:1 w:0)
+Proof: `Network::ValidatorIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `Network::MatrixCommitments` (r:1 w:0)
+Proof: `Network::MatrixCommitments` (`max_values`: None, `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    189.9
+              µs
+
+Reads = 13
+Writes = 0
+Recorded proof Size = 14346
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    189.9
+              µs
+
+Reads = 13
+Writes = 0
+Recorded proof Size = 14346
+
+Pallet: "pallet_network", Extrinsic: "reveal_matrix_scores", Lowest values: [], Highest values: [], Steps: 2, Repeat: 50
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:1 w:0)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:0)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:1 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeValidatorId` (r:1 w:0)
+Proof: `Network::SubnetNodeValidatorId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeIdHotkey` (r:1 w:0)
+Proof: `Network::SubnetNodeIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorIdHotkey` (r:1 w:0)
+Proof: `Network::ValidatorIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `Network::MatrixRows` (r:1 w:1)
+Proof: `Network::MatrixRows` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixCommitments` (r:1 w:0)
+Proof: `Network::MatrixCommitments` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::ExecutionPhase` (r:1 w:0)
+Proof: `System::ExecutionPhase` (`max_values`: Some(1), `max_size`: Some(5), added: 500, mode: `MaxEncodedLen`)
+Storage: `System::EventCount` (r:1 w:1)
+Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Events` (r:1 w:1)
+Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    228.8
+              µs
+
+Reads = 17
+Writes = 3
+Recorded proof Size = 15098
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    228.8
+              µs
+
+Reads = 17
+Writes = 3
+Recorded proof Size = 15098
+
+Pallet: "pallet_network", Extrinsic: "reveal_matrix_scores_override", Lowest values: [], Highest values: [], Steps: 2, Repeat: 50
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:1 w:0)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:0)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:1 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeValidatorId` (r:1 w:0)
+Proof: `Network::SubnetNodeValidatorId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeIdHotkey` (r:1 w:0)
+Proof: `Network::SubnetNodeIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `Network::MatrixRows` (r:1 w:1)
+Proof: `Network::MatrixRows` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixCommitments` (r:1 w:0)
+Proof: `Network::MatrixCommitments` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::ExecutionPhase` (r:1 w:0)
+Proof: `System::ExecutionPhase` (`max_values`: Some(1), `max_size`: Some(5), added: 500, mode: `MaxEncodedLen`)
+Storage: `System::EventCount` (r:1 w:1)
+Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Events` (r:1 w:1)
+Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    242.7
+              µs
+
+Reads = 16
+Writes = 3
+Recorded proof Size = 14291
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    242.7
+              µs
+
+Reads = 16
+Writes = 3
+Recorded proof Size = 14291
+
+Pallet: "pallet_network", Extrinsic: "reveal_matrix_scores_repeated", Lowest values: [], Highest values: [], Steps: 2, Repeat: 50
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:1 w:0)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:0)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:1 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeValidatorId` (r:1 w:0)
+Proof: `Network::SubnetNodeValidatorId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeIdHotkey` (r:1 w:0)
+Proof: `Network::SubnetNodeIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorIdHotkey` (r:1 w:0)
+Proof: `Network::ValidatorIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `Network::MatrixRows` (r:1 w:0)
+Proof: `Network::MatrixRows` (`max_values`: None, `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    222.1
+              µs
+
+Reads = 13
+Writes = 0
+Recorded proof Size = 14224
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    222.1
+              µs
+
+Reads = 13
+Writes = 0
+Recorded proof Size = 14224
+
+Pallet: "pallet_network", Extrinsic: "reveal_matrix_scores_mismatch", Lowest values: [], Highest values: [], Steps: 2, Repeat: 50
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:1 w:0)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:0)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:1 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeValidatorId` (r:1 w:0)
+Proof: `Network::SubnetNodeValidatorId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeIdHotkey` (r:1 w:0)
+Proof: `Network::SubnetNodeIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorIdHotkey` (r:1 w:0)
+Proof: `Network::ValidatorIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `Network::MatrixRows` (r:1 w:0)
+Proof: `Network::MatrixRows` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixCommitments` (r:1 w:0)
+Proof: `Network::MatrixCommitments` (`max_values`: None, `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    235.6
+              µs
+
+Reads = 14
+Writes = 0
+Recorded proof Size = 15074
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    235.6
+              µs
+
+Reads = 14
+Writes = 0
+Recorded proof Size = 15074
+
+Pallet: "pallet_network", Extrinsic: "reveal_matrix_scores_invalid", Lowest values: [], Highest values: [], Steps: 2, Repeat: 50
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:1 w:0)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:0)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:1 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeValidatorId` (r:1 w:0)
+Proof: `Network::SubnetNodeValidatorId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeIdHotkey` (r:1 w:0)
+Proof: `Network::SubnetNodeIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorIdHotkey` (r:1 w:0)
+Proof: `Network::ValidatorIdHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `Network::MatrixRows` (r:1 w:0)
+Proof: `Network::MatrixRows` (`max_values`: None, `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    227.9
+              µs
+
+Reads = 13
+Writes = 0
+Recorded proof Size = 14186
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    227.9
+              µs
+
+Reads = 13
+Writes = 0
+Recorded proof Size = 14186
+
+Created file: "/home/bob/hypertensor-blockchain-matrix/pallets/network/benchmark-results/matrix-snapshot-identities-2026-12-06/before-2/submissions/weights.rs"

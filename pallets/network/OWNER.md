@@ -50,7 +50,18 @@ This protects both parties from accidental transfers. Until the pending owner ac
 
 ### Node Registration and Queue Settings
 
-Owners can configure how nodes enter and progress through the subnet. These controls include the registration queue duration, queue immunity period, target node registrations per epoch, maximum queued registrations (`MaxRegisteredNodes`), churn limits, and churn multipliers. `MaxRegisteredNodes` caps the active subnet's registration-queue length; the independent network `MaxAttestationSubnetNodes` (default 256) and `MaxMatrixSubnetNodes` (default 64) values cap admitted Probation and Active nodes according to the subnet’s permanent consensus mechanism. Both mechanisms share `MinSubnetNodes` (default 3). Only the supermajority collective can update these through `set_subnet_node_limits(min, max_attestation, max_matrix)`, or change either maximum independently with `set_max_attestation_subnet_nodes(value)` and `set_max_matrix_subnet_nodes(value)`. Lowered caps prevent further admissions without evicting existing nodes.
+Owners can configure how nodes enter and progress through the subnet. These controls include the registration queue duration, queue immunity period, target node registrations per epoch, maximum queued registrations (`MaxRegisteredNodes`), churn limits, and churn multipliers. `MaxRegisteredNodes` caps an active Attestation subnet's registration queue; the independent network `MaxAttestationSubnetNodes` (default 256) and `MaxMatrixSubnetNodes` (default 128) values cap admitted nodes according to the subnet’s permanent consensus mechanism. Both mechanisms share `MinSubnetNodes` (default 3). Only the supermajority collective can update these through `set_subnet_node_limits(min, max_attestation, max_matrix)`, or change either maximum independently with `set_max_attestation_subnet_nodes(value)` and `set_max_matrix_subnet_nodes(value)`. Lowering a cap does not itself evict existing nodes; registration is blocked while the admitted population exceeds the cap.
+
+Matrix admits new nodes immediately while capacity is available. They can score,
+receive scores, and earn rewards from the next subnet epoch. Matrix has no queue,
+probation, or promotion; queue duration, queue immunity, and admission churn controls
+apply to Attestation. Bootstrap nodes in either mechanism are fully admitted during
+subnet registration. When an active Matrix subnet is exactly full, registration
+replaces the nonimmune live node with the lowest final weight from the previous
+subnet epoch; tied weights remove the lowest node ID. Missing/cancelled results
+or no eligible candidate reject registration. Recorded zero weights, including
+`NoScores` results, tie by ID. Replacement and registration are atomic, and the
+departing node retains its stake for withdrawal.
 
 Together, these settings shape how quickly the subnet admits new nodes, how much protection queued nodes receive before evaluation, and how much turnover the subnet allows. They help owners balance growth, stability, and competition among node operators.
 
@@ -71,7 +82,7 @@ withdrawal from an existing node must leave at least the subnet minimum, while t
 need to be rechecked when stake is reduced. Updating either limit changes future checks immediately
 but does not rebalance or remove existing node stake.
 
-Owners can also adjust the delegate stake reward percentage. This setting controls how subnet rewards are split between delegate stakers and other subnet reward recipients. A change is limited by the configured absolute-change bound and block-based update period, and is scheduled for the next subnet epoch rather than changing the current round's snapshotted policy.
+Owners can also adjust the delegate stake reward percentage. This setting controls how subnet rewards are split between delegate stakers and other subnet reward recipients. A change is limited by the configured absolute-change bound and block-based update period. Matrix writes the current value immediately for future round snapshots; Attestation schedules it for the next subnet epoch. Open rounds retain their snapshotted percentage.
 
 ### Bootnode Management
 
@@ -79,22 +90,40 @@ Owners manage the subnet's official bootnodes. Bootnodes are network entry point
 
 The owner can update bootnodes directly and can also grant or remove bootnode management access for other accounts. This lets an operator team maintain networking details without handing over full subnet ownership.
 
+### Matrix Node Removal Immunity
+
+The owner calls `owner_set_matrix_node_immunity_epochs(subnet_id, value)` to set
+Matrix immunity from automatic node removal. The default is 10 eligible subnet
+epochs, with inclusive runtime limits of 1–100. The setting writes immediately to
+`SubnetMatrixNodeImmunityEpochs` and emits `MatrixNodeImmunityEpochsUpdated`.
+Existing rounds retain their frozen immunity decisions; later rounds use the new
+duration for existing and new nodes. Registration replacement honors the current
+round's protection too; when no round exists, it uses the current owner setting.
+Attestation rejects this call.
+
+A node's window starts with its first eligible consensus epoch; bootstrap nodes
+start at the subnet's first consensus epoch. Ordinary subnet epochs count,
+including paused epochs. Immune nodes keep scoring, earning rewards, and updating
+reputation, including recovery below the removal threshold. Voluntary exits and
+collective removal override immunity. Raising immunity does not restore a node
+already quarantined.
+
 ### Node Reputation and Classification Policy
 
 Owners can tune several reputation and classification parameters that affect how subnet nodes progress and are evaluated. These include the required qualifying probation rounds, the minimum reputation required for subnet nodes, and reputation thresholds related to node weight decreases.
 
-These controls allow subnet owners to define how strict or permissive their subnet is toward node performance. `owner_update_probation_rounds` schedules `ProbationRounds` (default 2) for the next subnet epoch; each elected round snapshots its own value. Minimum node reputation and the minimum-weight decrease threshold are also scheduled for the next subnet epoch. Probation counts qualifying inclusions rather than elapsed epochs, and promotion additionally requires full reputation.
+These controls allow subnet owners to define how strict or permissive their subnet is toward node performance. For Attestation, `owner_update_probation_rounds` schedules `ProbationRounds` (default 2) for the next subnet epoch; minimum node reputation and the minimum-weight decrease threshold are also scheduled. Matrix updates minimum node reputation and the minimum-weight decrease threshold immediately. It has no probation or promotion; `owner_update_probation_rounds` rejects Matrix subnets. Both mechanisms preserve each open round's snapshot. Attestation probation counts qualifying inclusions rather than elapsed epochs, and promotion additionally requires full reputation.
 
 ### Reputation Factors
 
 Owners can update subnet reputation factors. These factors determine how node reputation changes in response to behavior such as being absent, being included, falling below weight expectations, failing to attest, or participating outside consensus.
 
-Inclusion, service-absence, and below-minimum-weight factors apply to both mechanisms.
-Non-attestor, non-consensus-attestor, missing-proposer, and rejected-proposer factors
-apply only to Attestation. Matrix owners cannot set those fields, including in a
+Service-absence and below-minimum-weight factors apply to both mechanisms.
+Inclusion recovery, non-attestor, non-consensus-attestor, missing-proposer, and
+rejected-proposer factors apply only to Attestation. Matrix owners cannot set those fields, including in a
 mixed update. Attestation owners cannot call `owner_set_matrix_reputation`.
 
-Reputation factors are a core part of subnet quality control. They define the incentives and penalties that shape long-term node behavior. Updates are bounded and scheduled after at least one subnet epoch through `SubnetOwnerFactorCooldownEpochs`.
+Reputation factors are a core part of subnet quality control. They define the incentives and penalties that shape long-term node behavior. Attestation updates are bounded and scheduled after at least one subnet epoch through `SubnetOwnerFactorCooldownEpochs`. Matrix service factors update immediately in `SubnetMatrixServiceReputationFactors`, and `owner_set_matrix_reputation` writes the current bounded accuracy policy directly to `SubnetMatrixReputation`. Open Matrix rounds keep their existing snapshots.
 
 The proposal-derived factors `included_increase`, `absent_decrease`,
 `below_min_weight_decrease`, and `non_attestor_decrease` take effect only for an accepted proposal

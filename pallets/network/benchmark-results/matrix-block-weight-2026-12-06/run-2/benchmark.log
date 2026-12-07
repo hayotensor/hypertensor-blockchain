@@ -1,0 +1,663 @@
+Pallet: "pallet_network", Extrinsic: "matrix_slot_dense", Lowest values: [256], Highest values: [257], Steps: 2, Repeat: 20
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingOverwatchSettlement` (r:1 w:0)
+Proof: `Network::PendingOverwatchSettlement` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::OverwatchEpochStartBlock` (r:1 w:0)
+Proof: `Network::OverwatchEpochStartBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::ActiveOverwatchEpochLengthMultiplier` (r:1 w:0)
+Proof: `Network::ActiveOverwatchEpochLengthMultiplier` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SlotAssignment` (r:1 w:0)
+Proof: `Network::SlotAssignment` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:2)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:2 w:1)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRows` (r:129 w:0)
+Proof: `Network::MatrixRows` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::FinalSubnetEmissionWeights` (r:1 w:0)
+Proof: `Network::FinalSubnetEmissionWeights` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetRewardCapacitor` (r:1 w:1)
+Proof: `Network::SubnetRewardCapacitor` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetRewardCapacitorReleasePercentage` (r:1 w:0)
+Proof: `Network::SubnetRewardCapacitorReleasePercentage` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeReputation` (r:128 w:0)
+Proof: `Network::SubnetNodeReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetReputation` (r:1 w:0)
+Proof: `Network::SubnetReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetOwner` (r:1 w:0)
+Proof: `Network::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Balances::TotalIssuance` (r:1 w:1)
+Proof: `Balances::TotalIssuance` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:1 w:1)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::ExecutionPhase` (r:1 w:0)
+Proof: `System::ExecutionPhase` (`max_values`: Some(1), `max_size`: Some(5), added: 500, mode: `MaxEncodedLen`)
+Storage: `System::EventCount` (r:1 w:1)
+Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Events` (r:1 w:1)
+Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorsData` (r:128 w:0)
+Proof: `Network::ValidatorsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeCirculatingShares` (r:128 w:0)
+Proof: `Network::ValidatorDelegateStakeCirculatingShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegatePoolGeneration` (r:128 w:0)
+Proof: `Network::ValidatorDelegatePoolGeneration` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeBalance` (r:128 w:128)
+Proof: `Network::ValidatorDelegateStakeBalance` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeShares` (r:128 w:0)
+Proof: `Network::ValidatorDelegateStakeShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalValidatorDelegateStakeBalance` (r:1 w:1)
+Proof: `Network::TotalValidatorDelegateStakeBalance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::DelegateAccountStake` (r:128 w:128)
+Proof: `Network::DelegateAccountStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalAccountDelegateStake` (r:1 w:1)
+Proof: `Network::TotalAccountDelegateStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeSubnetStake` (r:128 w:128)
+Proof: `Network::NodeSubnetStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetStake` (r:1 w:1)
+Proof: `Network::TotalSubnetStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalStake` (r:1 w:1)
+Proof: `Network::TotalStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeCirculatingShares` (r:1 w:0)
+Proof: `Network::TotalSubnetDelegateStakeCirculatingShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeBalance` (r:1 w:1)
+Proof: `Network::TotalSubnetDelegateStakeBalance` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeShares` (r:1 w:0)
+Proof: `Network::TotalSubnetDelegateStakeShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalDelegateStake` (r:1 w:1)
+Proof: `Network::TotalDelegateStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeSmoothingAlpha` (r:1 w:0)
+Proof: `Network::SubnetDelegateStakeSmoothingAlpha` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeEmas` (r:1 w:1)
+Proof: `Network::SubnetDelegateStakeEmas` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixConfig` (r:1 w:0)
+Proof: `Network::MatrixConfig` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixReputationLimits` (r:1 w:0)
+Proof: `Network::MatrixReputationLimits` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixReputation` (r:1 w:0)
+Proof: `Network::SubnetMatrixReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetOwnerPercentage` (r:1 w:0)
+Proof: `Network::SubnetOwnerPercentage` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeRewardsPercentage` (r:1 w:0)
+Proof: `Network::SubnetDelegateStakeRewardsPercentage` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::InConsensusSubnetReputationFactor` (r:1 w:0)
+Proof: `Network::InConsensusSubnetReputationFactor` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MinSubnetNodes` (r:1 w:0)
+Proof: `Network::MinSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixNodeImmunityEpochs` (r:1 w:0)
+Proof: `Network::SubnetMatrixNodeImmunityEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MinSubnetNodeReputation` (r:1 w:0)
+Proof: `Network::MinSubnetNodeReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeMinWeightDecreaseReputationThreshold` (r:1 w:0)
+Proof: `Network::SubnetNodeMinWeightDecreaseReputationThreshold` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixServiceReputationFactors` (r:1 w:0)
+Proof: `Network::SubnetMatrixServiceReputationFactors` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:129 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorNodeDelegateStakeWeights` (r:128 w:0)
+Proof: `Network::ValidatorNodeDelegateStakeWeights` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeRegistrationsThisEpoch` (r:1 w:1)
+Proof: `Network::NodeRegistrationsThisEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TargetNodeRegistrationsPerEpoch` (r:1 w:0)
+Proof: `Network::TargetNodeRegistrationsPerEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::CurrentNodeBurnRate` (r:1 w:1)
+Proof: `Network::CurrentNodeBurnRate` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeBurnRateAlpha` (r:1 w:0)
+Proof: `Network::NodeBurnRateAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MaxNodeBurnRate` (r:1 w:0)
+Proof: `Network::MaxNodeBurnRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MinNodeBurnRate` (r:1 w:0)
+Proof: `Network::MinNodeBurnRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MaxSwapQueueCallsPerBlock` (r:1 w:0)
+Proof: `Network::MaxSwapQueueCallsPerBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SwapQueueCount` (r:1 w:0)
+Proof: `Network::SwapQueueCount` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixResults` (r:0 w:1)
+Proof: `Network::MatrixResults` (`max_values`: None, `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    44700
+    + n        0
+              µs
+
+Reads = 1462 + (0 * n)
+Writes = 402 + (0 * n)
+Recorded proof Size = 560427 + (0 * n)
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Data points distribution:
+    n   mean µs  sigma µs       %
+  256     15990     198.9    1.2%
+  257     15880     322.8    2.0%
+
+Quality and confidence:
+param     error
+n         126.4
+
+Model:
+Time ~=    45040
+    + n        0
+              µs
+
+Reads = 1462 + (0 * n)
+Writes = 402 + (0 * n)
+Recorded proof Size = 560427 + (0 * n)
+
+Pallet: "pallet_network", Extrinsic: "matrix_slot_close_scores", Lowest values: [256], Highest values: [257], Steps: 2, Repeat: 20
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingOverwatchSettlement` (r:1 w:0)
+Proof: `Network::PendingOverwatchSettlement` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::OverwatchEpochStartBlock` (r:1 w:0)
+Proof: `Network::OverwatchEpochStartBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::ActiveOverwatchEpochLengthMultiplier` (r:1 w:0)
+Proof: `Network::ActiveOverwatchEpochLengthMultiplier` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SlotAssignment` (r:1 w:0)
+Proof: `Network::SlotAssignment` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:2)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:2 w:1)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRows` (r:129 w:0)
+Proof: `Network::MatrixRows` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::FinalSubnetEmissionWeights` (r:1 w:0)
+Proof: `Network::FinalSubnetEmissionWeights` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetRewardCapacitor` (r:1 w:1)
+Proof: `Network::SubnetRewardCapacitor` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetRewardCapacitorReleasePercentage` (r:1 w:0)
+Proof: `Network::SubnetRewardCapacitorReleasePercentage` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeReputation` (r:128 w:128)
+Proof: `Network::SubnetNodeReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::ExecutionPhase` (r:1 w:0)
+Proof: `System::ExecutionPhase` (`max_values`: Some(1), `max_size`: Some(5), added: 500, mode: `MaxEncodedLen`)
+Storage: `System::EventCount` (r:1 w:1)
+Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Events` (r:1 w:1)
+Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetReputation` (r:1 w:0)
+Proof: `Network::SubnetReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetOwner` (r:1 w:0)
+Proof: `Network::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Balances::TotalIssuance` (r:1 w:1)
+Proof: `Balances::TotalIssuance` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:1 w:1)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `Network::ValidatorsData` (r:128 w:0)
+Proof: `Network::ValidatorsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeCirculatingShares` (r:128 w:0)
+Proof: `Network::ValidatorDelegateStakeCirculatingShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegatePoolGeneration` (r:128 w:0)
+Proof: `Network::ValidatorDelegatePoolGeneration` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeBalance` (r:128 w:128)
+Proof: `Network::ValidatorDelegateStakeBalance` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeShares` (r:128 w:0)
+Proof: `Network::ValidatorDelegateStakeShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalValidatorDelegateStakeBalance` (r:1 w:1)
+Proof: `Network::TotalValidatorDelegateStakeBalance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::DelegateAccountStake` (r:128 w:128)
+Proof: `Network::DelegateAccountStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalAccountDelegateStake` (r:1 w:1)
+Proof: `Network::TotalAccountDelegateStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeSubnetStake` (r:128 w:128)
+Proof: `Network::NodeSubnetStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetStake` (r:1 w:1)
+Proof: `Network::TotalSubnetStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalStake` (r:1 w:1)
+Proof: `Network::TotalStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeCirculatingShares` (r:1 w:0)
+Proof: `Network::TotalSubnetDelegateStakeCirculatingShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeBalance` (r:1 w:1)
+Proof: `Network::TotalSubnetDelegateStakeBalance` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeShares` (r:1 w:0)
+Proof: `Network::TotalSubnetDelegateStakeShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalDelegateStake` (r:1 w:1)
+Proof: `Network::TotalDelegateStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeSmoothingAlpha` (r:1 w:0)
+Proof: `Network::SubnetDelegateStakeSmoothingAlpha` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeEmas` (r:1 w:1)
+Proof: `Network::SubnetDelegateStakeEmas` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixConfig` (r:1 w:0)
+Proof: `Network::MatrixConfig` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixReputationLimits` (r:1 w:0)
+Proof: `Network::MatrixReputationLimits` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixReputation` (r:1 w:0)
+Proof: `Network::SubnetMatrixReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetOwnerPercentage` (r:1 w:0)
+Proof: `Network::SubnetOwnerPercentage` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeRewardsPercentage` (r:1 w:0)
+Proof: `Network::SubnetDelegateStakeRewardsPercentage` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::InConsensusSubnetReputationFactor` (r:1 w:0)
+Proof: `Network::InConsensusSubnetReputationFactor` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MinSubnetNodes` (r:1 w:0)
+Proof: `Network::MinSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixNodeImmunityEpochs` (r:1 w:0)
+Proof: `Network::SubnetMatrixNodeImmunityEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MinSubnetNodeReputation` (r:1 w:0)
+Proof: `Network::MinSubnetNodeReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeMinWeightDecreaseReputationThreshold` (r:1 w:0)
+Proof: `Network::SubnetNodeMinWeightDecreaseReputationThreshold` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixServiceReputationFactors` (r:1 w:0)
+Proof: `Network::SubnetMatrixServiceReputationFactors` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:129 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorNodeDelegateStakeWeights` (r:128 w:0)
+Proof: `Network::ValidatorNodeDelegateStakeWeights` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeRegistrationsThisEpoch` (r:1 w:1)
+Proof: `Network::NodeRegistrationsThisEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TargetNodeRegistrationsPerEpoch` (r:1 w:0)
+Proof: `Network::TargetNodeRegistrationsPerEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::CurrentNodeBurnRate` (r:1 w:1)
+Proof: `Network::CurrentNodeBurnRate` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeBurnRateAlpha` (r:1 w:0)
+Proof: `Network::NodeBurnRateAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MaxNodeBurnRate` (r:1 w:0)
+Proof: `Network::MaxNodeBurnRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MinNodeBurnRate` (r:1 w:0)
+Proof: `Network::MinNodeBurnRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MaxSwapQueueCallsPerBlock` (r:1 w:0)
+Proof: `Network::MaxSwapQueueCallsPerBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SwapQueueCount` (r:1 w:0)
+Proof: `Network::SwapQueueCount` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixResults` (r:0 w:1)
+Proof: `Network::MatrixResults` (`max_values`: None, `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    72000
+    + n        0
+              µs
+
+Reads = 1462 + (0 * n)
+Writes = 530 + (0 * n)
+Recorded proof Size = 560427 + (0 * n)
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Data points distribution:
+    n   mean µs  sigma µs       %
+  256     22620     725.4    3.2%
+  257     22440     822.1    3.6%
+
+Quality and confidence:
+param     error
+n         365.4
+
+Model:
+Time ~=    68990
+    + n        0
+              µs
+
+Reads = 1462 + (0 * n)
+Writes = 530 + (0 * n)
+Recorded proof Size = 560427 + (0 * n)
+
+Pallet: "pallet_network", Extrinsic: "matrix_slot_failed_credits", Lowest values: [256], Highest values: [257], Steps: 2, Repeat: 20
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingOverwatchSettlement` (r:1 w:0)
+Proof: `Network::PendingOverwatchSettlement` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::OverwatchEpochStartBlock` (r:1 w:0)
+Proof: `Network::OverwatchEpochStartBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::ActiveOverwatchEpochLengthMultiplier` (r:1 w:0)
+Proof: `Network::ActiveOverwatchEpochLengthMultiplier` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SlotAssignment` (r:1 w:0)
+Proof: `Network::SlotAssignment` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:2)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:2 w:1)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRows` (r:129 w:0)
+Proof: `Network::MatrixRows` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::FinalSubnetEmissionWeights` (r:1 w:0)
+Proof: `Network::FinalSubnetEmissionWeights` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetRewardCapacitor` (r:1 w:1)
+Proof: `Network::SubnetRewardCapacitor` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetRewardCapacitorReleasePercentage` (r:1 w:0)
+Proof: `Network::SubnetRewardCapacitorReleasePercentage` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeReputation` (r:128 w:128)
+Proof: `Network::SubnetNodeReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::ExecutionPhase` (r:1 w:0)
+Proof: `System::ExecutionPhase` (`max_values`: Some(1), `max_size`: Some(5), added: 500, mode: `MaxEncodedLen`)
+Storage: `System::EventCount` (r:1 w:1)
+Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Events` (r:1 w:1)
+Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetReputation` (r:1 w:0)
+Proof: `Network::SubnetReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetOwner` (r:1 w:0)
+Proof: `Network::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Balances::TotalIssuance` (r:1 w:1)
+Proof: `Balances::TotalIssuance` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:1 w:1)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `Network::ValidatorsData` (r:128 w:0)
+Proof: `Network::ValidatorsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeCirculatingShares` (r:128 w:0)
+Proof: `Network::ValidatorDelegateStakeCirculatingShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegatePoolGeneration` (r:128 w:0)
+Proof: `Network::ValidatorDelegatePoolGeneration` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeBalance` (r:128 w:0)
+Proof: `Network::ValidatorDelegateStakeBalance` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeShares` (r:128 w:0)
+Proof: `Network::ValidatorDelegateStakeShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalValidatorDelegateStakeBalance` (r:1 w:0)
+Proof: `Network::TotalValidatorDelegateStakeBalance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::DelegateAccountStake` (r:128 w:0)
+Proof: `Network::DelegateAccountStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalAccountDelegateStake` (r:1 w:0)
+Proof: `Network::TotalAccountDelegateStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeSubnetStake` (r:128 w:0)
+Proof: `Network::NodeSubnetStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetStake` (r:1 w:0)
+Proof: `Network::TotalSubnetStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalStake` (r:1 w:0)
+Proof: `Network::TotalStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeCirculatingShares` (r:1 w:0)
+Proof: `Network::TotalSubnetDelegateStakeCirculatingShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeBalance` (r:1 w:1)
+Proof: `Network::TotalSubnetDelegateStakeBalance` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeShares` (r:1 w:0)
+Proof: `Network::TotalSubnetDelegateStakeShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalDelegateStake` (r:1 w:1)
+Proof: `Network::TotalDelegateStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeSmoothingAlpha` (r:1 w:0)
+Proof: `Network::SubnetDelegateStakeSmoothingAlpha` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeEmas` (r:1 w:1)
+Proof: `Network::SubnetDelegateStakeEmas` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingConsensusOperationsQueue` (r:1 w:1)
+Proof: `Network::PendingConsensusOperationsQueue` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixConfig` (r:1 w:0)
+Proof: `Network::MatrixConfig` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixReputationLimits` (r:1 w:0)
+Proof: `Network::MatrixReputationLimits` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixReputation` (r:1 w:0)
+Proof: `Network::SubnetMatrixReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetOwnerPercentage` (r:1 w:0)
+Proof: `Network::SubnetOwnerPercentage` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeRewardsPercentage` (r:1 w:0)
+Proof: `Network::SubnetDelegateStakeRewardsPercentage` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::InConsensusSubnetReputationFactor` (r:1 w:0)
+Proof: `Network::InConsensusSubnetReputationFactor` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MinSubnetNodes` (r:1 w:0)
+Proof: `Network::MinSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixNodeImmunityEpochs` (r:1 w:0)
+Proof: `Network::SubnetMatrixNodeImmunityEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MinSubnetNodeReputation` (r:1 w:0)
+Proof: `Network::MinSubnetNodeReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeMinWeightDecreaseReputationThreshold` (r:1 w:0)
+Proof: `Network::SubnetNodeMinWeightDecreaseReputationThreshold` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixServiceReputationFactors` (r:1 w:0)
+Proof: `Network::SubnetMatrixServiceReputationFactors` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:129 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorNodeDelegateStakeWeights` (r:128 w:0)
+Proof: `Network::ValidatorNodeDelegateStakeWeights` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeRegistrationsThisEpoch` (r:1 w:1)
+Proof: `Network::NodeRegistrationsThisEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TargetNodeRegistrationsPerEpoch` (r:1 w:0)
+Proof: `Network::TargetNodeRegistrationsPerEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::CurrentNodeBurnRate` (r:1 w:1)
+Proof: `Network::CurrentNodeBurnRate` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeBurnRateAlpha` (r:1 w:0)
+Proof: `Network::NodeBurnRateAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MaxNodeBurnRate` (r:1 w:0)
+Proof: `Network::MaxNodeBurnRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MinNodeBurnRate` (r:1 w:0)
+Proof: `Network::MinNodeBurnRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MaxSwapQueueCallsPerBlock` (r:1 w:0)
+Proof: `Network::MaxSwapQueueCallsPerBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SwapQueueCount` (r:1 w:0)
+Proof: `Network::SwapQueueCount` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixResults` (r:0 w:1)
+Proof: `Network::MatrixResults` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingConsensusOperations` (r:0 w:128)
+Proof: `Network::PendingConsensusOperations` (`max_values`: None, `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=        0
+    + n     2477
+              µs
+
+Reads = 1463 + (0 * n)
+Writes = 271 + (0 * n)
+Recorded proof Size = 560427 + (0 * n)
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Data points distribution:
+    n   mean µs  sigma µs       %
+  256     21590     476.6    2.2%
+  257     24100     127.7    0.5%
+
+Quality and confidence:
+param     error
+n         1.161
+
+Model:
+Time ~=    20870
+    + n     7.73
+              µs
+
+Reads = 1463 + (0 * n)
+Writes = 271 + (0 * n)
+Recorded proof Size = 560427 + (0 * n)
+
+Pallet: "pallet_network", Extrinsic: "matrix_slot_reputation_cap", Lowest values: [256], Highest values: [257], Steps: 2, Repeat: 20
+Raw Storage Info
+========
+Storage: `Network::NetworkPaused` (r:1 w:0)
+Proof: `Network::NetworkPaused` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingOverwatchSettlement` (r:1 w:0)
+Proof: `Network::PendingOverwatchSettlement` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::OverwatchEpochStartBlock` (r:1 w:0)
+Proof: `Network::OverwatchEpochStartBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::ActiveOverwatchEpochLengthMultiplier` (r:1 w:0)
+Proof: `Network::ActiveOverwatchEpochLengthMultiplier` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SlotAssignment` (r:1 w:0)
+Proof: `Network::SlotAssignment` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetsData` (r:1 w:0)
+Proof: `Network::SubnetsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ConsensusRoundSettlementStatus` (r:1 w:2)
+Proof: `Network::ConsensusRoundSettlementStatus` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRounds` (r:2 w:1)
+Proof: `Network::MatrixRounds` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::LastNetworkUnpauseBlock` (r:1 w:0)
+Proof: `Network::LastNetworkUnpauseBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixRows` (r:129 w:0)
+Proof: `Network::MatrixRows` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::FinalSubnetEmissionWeights` (r:1 w:0)
+Proof: `Network::FinalSubnetEmissionWeights` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetRewardCapacitor` (r:1 w:1)
+Proof: `Network::SubnetRewardCapacitor` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetRewardCapacitorReleasePercentage` (r:1 w:0)
+Proof: `Network::SubnetRewardCapacitorReleasePercentage` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::PendingAdmittedNodeRemovals` (r:1 w:0)
+Proof: `Network::PendingAdmittedNodeRemovals` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeReputation` (r:128 w:128)
+Proof: `Network::SubnetNodeReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `System::Number` (r:1 w:0)
+Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::ExecutionPhase` (r:1 w:0)
+Proof: `System::ExecutionPhase` (`max_values`: Some(1), `max_size`: Some(5), added: 500, mode: `MaxEncodedLen`)
+Storage: `System::EventCount` (r:1 w:1)
+Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Events` (r:1 w:1)
+Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetOwner` (r:1 w:0)
+Proof: `Network::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Balances::TotalIssuance` (r:1 w:1)
+Proof: `Balances::TotalIssuance` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:1 w:1)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `Network::ValidatorsData` (r:128 w:0)
+Proof: `Network::ValidatorsData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeCirculatingShares` (r:128 w:0)
+Proof: `Network::ValidatorDelegateStakeCirculatingShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegatePoolGeneration` (r:128 w:0)
+Proof: `Network::ValidatorDelegatePoolGeneration` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeBalance` (r:128 w:128)
+Proof: `Network::ValidatorDelegateStakeBalance` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorDelegateStakeShares` (r:128 w:0)
+Proof: `Network::ValidatorDelegateStakeShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalValidatorDelegateStakeBalance` (r:1 w:1)
+Proof: `Network::TotalValidatorDelegateStakeBalance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::DelegateAccountStake` (r:128 w:128)
+Proof: `Network::DelegateAccountStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalAccountDelegateStake` (r:1 w:1)
+Proof: `Network::TotalAccountDelegateStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeSubnetStake` (r:128 w:128)
+Proof: `Network::NodeSubnetStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetStake` (r:1 w:1)
+Proof: `Network::TotalSubnetStake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalStake` (r:1 w:1)
+Proof: `Network::TotalStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeCirculatingShares` (r:1 w:0)
+Proof: `Network::TotalSubnetDelegateStakeCirculatingShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeBalance` (r:1 w:1)
+Proof: `Network::TotalSubnetDelegateStakeBalance` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalSubnetDelegateStakeShares` (r:1 w:0)
+Proof: `Network::TotalSubnetDelegateStakeShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TotalDelegateStake` (r:1 w:1)
+Proof: `Network::TotalDelegateStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeSmoothingAlpha` (r:1 w:0)
+Proof: `Network::SubnetDelegateStakeSmoothingAlpha` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeEmas` (r:1 w:1)
+Proof: `Network::SubnetDelegateStakeEmas` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixConfig` (r:1 w:0)
+Proof: `Network::MatrixConfig` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixReputationLimits` (r:1 w:0)
+Proof: `Network::MatrixReputationLimits` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixReputation` (r:1 w:0)
+Proof: `Network::SubnetMatrixReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetOwnerPercentage` (r:1 w:0)
+Proof: `Network::SubnetOwnerPercentage` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetDelegateStakeRewardsPercentage` (r:1 w:0)
+Proof: `Network::SubnetDelegateStakeRewardsPercentage` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::InConsensusSubnetReputationFactor` (r:1 w:0)
+Proof: `Network::InConsensusSubnetReputationFactor` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MinSubnetNodes` (r:1 w:0)
+Proof: `Network::MinSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixNodeImmunityEpochs` (r:1 w:0)
+Proof: `Network::SubnetMatrixNodeImmunityEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MinSubnetNodeReputation` (r:1 w:0)
+Proof: `Network::MinSubnetNodeReputation` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodeMinWeightDecreaseReputationThreshold` (r:1 w:0)
+Proof: `Network::SubnetNodeMinWeightDecreaseReputationThreshold` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetMatrixServiceReputationFactors` (r:1 w:0)
+Proof: `Network::SubnetMatrixServiceReputationFactors` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetNodesData` (r:129 w:0)
+Proof: `Network::SubnetNodesData` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::ValidatorNodeDelegateStakeWeights` (r:128 w:0)
+Proof: `Network::ValidatorNodeDelegateStakeWeights` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::SubnetSlot` (r:1 w:0)
+Proof: `Network::SubnetSlot` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeRegistrationsThisEpoch` (r:1 w:1)
+Proof: `Network::NodeRegistrationsThisEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::TargetNodeRegistrationsPerEpoch` (r:1 w:0)
+Proof: `Network::TargetNodeRegistrationsPerEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::CurrentNodeBurnRate` (r:1 w:1)
+Proof: `Network::CurrentNodeBurnRate` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::NodeBurnRateAlpha` (r:1 w:0)
+Proof: `Network::NodeBurnRateAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+Storage: `Network::MaxNodeBurnRate` (r:1 w:0)
+Proof: `Network::MaxNodeBurnRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MinNodeBurnRate` (r:1 w:0)
+Proof: `Network::MinNodeBurnRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MaxSwapQueueCallsPerBlock` (r:1 w:0)
+Proof: `Network::MaxSwapQueueCallsPerBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::SwapQueueCount` (r:1 w:0)
+Proof: `Network::SwapQueueCount` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `Network::MatrixResults` (r:0 w:1)
+Proof: `Network::MatrixResults` (`max_values`: None, `max_size`: None, mode: `Measured`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=        0
+    + n     1437
+              µs
+
+Reads = 1461 + (0 * n)
+Writes = 530 + (0 * n)
+Recorded proof Size = 560427 + (0 * n)
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Data points distribution:
+    n   mean µs  sigma µs       %
+  256     20090     245.7    1.2%
+  257     21340     603.6    2.8%
+
+Quality and confidence:
+param     error
+n         0.692
+
+Model:
+Time ~=    19500
+    + n    4.719
+              µs
+
+Reads = 1461 + (0 * n)
+Writes = 530 + (0 * n)
+Recorded proof Size = 560427 + (0 * n)
+
+Created file: "/home/bob/hypertensor-blockchain-matrix/pallets/network/benchmark-results/matrix-block-weight-2026-12-06/run-2/weights.rs"

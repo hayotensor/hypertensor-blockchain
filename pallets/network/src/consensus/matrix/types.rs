@@ -7,6 +7,45 @@ use scale_info::TypeInfo;
 pub type MatrixScores<T> =
     BoundedVec<SubnetNodeConsensusData, <T as Config>::MaxMatrixSubnetNodesUpperBound>;
 
+/// Only the service-reputation factors consumed by Matrix settlement.
+#[derive(Encode, Decode, DecodeWithMemTracking, Clone, Copy, PartialEq, Eq, Debug, TypeInfo)]
+pub struct MatrixServiceReputationFactors {
+    pub absent_decrease: u128,
+    pub below_min_weight_decrease: u128,
+}
+
+impl From<SubnetReputationFactors> for MatrixServiceReputationFactors {
+    fn from(factors: SubnetReputationFactors) -> Self {
+        Self {
+            absent_decrease: factors.absent_decrease,
+            below_min_weight_decrease: factors.below_min_weight_decrease,
+        }
+    }
+}
+
+impl Default for MatrixServiceReputationFactors {
+    fn default() -> Self {
+        SubnetReputationFactors::default().into()
+    }
+}
+
+/// Immutable reward and service-reputation policy for one Matrix round.
+/// Voting transformations remain in MatrixParameters; accuracy policy in MatrixReputation.
+#[derive(
+    Default, Encode, Decode, DecodeWithMemTracking, Clone, Copy, PartialEq, Eq, Debug, TypeInfo,
+)]
+pub struct MatrixPolicySnapshot {
+    pub subnet_owner_percentage: u128,
+    pub subnet_delegate_stake_rewards_percentage: u128,
+    pub in_consensus_subnet_reputation_factor: u128,
+    pub min_subnet_nodes: u32,
+    /// Number of eligible subnet epochs protected from automatic removal.
+    pub node_immunity_epochs: u32,
+    pub min_subnet_node_reputation: u128,
+    pub min_weight_decrease_reputation_threshold: u128,
+    pub reputation_factors: MatrixServiceReputationFactors,
+}
+
 #[derive(Encode, Decode, DecodeWithMemTracking, Clone, Copy, PartialEq, Eq, Debug, TypeInfo)]
 pub struct MatrixParameters {
     pub accuracy_weight: u128,
@@ -40,36 +79,49 @@ impl MatrixParameters {
     }
 }
 
+/// A Matrix participant has one admitted state; the round freezes only its identity.
 #[derive(Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo)]
-pub struct MatrixRound {
+pub struct MatrixNode {
+    pub id: u32,
+    pub validator_id: u32,
+}
+
+#[derive(Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo)]
+pub struct MatrixRound<Hash> {
     pub start_block: u32,
     pub reveal_block: u32,
     pub end_block: u32,
-    pub nodes: Vec<SubnetNode>,
-    /// Eligible scorer node ID -> owning validator ID, for authorization and stake allocation.
-    /// The number of distinct validator IDs imposes no Matrix consensus requirement.
-    pub identities: BTreeMap<u32, u32>,
+    /// Sorted, unique roster: the authority for participant IDs and validator ownership.
+    pub nodes: Vec<MatrixNode>,
+    /// Hash of the SCALE-encoded, sorted `nodes`, computed once when this round
+    /// opens. Off-chain commitments and on-chain reveals use this frozen value.
+    pub roster_hash: Hash,
+    /// Protection frozen at round opening. These nodes still score, earn and update reputation.
+    pub immune_nodes: BTreeSet<u32>,
     pub stake: ConsensusAttestorWeightSnapshot,
-    pub policy: ConsensusPolicySnapshot,
+    pub policy: MatrixPolicySnapshot,
     pub parameters: MatrixParameters,
     /// Owner policy after collective bounds, frozen independently of the algorithm.
     pub reputation: MatrixReputation,
 }
 
-impl MatrixRound {
-    /// Partial, sorted target lists use absolute Q18 scores. Empty means abstention;
+impl<Hash> MatrixRound<Hash> {
+    /// Find a participant in the immutable, node-ID-sorted roster, including zero-weight nodes.
+    pub(crate) fn node(&self, id: u32) -> Option<&MatrixNode> {
+        self.nodes
+            .binary_search_by_key(&id, |node| node.id)
+            .ok()
+            .map(|index| &self.nodes[index])
+    }
+
+    /// Partial, sorted target lists accept the full u128 score range. Empty means abstention;
     /// an explicit zero is an assessment. Both reveal and settlement use this contract.
     pub(crate) fn valid_scores(&self, scorer: u32, scores: &[SubnetNodeConsensusData]) -> bool {
         scores
             .windows(2)
             .all(|pair| pair[0].subnet_node_id < pair[1].subnet_node_id)
             && scores.iter().all(|score| {
-                score.subnet_node_id != scorer
-                    && score.score <= PERCENTAGE_FACTOR_U128
-                    && self
-                        .nodes
-                        .binary_search_by_key(&score.subnet_node_id, |n| n.id)
-                        .is_ok()
+                score.subnet_node_id != scorer && self.node(score.subnet_node_id).is_some()
             })
     }
 }

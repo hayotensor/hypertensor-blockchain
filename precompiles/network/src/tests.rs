@@ -19,7 +19,7 @@ fn manifest_covers_every_native_extrinsic_and_only_signed_calls_have_selectors()
             .map(|c| c["index"].as_u64().unwrap())
             .collect()
     );
-    assert_eq!(entries.len(), 158);
+    assert_eq!(entries.len(), 159);
     let mut implemented = 0;
     for e in &entries {
         let marker = format!("#[pallet::call_index({})]", e["index"]);
@@ -51,7 +51,7 @@ fn manifest_covers_every_native_extrinsic_and_only_signed_calls_have_selectors()
             assert!(e.get("signature").is_none());
         }
     }
-    assert_eq!(implemented, 73);
+    assert_eq!(implemented, 74);
 }
 
 #[test]
@@ -238,8 +238,6 @@ fn matrix_reputation_abi_preserves_all_owner_fields_and_bounds_stay_native() {
         reputationAccuracyTolerance: 3,
         maxReputationDecrease: 4,
         maxReputationIncrease: 5,
-        performanceThreshold: 6,
-        probationPromotionReputation: 7,
     };
     assert_eq!(
         convert::matrix_reputation(&reputation),
@@ -249,8 +247,6 @@ fn matrix_reputation_abi_preserves_all_owner_fields_and_bounds_stay_native() {
             reputation_accuracy_tolerance: 3,
             max_reputation_decrease: 4,
             max_reputation_increase: 5,
-            performance_threshold: 6,
-            probation_promotion_reputation: 7,
         }
     );
     let call = abi::ISubnets::ISubnetsCalls::ownerSetMatrixReputation(
@@ -260,6 +256,7 @@ fn matrix_reputation_abi_preserves_all_owner_fields_and_bounds_stay_native() {
         },
     );
     let encoded = call.abi_encode();
+    assert_eq!(encoded.len(), 4 + 6 * 32); // Selector, subnet ID and five policy fields.
     let decoded = abi::ISubnets::ISubnetsCalls::abi_decode(&encoded).unwrap();
     assert_eq!(decoded, call);
     let entries: Vec<serde_json::Value> =

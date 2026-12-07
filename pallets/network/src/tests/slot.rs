@@ -1,6 +1,6 @@
 use super::mock::*;
 use crate::tests::test_utils::*;
-use crate::ConsensusPolicySnapshot;
+use crate::AttestationPolicySnapshot;
 use crate::{
     AccountSubnetDelegateStakeShares, CurrentOverwatchEpoch, DefaultOverwatchSubnetWeight,
     EffectiveOverwatchSignal, FinalSubnetEmissionWeights, LastFinalizedOverwatchEpoch,
@@ -94,7 +94,7 @@ fn seed_exact_prior_election_with_eligible_nodes(subnet_id: u32, epoch: u32, eli
                     .map(|validator_id| (subnet_node_id, validator_id))
             })
             .collect();
-        let weights = Network::snapshot_consensus_attestor_weights(
+        let weights = Network::snapshot_consensus_voting_weights(
             subnet_id,
             &round.policy,
             &round.eligible_validator_identity_ids,
@@ -1052,7 +1052,7 @@ fn calculate_rewards_clamps_corrupt_snapshot_percentages() {
         let invalid_percentage = percentage_factor.checked_add(1).unwrap();
         let overall_rewards = u128::MAX;
         let issuance_before = Balances::total_issuance();
-        let mut policy = ConsensusPolicySnapshot {
+        let mut policy = AttestationPolicySnapshot {
             subnet_owner_percentage: percentage_factor / 2,
             subnet_delegate_stake_rewards_percentage: percentage_factor / 4,
             ..Default::default()
@@ -1162,7 +1162,7 @@ fn calculate_rewards_preserves_valid_splits_and_rounding() {
                 },
             ),
         ] {
-            let policy = ConsensusPolicySnapshot {
+            let policy = AttestationPolicySnapshot {
                 subnet_owner_percentage: owner,
                 subnet_delegate_stake_rewards_percentage: delegate,
                 ..Default::default()
@@ -1182,7 +1182,7 @@ fn calculate_rewards_conserves_budget_for_boundary_inputs() {
             for emission in rates {
                 for owner in rates {
                     for delegate in rates {
-                        let policy = ConsensusPolicySnapshot {
+                        let policy = AttestationPolicySnapshot {
                             subnet_owner_percentage: owner,
                             subnet_delegate_stake_rewards_percentage: delegate,
                             ..Default::default()

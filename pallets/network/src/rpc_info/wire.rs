@@ -119,7 +119,7 @@ fn rpc_identity<T: Config>(value: IdentityData<T>) -> rpc::IdentityInfo {
     }
 }
 
-fn rpc_consensus_policy(value: ConsensusPolicySnapshot) -> rpc::ConsensusPolicyInfo {
+fn rpc_attestation_policy(value: AttestationPolicySnapshot) -> rpc::ConsensusPolicyInfo {
     rpc::ConsensusPolicyInfo {
         min_attestation_percentage: value.min_attestation_percentage.into(),
         super_majority_attestation_ratio: value.super_majority_attestation_ratio.into(),
@@ -190,6 +190,7 @@ impl<T: Config> Pallet<T> {
             min_stake: value.min_stake.into(),
             max_stake: value.max_stake.into(),
             queue_immunity_epochs: value.queue_immunity_epochs,
+            matrix_node_immunity_epochs: value.matrix_node_immunity_epochs,
             pending_queue_immunity_epochs: value.pending_queue_immunity_epochs.map(|pending| {
                 rpc::PendingValueUpdate {
                     value: pending.value,
@@ -608,7 +609,7 @@ impl<T: Config> Pallet<T> {
             elected_subnet_node_id: round.validator_subnet_node_id,
             elected_validator_id: round.validator_id,
             election_candidates,
-            policy: rpc_consensus_policy(round.policy),
+            policy: rpc_attestation_policy(round.policy),
             proposal,
         }))
     }

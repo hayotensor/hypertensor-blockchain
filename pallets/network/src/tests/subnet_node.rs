@@ -4594,7 +4594,7 @@ fn test_handle_node_queue_consensus_only_removes_nodes_present_in_queue() {
         let super_majority_threshold = Network::percentage_factor_as_u128();
 
         let missing_node_consensus = ConsensusSubmissionData::<Test> {
-            policy: Network::consensus_policy_snapshot(subnet_id, 1),
+            policy: Network::attestation_policy_snapshot(subnet_id, 1),
             validator_subnet_node_id: 0,
             validator_node_stake_balance: 0,
             validator_epoch_progress: 0,
@@ -4636,7 +4636,7 @@ fn test_handle_node_queue_consensus_only_removes_nodes_present_in_queue() {
         )));
 
         let queued_node_consensus = ConsensusSubmissionData::<Test> {
-            policy: Network::consensus_policy_snapshot(subnet_id, 1),
+            policy: Network::attestation_policy_snapshot(subnet_id, 1),
             validator_subnet_node_id: 0,
             validator_node_stake_balance: 0,
             validator_epoch_progress: 0,

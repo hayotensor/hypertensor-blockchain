@@ -397,7 +397,7 @@ impl<T: Config> Pallet<T> {
 
         // Both consensus mechanisms use the same admitted-node minimum.
         let minimum_nodes = MinSubnetNodes::<T>::get();
-        // In registration, this equals total electable nodes.
+        // Matrix has no electable-node count; admitted membership is authoritative.
         if TotalAdmittedSubnetNodes::<T>::get(subnet_id) < minimum_nodes {
             return (false, Some(SubnetRemovalReason::MinSubnetNodes));
         }

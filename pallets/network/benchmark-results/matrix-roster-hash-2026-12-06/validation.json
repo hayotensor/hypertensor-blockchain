@@ -1,0 +1,18 @@
+{
+  "test_results": {
+    "matrix-tests.log": [
+      "test result: ok. 142 passed; 0 failed; 1 ignored; 0 measured; 1280 filtered out; finished in 18.78s"
+    ],
+    "pallet-tests.log": [
+      "test result: ok. 1421 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 132.26s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ],
+    "runtime-tests.log": [
+      "test result: ok. 88 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 109.70s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "installed_weights_reproduce": true,
+  "final_optimized_runtime_built": true
+}

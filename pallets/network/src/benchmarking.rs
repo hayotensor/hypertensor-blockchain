@@ -33,7 +33,7 @@ use crate::Pallet as Network;
 use crate::*;
 use frame_benchmarking::v2::*;
 use frame_support::{
-    assert_noop, assert_ok,
+    assert_err, assert_noop, assert_ok,
     pallet_prelude::{DispatchError, Zero},
     traits::{EnsureOrigin, Get, OnInitialize, UnfilteredDispatchable},
     weights::{Weight, WeightMeter},
@@ -2712,7 +2712,7 @@ fn prepare_accepted_queue_mutations<T: Config>(
     );
 
     let consensus_submission_data = ConsensusSubmissionData::<T> {
-        policy: ConsensusPolicySnapshot::default(),
+        policy: AttestationPolicySnapshot::default(),
         validator_subnet_node_id: 0,
         validator_node_stake_balance: 0,
         validator_epoch_progress: 0,
@@ -2791,7 +2791,7 @@ fn prepare_alternate_emission_step<T: Config>(
     let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, validator_subnet_node_id)
         .expect("benchmark proposer has a validator identity");
 
-    let mut policy = Network::<T>::consensus_policy_snapshot(subnet_id, previous_subnet_epoch);
+    let mut policy = Network::<T>::attestation_policy_snapshot(subnet_id, previous_subnet_epoch);
     policy.min_attestation_percentage = percentage;
     policy.super_majority_attestation_ratio = percentage;
     policy.validator_identity_attestation_percentage = percentage;
@@ -2836,7 +2836,7 @@ fn prepare_alternate_emission_step<T: Config>(
         },
     );
 
-    let snapshot = Network::<T>::snapshot_consensus_attestor_weights(
+    let snapshot = Network::<T>::snapshot_consensus_voting_weights(
         subnet_id,
         &policy,
         &eligible_validator_identity_ids,
@@ -3319,29 +3319,306 @@ fn node_metadata_update_fixture<T: Config>(queued: bool, create: bool) -> (u32, 
 mod benchmarks {
     use super::*;
 
+    /// Complete Matrix hook, including mechanism selection and empty maintenance.
+    /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+    #[benchmark(extra)]
+    fn matrix_slot_dense(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::advance::<T>(&f);
+        let block = frame_system::Pallet::<T>::block_number();
+        let charged;
+        #[block]
+        {
+            charged = Network::<T>::on_initialize(block);
+        }
+        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
+        matrix::verify::<T>(&f, false);
+    }
+
+    /// Complete Matrix hook, including mechanism selection and empty maintenance.
+    /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+    #[benchmark(extra)]
+    fn matrix_slot_close_scores(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::close_scores::<T>(&f);
+        matrix::advance::<T>(&f);
+        let block = frame_system::Pallet::<T>::block_number();
+        let charged;
+        #[block]
+        {
+            charged = Network::<T>::on_initialize(block);
+        }
+        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
+        matrix::verify::<T>(&f, false);
+    }
+
+    /// Complete Matrix hook, including mechanism selection and empty maintenance.
+    /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+    #[benchmark(extra)]
+    fn matrix_slot_failed_credits(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::close_scores::<T>(&f);
+        TotalStake::<T>::put(u128::MAX);
+        matrix::advance::<T>(&f);
+        let block = frame_system::Pallet::<T>::block_number();
+        let charged;
+        #[block]
+        {
+            charged = Network::<T>::on_initialize(block);
+        }
+        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
+        matrix::verify::<T>(&f, true);
+    }
+
+    /// Complete Matrix hook, including mechanism selection and empty maintenance.
+    /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+    #[benchmark(extra)]
+    fn matrix_slot_reputation_cap(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::reputation_cap::<T>(&f);
+        matrix::advance::<T>(&f);
+        let block = frame_system::Pallet::<T>::block_number();
+        let charged;
+        #[block]
+        {
+            charged = Network::<T>::on_initialize(block);
+        }
+        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
+        matrix::verify::<T>(&f, false);
+    }
+
+    /// Inspect Matrix policy reads independently of roster and voting-weight snapshots.
+    #[benchmark(extra)]
+    fn snapshot_matrix_policy() {
+        let f = matrix::fixture::<T>(4, false);
+        let expected = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap().policy;
+        let policy;
+        #[block]
+        {
+            policy = Network::<T>::matrix_policy_snapshot(f.subnet);
+        }
+        assert_eq!(policy, expected);
+    }
+
+    /// Inspect Attestation policy reads separately from Matrix policy construction.
+    #[benchmark(extra)]
+    fn snapshot_attestation_policy() {
+        let subnet = capacity::promotion_elected_fixture::<T>(4, false);
+        let epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet);
+        Network::<T>::elect_validator(subnet, epoch);
+        let expected = SubnetElectedValidator::<T>::get(subnet, epoch)
+            .unwrap()
+            .policy;
+        let policy;
+        #[block]
+        {
+            policy = Network::<T>::attestation_policy_snapshot(subnet, epoch);
+        }
+        assert_eq!(policy, expected);
+    }
+
+    /// Fixed worst-case submission weights cover the runtime Matrix ceiling,
+    /// independently of Attestation weights and settlement benchmarks.
+    #[benchmark]
+    fn commit_matrix_scores() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        MatrixCommitments::<T>::remove((f.subnet, f.epoch, 1));
+        let commitment = T::Hashing::hash(&[27; 32]);
+        #[extrinsic_call]
+        _(RawOrigin::Signed(hotkey), f.subnet, f.epoch, 1, commitment);
+        assert_eq!(
+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+            Some(commitment)
+        );
+    }
+
+    #[benchmark(extra)]
+    fn commit_matrix_scores_override() {
+        let (f, hotkey) = matrix::submission::<T>(true);
+        MatrixCommitments::<T>::remove((f.subnet, f.epoch, 1));
+        let commitment = T::Hashing::hash(&[27; 32]);
+        #[extrinsic_call]
+        commit_matrix_scores(RawOrigin::Signed(hotkey), f.subnet, f.epoch, 1, commitment);
+        assert_eq!(
+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+            Some(commitment)
+        );
+    }
+
+    #[benchmark(extra)]
+    fn commit_matrix_scores_repeated() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let expected = MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)).unwrap();
+        #[block]
+        {
+            assert_err!(
+                Network::<T>::commit_matrix_scores(
+                    RawOrigin::Signed(hotkey).into(),
+                    f.subnet,
+                    f.epoch,
+                    1,
+                    T::Hash::default(),
+                ),
+                Error::<T>::AlreadyCommitted
+            );
+        }
+        assert_eq!(
+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+            Some(expected)
+        );
+    }
+
+    #[benchmark]
+    fn reveal_matrix_scores() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let scores = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        let expected = scores.clone();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(hotkey),
+            f.subnet,
+            f.epoch,
+            1,
+            scores,
+            [27; 32],
+        );
+        assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+    }
+
+    #[benchmark(extra)]
+    fn reveal_matrix_scores_override() {
+        let (f, hotkey) = matrix::submission::<T>(true);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let scores = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        let expected = scores.clone();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[extrinsic_call]
+        reveal_matrix_scores(
+            RawOrigin::Signed(hotkey),
+            f.subnet,
+            f.epoch,
+            1,
+            scores,
+            [27; 32],
+        );
+        assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+    }
+
+    #[benchmark(extra)]
+    fn reveal_matrix_scores_repeated() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let scores = MatrixRows::<T>::get((f.subnet, f.epoch, 1)).unwrap();
+        let expected = scores.clone();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[block]
+        {
+            assert_err!(
+                Network::<T>::reveal_matrix_scores(
+                    RawOrigin::Signed(hotkey).into(),
+                    f.subnet,
+                    f.epoch,
+                    1,
+                    scores,
+                    [27; 32],
+                ),
+                Error::<T>::AlreadyRevealed
+            );
+        }
+        assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+    }
+
+    /// A mismatched commitment rejects only after validating and hashing the
+    /// entire roster and dense row. It must not be cheaper to charge than success.
+    #[benchmark(extra)]
+    fn reveal_matrix_scores_mismatch() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let scores = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[block]
+        {
+            assert_err!(
+                Network::<T>::reveal_matrix_scores(
+                    RawOrigin::Signed(hotkey).into(),
+                    f.subnet,
+                    f.epoch,
+                    1,
+                    scores,
+                    [28; 32],
+                ),
+                Error::<T>::RevealMismatch
+            );
+        }
+        assert!(!MatrixRows::<T>::contains_key((f.subnet, f.epoch, 1)));
+    }
+
+    /// Maximum decodable row: sorted valid peers followed by one missing target.
+    /// This traverses all entries before rejecting, including the 128th entry.
+    #[benchmark(extra)]
+    fn reveal_matrix_scores_invalid() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let mut scores = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        scores
+            .try_push(SubnetNodeConsensusData {
+                subnet_node_id: f.nodes + 1,
+                score: u128::MAX,
+            })
+            .unwrap();
+        assert_eq!(
+            scores.len(),
+            T::MaxMatrixSubnetNodesUpperBound::get() as usize
+        );
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[block]
+        {
+            assert_err!(
+                Network::<T>::reveal_matrix_scores(
+                    RawOrigin::Signed(hotkey).into(),
+                    f.subnet,
+                    f.epoch,
+                    1,
+                    scores,
+                    [27; 32],
+                ),
+                Error::<T>::InvalidMatrixScores
+            );
+        }
+        assert!(!MatrixRows::<T>::contains_key((f.subnet, f.epoch, 1)));
+    }
+
     /// Research capacity only: no generated production weights are installed by these probes.
     #[benchmark(extra)]
     fn capacity_matrix_open(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, false);
+        let f = matrix::fixture::<T>(n, false);
         MatrixRounds::<T>::remove(f.subnet, f.epoch);
         #[block]
         {
             Network::<T>::open_matrix_round(f.subnet, f.epoch);
         }
-        assert_eq!(
-            MatrixRounds::<T>::get(f.subnet, f.epoch)
-                .unwrap()
-                .identities
-                .len(),
-            n as usize
-        );
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        assert_eq!(round.nodes.len(), n as usize);
+        assert_eq!(round.roster_hash, T::Hashing::hash_of(&round.nodes));
     }
 
     #[benchmark(extra)]
     fn capacity_matrix_commit(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, false);
+        let f = matrix::fixture::<T>(n, false);
         let hotkey = Network::<T>::get_subnet_node_associated_hotkey(f.subnet, 1).unwrap();
         let commitment = T::Hashing::hash(&[27; 32]);
         #[block]
@@ -3363,7 +3640,7 @@ mod benchmarks {
     #[benchmark(extra)]
     fn capacity_matrix_reveal(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, true);
+        let f = matrix::fixture::<T>(n, true);
         let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
         let expected = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
         let scores = matrix::raw_scores::<T>(n, 1);
@@ -3388,7 +3665,7 @@ mod benchmarks {
         n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
     ) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, false);
+        let f = matrix::fixture::<T>(n, false);
         matrix::max_submission_state::<T>(&f);
         let hotkey = Network::<T>::get_subnet_node_associated_hotkey(f.subnet, 1).unwrap();
         let commitment = T::Hashing::hash(&[27; 32]);
@@ -3413,7 +3690,7 @@ mod benchmarks {
         n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
     ) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, true);
+        let f = matrix::fixture::<T>(n, true);
         matrix::max_submission_state::<T>(&f);
         let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
         let expected = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
@@ -3438,7 +3715,7 @@ mod benchmarks {
     #[benchmark(extra)]
     fn capacity_matrix_slot(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, true);
+        let f = matrix::fixture::<T>(n, true);
         matrix::advance::<T>(&f);
         #[block]
         {
@@ -3453,7 +3730,7 @@ mod benchmarks {
         n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
     ) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, true);
+        let f = matrix::fixture::<T>(n, true);
         matrix::reputation_cap::<T>(&f);
         matrix::advance::<T>(&f);
         #[block]
@@ -3462,7 +3739,7 @@ mod benchmarks {
             Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
         }
         matrix::verify::<T>(&f, false);
-        for id in 1..=f.active {
+        for id in 1..=f.nodes {
             assert_eq!(
                 SubnetNodeReputation::<T>::get(f.subnet, id),
                 Some(72 * PERCENTAGE_FACTOR_U128 / 100)
@@ -3475,7 +3752,7 @@ mod benchmarks {
         n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
     ) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, true);
+        let f = matrix::fixture::<T>(n, true);
         matrix::advance::<T>(&f);
         TotalStake::<T>::put(u128::MAX);
         #[block]
@@ -3487,31 +3764,11 @@ mod benchmarks {
     }
 
     #[benchmark(extra)]
-    fn capacity_matrix_promotions(
-        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
-    ) {
-        let n = n / 2;
-        let f = matrix::fixture::<T>(n, n - 3, true);
-        matrix::advance::<T>(&f);
-        #[block]
-        {
-            Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
-            Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
-        }
-        matrix::verify::<T>(&f, false);
-        for id in 4..=n {
-            assert!(!SubnetNodeProbationProgress::<T>::contains_key(
-                f.subnet, id
-            ));
-        }
-    }
-
-    #[benchmark(extra)]
     fn capacity_matrix_sparse_stake(
         n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
     ) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, true);
+        let f = matrix::fixture::<T>(n, true);
         // Dense reveals with just two positive-weight nodes still settle successfully.
         for id in 3..=n {
             MatrixRounds::<T>::mutate(f.subnet, f.epoch, |round| {
@@ -3533,12 +3790,40 @@ mod benchmarks {
         assert!(MatrixRounds::<T>::contains_key(f.subnet, f.epoch + 1));
     }
 
+    /// Two targets per scorer exercise sparse rows with the same 128-node roster.
+    #[benchmark(extra)]
+    fn capacity_matrix_sparse_rows(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        for id in 1..=n {
+            let mut scores = matrix::raw_scores::<T>(n, id);
+            scores.retain(|score| {
+                score.subnet_node_id == id % n + 1 || score.subnet_node_id == (id + 1) % n + 1
+            });
+            assert_eq!(scores.len(), 2);
+            let commitment =
+                Network::<T>::matrix_commitment(f.subnet, f.epoch, id, &round, &scores, &[27; 32]);
+            MatrixCommitments::<T>::insert((f.subnet, f.epoch, id), commitment);
+            MatrixRows::<T>::insert((f.subnet, f.epoch, id), scores);
+        }
+        matrix::advance::<T>(&f);
+        #[block]
+        {
+            Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
+            Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
+        }
+        matrix::verify::<T>(&f, false);
+    }
+
     #[benchmark(extra)]
     fn capacity_matrix_no_scores(
         n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
     ) {
         let n = n / 2;
-        let f = matrix::fixture::<T>(n, 0, false);
+        let f = matrix::fixture::<T>(n, false);
         let reputation_before = SubnetNodeReputation::<T>::get(f.subnet, 1);
         matrix::advance::<T>(&f);
         #[block]
@@ -3569,7 +3854,7 @@ mod benchmarks {
         frame_system::Pallet::<T>::reset_events();
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 fixture.round.epoch + 1,
                 fixture.round.subnet_id,
@@ -3662,7 +3947,7 @@ mod benchmarks {
         frame_system::Pallet::<T>::reset_events();
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 Network::<T>::get_current_subnet_epoch_as_u32(fixture.subnet_id),
                 fixture.subnet_id,
@@ -3703,7 +3988,7 @@ mod benchmarks {
         frame_system::Pallet::<T>::reset_events();
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 Network::<T>::get_current_subnet_epoch_as_u32(fixture.subnet_id),
                 fixture.subnet_id,
@@ -5239,6 +5524,101 @@ mod benchmarks {
                 .peer_info,
             Some(peer)
         );
+    }
+
+    #[benchmark]
+    fn register_subnet_node_matrix_replacement() {
+        let n = T::MaxMatrixSubnetNodesUpperBound::get();
+        let f = matrix::fixture::<T>(n, true);
+        // The current round uses the shorter owner policy; the previous one retains its own.
+        SubnetMatrixNodeImmunityEpochs::<T>::insert(f.subnet, 1);
+        matrix::advance::<T>(&f);
+        Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
+        Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
+        assert!(MatrixRounds::<T>::get(f.subnet, f.epoch + 1)
+            .unwrap()
+            .immune_nodes
+            .is_empty());
+        // Select the last entry after reading the entire previous result and live roster.
+        MatrixResults::<T>::mutate(f.subnet, f.epoch, |result| {
+            let result = result.as_mut().unwrap();
+            assert_eq!(result.outcome, MatrixOutcome::Accepted);
+            for (&id, metrics) in &mut result.nodes {
+                metrics.weight = if id == n {
+                    0
+                } else {
+                    PERCENTAGE_FACTOR_U128 / u128::from(n - 1)
+                };
+            }
+        });
+        let validator_id = SubnetNodeValidatorId::<T>::get(f.subnet, n).unwrap();
+        let max_owned = T::MaxValidatorNodesUpperBound::get();
+        // Both the remover and subsequent registration read maximum-size owner maps.
+        let owned: BTreeSet<_> = core::iter::once(n)
+            .chain(1_000_000..1_000_000 + max_owned - 1)
+            .collect();
+        ValidatorSubnetNodes::<T>::insert(
+            validator_id,
+            BTreeMap::from([(f.subnet, owned.clone())]),
+        );
+        ValidatorNodeDelegateStakeWeights::<T>::insert(
+            validator_id,
+            owned
+                .into_iter()
+                .map(|id| ((f.subnet, id), 0))
+                .collect::<BTreeMap<_, _>>(),
+        );
+        TotalValidatorNodes::<T>::insert(validator_id, max_owned);
+        capacity::max_fill_node::<T>(f.subnet, n);
+        fill_node_metadata_cleanup_queue::<T>();
+        let old_stake = NodeSubnetStake::<T>::get(n, f.subnet);
+        let candidate = TotalSubnetNodeUids::<T>::get(f.subnet) + 1;
+        let (coldkey, _) = ensure_validator::<T>(validator_id);
+        fund_account::<T>(
+            &coldkey,
+            DEFAULT_DEPOSIT_AMOUNT
+                + DEFAULT_SUBNET_NODE_STAKE
+                + Network::<T>::calculate_burn_amount(f.subnet),
+        );
+        let peer = capacity::max_node_peer::<T>(f.subnet, candidate, 1);
+        let bootnode = capacity::max_node_peer::<T>(f.subnet, candidate, 2);
+        let client = capacity::max_node_peer::<T>(f.subnet, candidate, 3);
+        let unique = capacity::max_node_bytes::<T>(f.subnet, candidate, 21);
+        let non_unique = capacity::max_node_bytes::<T>(f.subnet, candidate, 22);
+        frame_system::Pallet::<T>::reset_events();
+
+        #[extrinsic_call]
+        register_subnet_node(
+            RawOrigin::Signed(coldkey),
+            validator_id,
+            f.subnet,
+            Some(get_account::<T>("matrix-replacement-hotkey", 0)),
+            Some(peer),
+            Some(bootnode),
+            Some(client),
+            DEFAULT_SUBNET_NODE_STAKE,
+            Some(unique),
+            Some(non_unique),
+            u128::MAX,
+        );
+
+        assert!(!SubnetNodesData::<T>::contains_key(f.subnet, n));
+        assert!(!SubnetNodeMetadata::<T>::contains_key(f.subnet, n));
+        assert_eq!(NodeSubnetStake::<T>::get(n, f.subnet), old_stake);
+        assert_eq!(
+            SubnetNodeValidatorId::<T>::get(f.subnet, n),
+            Some(validator_id)
+        );
+        assert!(SubnetNodesData::<T>::contains_key(f.subnet, candidate));
+        assert_eq!(TotalAdmittedSubnetNodes::<T>::get(f.subnet), n);
+        assert_eq!(TotalValidatorNodes::<T>::get(validator_id), max_owned);
+        assert_eq!(
+            ValidatorNodeDelegateStakeWeights::<T>::get(validator_id).len(),
+            max_owned as usize
+        );
+        assert!(SubnetNodeQueue::<T>::get(f.subnet).is_empty());
+        assert!(SubnetNodeElectionSlots::<T>::get(f.subnet).is_empty());
+        assert_eq!(NodeMetadataCleanupQueue::<T>::get().len(), 64);
     }
 
     #[benchmark]
@@ -8514,7 +8894,7 @@ mod benchmarks {
         let stake = TotalSubnetStake::<T>::get(context.subnet_id);
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 context.current_subnet_epoch,
                 context.subnet_id,
@@ -11193,7 +11573,9 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn pending_consensus_operations_enqueue(n: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN + 3 }>) {
+    fn pending_consensus_operations_enqueue(
+        n: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN + 3 }>,
+    ) {
         let operation = pending_operations::node_reward::<T>();
         assert_ok!(Network::<T>::enqueue_consensus_operation(
             7,
@@ -11662,7 +12044,7 @@ mod benchmarks {
                         .map(|node_id| (node_id, node_id))
                         .collect(),
                     validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-                    policy: Network::<T>::consensus_policy_snapshot(
+                    policy: Network::<T>::attestation_policy_snapshot(
                         subnet_id,
                         epoch.saturating_sub(1),
                     ),
@@ -12721,7 +13103,7 @@ mod benchmarks {
 
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 context.current_subnet_epoch,
                 context.subnet_id,
@@ -12778,7 +13160,7 @@ mod benchmarks {
 
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 context.current_subnet_epoch,
                 context.subnet_id,
@@ -12854,7 +13236,7 @@ mod benchmarks {
                 })
                 .collect(),
             validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-            policy: Network::<T>::consensus_policy_snapshot(
+            policy: Network::<T>::attestation_policy_snapshot(
                 subnet_id,
                 subnet_epoch.saturating_sub(1),
             ),
@@ -12895,7 +13277,7 @@ mod benchmarks {
         let current_epoch = Network::<T>::get_current_epoch_as_u32();
 
         // submit data for the previous epoch
-        let snapshot = Network::<T>::snapshot_consensus_attestor_weights(
+        let snapshot = Network::<T>::snapshot_consensus_voting_weights(
             subnet_id,
             &benchmark_round.policy,
             &benchmark_round.eligible_validator_identity_ids,
@@ -12978,12 +13360,12 @@ mod benchmarks {
                     validator_subnet_node_id,
                     subnet_id,
                 ),
-                policy: Network::<T>::consensus_policy_snapshot(subnet_id, previous_subnet_epoch),
+                policy: Network::<T>::attestation_policy_snapshot(subnet_id, previous_subnet_epoch),
             },
         );
         let stored_round =
             SubnetElectedValidator::<T>::get(subnet_id, previous_subnet_epoch).unwrap();
-        let snapshot = Network::<T>::snapshot_consensus_attestor_weights(
+        let snapshot = Network::<T>::snapshot_consensus_voting_weights(
             subnet_id,
             &stored_round.policy,
             &stored_round.eligible_validator_identity_ids,
@@ -13086,7 +13468,7 @@ mod benchmarks {
                         .map(|node_id| (node_id, node_id))
                         .collect(),
                     validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-                    policy: Network::<T>::consensus_policy_snapshot(
+                    policy: Network::<T>::attestation_policy_snapshot(
                         subnet_id,
                         epoch.saturating_sub(1),
                     ),

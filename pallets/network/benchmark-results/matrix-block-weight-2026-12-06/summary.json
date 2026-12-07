@@ -1,0 +1,213 @@
+{
+  "nodes": 128,
+  "runtime_limits": {
+    "block": {
+      "ref_time": 2000000000000,
+      "weight_ms": 2000.0,
+      "proof_bytes": 33554432,
+      "block_time_pct": 100.0,
+      "block_proof_pct": 100.0
+    },
+    "network_hook": {
+      "ref_time": 1000000000000,
+      "weight_ms": 1000.0,
+      "proof_bytes": 16777216,
+      "block_time_pct": 50.0,
+      "block_proof_pct": 50.0
+    },
+    "normal": {
+      "ref_time": 1500000000000,
+      "weight_ms": 1500.0,
+      "proof_bytes": 25165824,
+      "block_time_pct": 75.0,
+      "block_proof_pct": 75.0
+    },
+    "base_block": {
+      "ref_time": 431614000,
+      "weight_ms": 0.431614,
+      "proof_bytes": 0,
+      "block_time_pct": 0.0215807,
+      "block_proof_pct": 0.0
+    }
+  },
+  "epoch_blocks": 20,
+  "charged_hook": {
+    "ref_time": 587093002975,
+    "weight_ms": 587.093002975,
+    "proof_bytes": 6780791,
+    "block_time_pct": 29.35465014875,
+    "block_proof_pct": 20.20833194255829
+  },
+  "charges": [
+    {
+      "case": "dense",
+      "nodes": 128,
+      "ref_time": 587093002975,
+      "weight_ms": 587.093002975,
+      "proof_bytes": 6780791,
+      "block_time_pct": 29.35465014875,
+      "block_proof_pct": 20.20833194255829
+    },
+    {
+      "case": "close_scores",
+      "nodes": 128,
+      "ref_time": 587093002975,
+      "weight_ms": 587.093002975,
+      "proof_bytes": 6780791,
+      "block_time_pct": 29.35465014875,
+      "block_proof_pct": 20.20833194255829
+    },
+    {
+      "case": "failed_credits",
+      "nodes": 128,
+      "ref_time": 587093002975,
+      "weight_ms": 587.093002975,
+      "proof_bytes": 6780791,
+      "block_time_pct": 29.35465014875,
+      "block_proof_pct": 20.20833194255829
+    },
+    {
+      "case": "reputation_cap",
+      "nodes": 128,
+      "ref_time": 587093002975,
+      "weight_ms": 587.093002975,
+      "proof_bytes": 6780791,
+      "block_time_pct": 29.35465014875,
+      "block_proof_pct": 20.20833194255829
+    }
+  ],
+  "measured_peak_time": {
+    "run": 2,
+    "nodes": 128,
+    "benchmark": "matrix_slot_close_scores",
+    "timing_samples": 40,
+    "storage_samples": 2,
+    "median_execution_ms": 22.413096,
+    "max_execution_ms": 31.976843,
+    "reads": 1462,
+    "writes": 530,
+    "ref_time": 121526843000,
+    "weight_ms": 121.526843,
+    "proof_bytes": 880692,
+    "block_time_pct": 6.07634215,
+    "block_proof_pct": 2.624666690826416,
+    "recorded_proof_bytes": 560427
+  },
+  "measured_peak_proof": {
+    "run": 1,
+    "nodes": 128,
+    "benchmark": "matrix_slot_dense",
+    "timing_samples": 40,
+    "storage_samples": 2,
+    "median_execution_ms": 16.1751195,
+    "max_execution_ms": 18.447832,
+    "reads": 1462,
+    "writes": 402,
+    "ref_time": 95197832000,
+    "weight_ms": 95.197832,
+    "proof_bytes": 880692,
+    "block_time_pct": 4.7598916,
+    "block_proof_pct": 2.624666690826416,
+    "recorded_proof_bytes": 560427
+  },
+  "signed_calls": {
+    "commit": {
+      "ref_time": 2715078200,
+      "weight_ms": 2.7150782,
+      "proof_bytes": 27595,
+      "block_time_pct": 0.13575391,
+      "block_proof_pct": 0.08223950862884521,
+      "encoded_bytes": 149
+    },
+    "reveal": {
+      "ref_time": 2805919800,
+      "weight_ms": 2.8059198,
+      "proof_bytes": 30889,
+      "block_time_pct": 0.14029599,
+      "block_proof_pct": 0.09205639362335205,
+      "encoded_bytes": 2691
+    }
+  },
+  "all_node_submissions": {
+    "commit": {
+      "ref_time": 347530009600,
+      "weight_ms": 347.5300096,
+      "proof_bytes": 3532160,
+      "block_time_pct": 17.37650048,
+      "block_proof_pct": 10.526657104492188
+    },
+    "reveal": {
+      "ref_time": 359157734400,
+      "weight_ms": 359.1577344,
+      "proof_bytes": 3953792,
+      "block_time_pct": 17.95788672,
+      "block_proof_pct": 11.783218383789062
+    }
+  },
+  "actual_signed_blocks": {
+    "commit": {
+      "accepted": 128,
+      "before": {
+        "ref_time": 1001978034473,
+        "weight_ms": 1001.978034473,
+        "proof_bytes": 16906085,
+        "block_time_pct": 50.09890172365,
+        "block_proof_pct": 50.38405954837799
+      },
+      "after": {
+        "ref_time": 1349508044073,
+        "weight_ms": 1349.508044073,
+        "proof_bytes": 20438309,
+        "block_time_pct": 67.47540220365,
+        "block_proof_pct": 60.91090738773346
+      },
+      "increment": {
+        "ref_time": 347530009600,
+        "weight_ms": 347.5300096,
+        "proof_bytes": 3532224,
+        "block_time_pct": 17.37650048,
+        "block_proof_pct": 10.526847839355469
+      }
+    },
+    "reveal": {
+      "accepted": 128,
+      "before": {
+        "ref_time": 1001978034473,
+        "weight_ms": 1001.978034473,
+        "proof_bytes": 16906085,
+        "block_time_pct": 50.09890172365,
+        "block_proof_pct": 50.38405954837799
+      },
+      "after": {
+        "ref_time": 1361135768873,
+        "weight_ms": 1361.135768873,
+        "proof_bytes": 20859941,
+        "block_time_pct": 68.05678844365,
+        "block_proof_pct": 62.167468667030334
+      },
+      "increment": {
+        "ref_time": 359157734400,
+        "weight_ms": 359.1577344,
+        "proof_bytes": 3953856,
+        "block_time_pct": 17.95788672,
+        "block_proof_pct": 11.783409118652344
+      }
+    }
+  },
+  "full_round_declared": {
+    "ref_time": 1293780746975,
+    "weight_ms": 1293.780746975,
+    "proof_bytes": 14266743,
+    "block_time_pct": 64.68903734875,
+    "block_proof_pct": 42.51820743083954
+  },
+  "average_per_block": {
+    "ref_time": 64689037348.75,
+    "weight_ms": 64.68903734875,
+    "proof_bytes": 713337.15,
+    "block_time_pct": 3.2344518674375,
+    "block_proof_pct": 2.125910371541977
+  },
+  "timing_samples": 320,
+  "storage_samples": 16
+}

@@ -2767,7 +2767,7 @@
     "origin": "signed",
     "index": 192,
     "domain": "Subnets",
-    "signature": "ownerSetMatrixReputation(uint32,(uint128,uint128,uint128,uint128,uint128,uint128,uint128))",
+    "signature": "ownerSetMatrixReputation(uint32,(uint128,uint128,uint128,uint128,uint128))",
     "status": "implemented",
     "authorization": "Immediate caller must be the subnet owner; collective reputation limits apply"
   },
@@ -2812,5 +2812,24 @@
     "domain": "Governance",
     "status": "deferred",
     "authorization": "Council approval: at least 4/5 of members in this runtime"
+  },
+  {
+    "name": "owner_set_matrix_node_immunity_epochs",
+    "args": [
+      [
+        "subnet_id",
+        "u32"
+      ],
+      [
+        "value",
+        "u32"
+      ]
+    ],
+    "origin": "signed",
+    "index": 196,
+    "domain": "Subnets",
+    "signature": "ownerSetMatrixNodeImmunityEpochs(uint32,uint32)",
+    "status": "implemented",
+    "authorization": "Immediate caller must be the subnet owner; runtime Matrix immunity bounds apply"
   }
 ]

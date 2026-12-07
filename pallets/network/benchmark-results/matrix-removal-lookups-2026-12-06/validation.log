@@ -1,0 +1,32 @@
+weight-check.log passed
+matrix-tests-final.log passed
+runtime-matrix-tests.log passed
+runtime-integrity-tests.log passed
+runtime-admission-tests.log passed
+final-build.log passed
+{
+  "matrix-tests.log": [
+    "test result: ok. 144 passed; 0 failed; 1 ignored; 0 measured; 1280 filtered out; finished in 17.23s"
+  ],
+  "matrix-tests-final.log": [
+    "test result: ok. 144 passed; 0 failed; 1 ignored; 0 measured; 1280 filtered out; finished in 18.30s"
+  ],
+  "pending-removal-tests.log": [
+    "test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 1407 filtered out; finished in 0.06s"
+  ],
+  "slot-tests.log": [
+    "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.05s"
+  ],
+  "runtime-matrix-tests.log": [
+    "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 85 filtered out; finished in 4.34s",
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s"
+  ],
+  "runtime-integrity-tests.log": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.01s",
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s"
+  ],
+  "runtime-admission-tests.log": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 3.26s",
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s"
+  ]
+}

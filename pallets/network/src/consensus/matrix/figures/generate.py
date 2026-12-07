@@ -75,7 +75,7 @@ def next_reputation(previous, accuracy, cutoff, penalties=()):
 
 
 def worked_example():
-    # All three Active nodes reveal and receive assessments. Default stake transforms.
+    # All three admitted nodes reveal and receive assessments. Default stake transforms.
     stake = {"A": 50, "B": 30, "C": 20}
     rows = {
         "A": {"B": 8 * Q // 10, "C": 2 * Q // 10},
@@ -95,7 +95,7 @@ def worked_example():
         tau_squared = ACCURACY_ERROR_THRESHOLD**2
         accuracy[node] = sum(Q * max(0, tau_squared - error**2) // tau_squared for error in errors) // len(reference)
     # Every node in this example has an external weighted assessment. The runtime
-    # also includes assessed Active workers who do not submit rows (accuracy zero).
+    # also includes assessed workers who do not submit rows (accuracy zero).
     eligible = [node for node in stake if any(stake[v] > 0 for v in rows if v != node)]
     a_share = normalize({node: accuracy[node] for node in eligible})
     p_share = normalize({node: performance[node] for node in eligible})
@@ -161,13 +161,13 @@ def emissions_figure(example, preview_dir):
     axes[1].legend(loc="upper left", fontsize=10)
     for ax in axes:
         ax.set_xticks(positions, names)
-        ax.set_xlabel("Assessed Active node")
+        ax.set_xlabel("Assessed node")
         ax.set_ylim(0, 0.78)
         ax.yaxis.set_major_formatter(PercentFormatter(1))
         ax.grid(axis="y", alpha=0.2)
         ax.set_axisbelow(True)
     axes[0].set_ylabel("Share within the eligible reward cohort")
-    save(fig, "emission-weights", "Worked example: each factor normalizes across assessed Active nodes before a 50/50 blend; final shares sum to 100%.", preview_dir)
+    save(fig, "emission-weights", "Worked example: each factor normalizes across assessed nodes before a 50/50 blend; final shares sum to 100%.", preview_dir)
 
 
 def rate_figure(preview_dir):

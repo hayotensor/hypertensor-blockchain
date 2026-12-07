@@ -36,11 +36,13 @@ mod queue_clock;
 mod queue_maturity;
 mod randomization;
 mod registration_queue;
+mod reputation;
 mod reward_capacitor;
 mod reward_failure_liveness;
 mod rpc;
 mod sigmoid_rewards;
 mod slot;
+mod slot_mechanisms;
 mod staking_queue;
 mod staking_utils;
 mod steps;
@@ -64,6 +66,8 @@ fn physical_subnet_upper_bound_respects_epoch_capacity_and_benchmark_domain() {
 }
 
 mod matrix;
+mod matrix_immunity;
+mod matrix_registration;
 
 mod registration_consensus;
 

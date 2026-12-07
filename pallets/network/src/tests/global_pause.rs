@@ -469,7 +469,7 @@ fn resume_after(blocks: u32) {
 
 fn settle(subnet: u32, epoch: u32) {
     set_block_to_subnet_slot_epoch(epoch, subnet);
-    Network::emission_settlement_step(&mut WeightMeter::new(), epoch, subnet);
+    Network::attestation_settlement_step(&mut WeightMeter::new(), epoch, subnet);
 }
 
 fn cancellation_count(subnet: u32, epoch: u32) -> usize {
@@ -481,6 +481,180 @@ fn cancellation_count(subnet: u32, epoch: u32) -> usize {
         if *subnet_id == subnet && *subnet_epoch == epoch)
         })
         .count()
+}
+
+#[test]
+fn matrix_resume_cancels_without_reading_rows_and_opens_a_fresh_round() {
+    for revealed in [0, 1, NODES] {
+        for duration in [0, 1] {
+            let mut ext = new_test_ext();
+            let (subnet, epoch, round, rows, commitments) = ext.execute_with(|| {
+                let (subnet, epoch) = super::matrix::fixture();
+                if revealed > 0 {
+                    super::matrix::submit(subnet, epoch, &(1..=revealed).collect::<Vec<_>>());
+                }
+                let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
+                let rows: Vec<_> = MatrixRows::<Test>::iter_prefix((subnet, epoch)).collect();
+                let commitments: Vec<_> =
+                    MatrixCommitments::<Test>::iter_prefix((subnet, epoch)).collect();
+                SubnetRewardCapacitor::<Test>::insert(subnet, TOKEN);
+                resume_after(duration);
+                assert_eq!(
+                    LastNetworkUnpauseBlock::<Test>::get(),
+                    Some(System::block_number())
+                );
+                assert!(!MatrixResults::<Test>::contains_key(subnet, epoch));
+                assert_eq!(
+                    ConsensusRoundSettlementStatus::<Test>::get(subnet, epoch),
+                    Some(false)
+                );
+                let hotkey = Network::get_subnet_node_associated_hotkey(subnet, 1).unwrap();
+                assert_noop!(
+                    Network::commit_matrix_scores(
+                        RuntimeOrigin::signed(hotkey.clone()),
+                        subnet,
+                        epoch,
+                        1,
+                        Default::default()
+                    ),
+                    Error::<Test>::ConsensusRoundCancelled
+                );
+                assert_noop!(
+                    Network::reveal_matrix_scores(
+                        RuntimeOrigin::signed(hotkey),
+                        subnet,
+                        epoch,
+                        1,
+                        Default::default(),
+                        [0; 32]
+                    ),
+                    Error::<Test>::ConsensusRoundCancelled
+                );
+                set_block_to_subnet_slot_epoch(epoch + 1, subnet);
+                (subnet, epoch, round, rows, commitments)
+            });
+            let economic_state = || {
+                (
+                    Balances::total_issuance(),
+                    TotalSubnetStake::<Test>::get(subnet),
+                    TotalSubnetDelegateStakeBalance::<Test>::get(subnet),
+                    SubnetReputation::<Test>::get(subnet),
+                    (1..=NODES)
+                        .map(|node| {
+                            let validator =
+                                SubnetNodeValidatorId::<Test>::get(subnet, node).unwrap();
+                            (
+                                NodeSubnetStake::<Test>::get(node, subnet),
+                                ValidatorDelegateStakeBalance::<Test>::get(validator),
+                                SubnetNodeReputation::<Test>::get(subnet, node),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    PendingAdmittedNodeRemovals::<Test>::get(subnet),
+                )
+            };
+            let before = ext.execute_with(&economic_state);
+            // Persist the rows so a read cannot be hidden by the test overlay.
+            ext.commit_all().unwrap();
+            let recorder = Default::default();
+            ext.execute_with_recorder(Clone::clone(&recorder), || {
+                Network::on_initialize(System::block_number());
+            });
+            let recorded = recorder.recorded_keys();
+            for node in 1..=NODES {
+                let key = MatrixRows::<Test>::hashed_key_for((subnet, epoch, node));
+                assert!(
+                    recorded
+                        .values()
+                        .all(|keys| !keys.contains_key(key.as_slice())),
+                    "cancelled Matrix round must not load score rows"
+                );
+            }
+            ext.execute_with(|| {
+                assert_eq!(economic_state(), before);
+                assert_eq!(SubnetRewardCapacitor::<Test>::get(subnet), 11 * TOKEN);
+                assert_eq!(ConsensusRoundSettlementStatus::<Test>::get(subnet, epoch), Some(true));
+                assert_eq!(MatrixResults::<Test>::get(subnet, epoch), Some(MatrixResult {
+                    outcome: MatrixOutcome::Cancelled,
+                    revealed_weight: 0,
+                    revealed_nodes: 0,
+                    nodes: BTreeMap::new(),
+                }));
+                assert_eq!(MatrixRounds::<Test>::get(subnet, epoch), Some(round));
+                assert_eq!(MatrixRows::<Test>::iter_prefix((subnet, epoch)).collect::<Vec<_>>(), rows);
+                assert_eq!(MatrixCommitments::<Test>::iter_prefix((subnet, epoch)).collect::<Vec<_>>(), commitments);
+                assert_eq!(cancellation_count(subnet, epoch), 1);
+                assert_eq!(network_events().iter().filter(|event| matches!(event,
+                    Event::MatrixRoundSettled { subnet_id, subnet_epoch, outcome: MatrixOutcome::Cancelled }
+                    if *subnet_id == subnet && *subnet_epoch == epoch
+                )).count(), 1);
+                let events = network_events();
+                Network::settle_matrix_round(subnet, epoch + 1);
+                assert_eq!(network_events(), events);
+                assert_eq!(SubnetRewardCapacitor::<Test>::get(subnet), 11 * TOKEN);
+
+                assert!(MatrixRounds::<Test>::contains_key(subnet, epoch + 1));
+                let cutoff = LastNetworkUnpauseBlock::<Test>::get();
+                // A no-op unpause after the new slot cannot invalidate its fresh round.
+                assert_ok!(Network::do_unpause());
+                assert_eq!(LastNetworkUnpauseBlock::<Test>::get(), cutoff);
+                super::matrix::submit(subnet, epoch + 1, &[1, 2, 3, 4]);
+                set_block_to_subnet_slot_epoch(epoch + 2, subnet);
+                Network::on_initialize(System::block_number());
+                assert_eq!(MatrixResults::<Test>::get(subnet, epoch + 1).unwrap().outcome, MatrixOutcome::Accepted);
+            });
+        }
+    }
+}
+
+#[test]
+fn matrix_long_pause_leaves_skipped_history_inert_and_does_not_reprocess_settled_rounds() {
+    for settled in [false, true] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch) = super::matrix::fixture();
+            super::matrix::submit(subnet, epoch, &[1, 2, 3, 4]);
+            if settled {
+                set_block_to_subnet_slot_epoch(epoch + 1, subnet);
+                Network::on_initialize(System::block_number());
+            }
+            let result = MatrixResults::<Test>::get(subnet, epoch);
+            let status = ConsensusRoundSettlementStatus::<Test>::get(subnet, epoch);
+            let stake = TotalSubnetStake::<Test>::get(subnet);
+            let capacitor = SubnetRewardCapacitor::<Test>::get(subnet);
+            let issuance = Balances::total_issuance();
+            assert_ok!(Network::do_pause());
+            for later in [epoch + 2, epoch + 3] {
+                set_block_to_subnet_slot_epoch(later, subnet);
+                Network::on_initialize(System::block_number());
+                assert!(!MatrixRounds::<Test>::contains_key(subnet, later));
+                assert_eq!(MatrixResults::<Test>::get(subnet, epoch), result);
+                assert_eq!(
+                    ConsensusRoundSettlementStatus::<Test>::get(subnet, epoch),
+                    status
+                );
+            }
+            assert_ok!(Network::do_unpause());
+            set_block_to_subnet_slot_epoch(epoch + 4, subnet);
+            Network::on_initialize(System::block_number());
+            assert!(MatrixRounds::<Test>::contains_key(subnet, epoch + 4));
+            assert_eq!(MatrixResults::<Test>::get(subnet, epoch), result);
+            assert_eq!(
+                ConsensusRoundSettlementStatus::<Test>::get(subnet, epoch),
+                status
+            );
+            assert_eq!(TotalSubnetStake::<Test>::get(subnet), stake);
+            assert_eq!(SubnetRewardCapacitor::<Test>::get(subnet), capacitor);
+            assert_eq!(Balances::total_issuance(), issuance);
+            assert_eq!(cancellation_count(subnet, epoch), 0);
+            if settled {
+                let events = network_events();
+                Network::settle_matrix_round(subnet, epoch + 1);
+                assert_eq!(network_events(), events);
+                assert_eq!(MatrixResults::<Test>::get(subnet, epoch), result);
+            }
+            super::matrix::submit(subnet, epoch + 4, &[1, 2, 3, 4]);
+        });
+    }
 }
 
 #[test]

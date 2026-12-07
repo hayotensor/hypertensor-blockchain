@@ -2,6 +2,10 @@ use crate::{abi::ISubnets::ISubnetsCalls as Calls, convert, Config};
 use pallet_revive::precompiles::Error;
 pub(super) fn convert<T: Config>(input: &Calls) -> Result<Option<pallet_network::Call<T>>, Error> {
     Ok(Some(match input {
+        Calls::ownerSetMatrixNodeImmunityEpochs(args) => pallet_network::Call::owner_set_matrix_node_immunity_epochs {
+            subnet_id: args.subnetId,
+            value: args.value,
+        },
         Calls::ownerSetMatrixReputation(args) => pallet_network::Call::owner_set_matrix_reputation {
             subnet_id: args.subnetId,
             reputation: convert::matrix_reputation(&args.reputation),

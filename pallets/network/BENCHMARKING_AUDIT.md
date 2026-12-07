@@ -2,6 +2,194 @@
 
 Date: 2026-08-30
 
+## Matrix registration replacement (2026-12-06)
+
+Active Matrix registration can scan the immediately preceding result (at most
+128 entries), read the current immunity snapshot, and remove one live node before
+admitting its replacement. Its dispatch weight now adds a conservative 5 ms scan
+allowance, 32 KiB for the snapshots plus 4 KiB per membership lookup, and `n + 4`
+database reads. It also charges the existing admitted-removal model at the
+512-node validator ownership bound, including deferred metadata cleanup and both
+pending-removal markers. The smallest election dimension conservatively covers
+Matrix's absence of election indexes. The subnet lookup selecting this surcharge
+is charged for every registration; the full surcharge applies to active Matrix
+registrations, including those below capacity or rejected during validation.
+No new timing calibration or reduction of existing weights is claimed.
+The `register_subnet_node_matrix_replacement` fixture exercises the 128-node
+roster, a 512-node owner map shared by removal and registration, maximum node
+metadata, and the full deferred-cleanup-queue fallback.
+
+## Matrix node removal immunity (2026-12-06)
+
+Matrix policy snapshots add a four-byte immunity duration. Rounds also store a
+sorted set of protected u32 node IDs, at most 128 entries. Opening reads one
+additional subnet policy key and derives protection while reading the existing
+roster. Settlement uses this frozen set without per-node storage lookups. The
+existing conservative hook reservation covers this work.
+
+Until generated submission weights are recalibrated, commit and reveal wrappers
+reserve an additional 1 ms and `6 + 4 * MaxMatrixSubnetNodesUpperBound` proof bytes
+(518 bytes at 128 nodes) for the expanded snapshot. Benchmark fixtures now include
+the full immunity set. The new owner setter uses the existing Matrix administrative
+allowance. Subnet deletion accounts for its additional configuration-key write.
+
+## Matrix without node classifications (2026-12-06)
+
+Matrix now admits newcomers directly as full participants starting in the next
+subnet epoch. Round opening selects all admitted, epoch-eligible nodes outside
+pending removal. It no longer reads the Attestation election list or filters
+scorers by classification. Shared membership records and indexes still represent
+Matrix nodes as Active, including their removal bookkeeping.
+
+`MatrixRound.nodes` contains only node and validator IDs, saving five bytes per
+roster entry. Its policy removes the probation-round count and inclusion recovery
+factor (20 bytes), and its reputation policy removes promotion reputation (16
+bytes). Roster hashes and the independent commitment vector now use this smaller
+encoding. Settlement applies the same reputation and reward rules to every node;
+probation counters, promotions, and the Matrix promotion benchmark are removed.
+
+Existing submission weights and hook reservations remain conservative. No timing
+calibration or reduction of installed weights is claimed by this change. Earlier
+measurements below describe their recorded revisions, including former Matrix
+classification and promotion paths.
+
+## Matrix removal lookups (2026-12-06)
+
+Matrix submissions use the existing direct membership helper instead of merging
+both pending-removal sets to check one node. Opening filters its roster once,
+then intersects Active nodes with the canonical election list without fetching
+and merging the removal sets a second time. Quarantine remains live between
+commit and reveal; election membership and classification requirements remain.
+
+The [removal-lookup comparison](benchmark-results/matrix-removal-lookups-2026-12-06/README.md)
+refreshes the eight Matrix submission weights and compares opening/slot probes.
+All measured proof sizes and unique database counts are unchanged. Each opening
+path performs two fewer repeated reads. The provisional hook reservations and
+Attestation weights are unchanged. Timing variation and refreshed dispatch
+declarations are recorded separately in the report.
+
+## Snapshotted Matrix roster hash (2026-12-06)
+
+`MatrixRounds(subnet_id, subnet_epoch)` now stores a roster hash computed when the
+round opens. Reveal verification reuses it, preserving the commitment tuple and
+independent encoding test vector. An existing round cannot be overwritten, and
+membership changes and later rounds do not alter its hash. The hash shares the
+round's storage key and cleanup lifecycle.
+
+The [roster-hash calibration](benchmark-results/matrix-roster-hash-2026-12-06/README.md)
+records refreshed, separate Matrix submission weights and probes for opening,
+settlement/opening, a full queue and no-score rounds. All eight submission paths
+have exactly 32 additional recorded proof bytes with unchanged database counts.
+Timing variation is reported separately from this deterministic storage increase.
+The provisional hook reservations are unchanged.
+
+## Matrix settlement roster lookup (2026-12-06)
+
+After verifying strict ordering and unique IDs, settlement walks the sorted
+roster and scorer map together to locate each scorer. Validator identity and Active
+classification checks are preserved, including cancellation of malformed rounds.
+This replaces repeated full-roster scans without changing storage layout,
+database accesses, or installed resource reservations.
+
+The [roster-search comparison](benchmark-results/matrix-roster-search-2026-12-06/README.md)
+records compiled-Wasm settlement/opening measurements at 128 nodes and regression
+checks for missing nodes, identity mismatches, non-active scorers, unordered or
+duplicate rosters, sparse node IDs and scorer subsets. Full-population, promotion
+and no-score paths are compared using the same benchmark fixtures. The forward
+pass reduces roster visits, but pooled full-path execution medians were 1.29%
+to 5.70% higher in this comparison; it does not establish a whole-slot speedup
+or justify reducing charged weights. All measured storage counts and recorded
+proof sizes were unchanged.
+
+## Separate consensus policy snapshots (2026-12-05)
+
+Matrix now stores a 136-byte `MatrixPolicySnapshot`, replacing the 428-byte
+combined policy. Attestation retains its full policy in `AttestationPolicySnapshot`.
+Each slot opens its next round through its mechanism-specific reader after
+settlement. Matrix no longer reads Attestation-only reward curves, slashing,
+quorum, voting controls or queue-action policy. Its three service-reputation
+factors still come from the shared owner schedule. Voting transformations are
+already frozen in `MatrixParameters` and are not duplicated in Matrix's policy.
+
+Shared voting arithmetic lives in `consensus/voting.rs`; shared reward arithmetic
+accepts only the two reward percentages through a small policy interface.
+Attestation's policy reader no longer rechecks the mechanism for each voting
+parameter, removing two selector allowances from its election wrapper.
+
+The [policy-split report](benchmark-results/matrix-policy-split-2026-12-05/README.md)
+records independent policy-read benchmarks, refreshed 128-node Matrix submission
+weights and regression checks. Matrix settlement/opening reservations remain
+conservative and separate; this change does not regenerate those envelopes.
+
+## Matrix commit/reveal calibration (2026-12-05)
+
+Matrix submissions now use their own generated `matrix_weights.rs` module and
+`Config::MatrixWeightInfo`, independently of Attestation and hook weights.
+Benchmarks exercise 128-node snapshots, maximum subnet metadata, pending-removal
+sets, both hotkey paths, duplicate submissions and late reveal rejections. Each
+dispatch reserves the componentwise maximum of its paths, not their sum.
+Execution estimates retain a 20% margin over the largest measured timing sample;
+generated proof estimates and database read/write charges are preserved.
+Runtime integrity checks prevent increasing the benchmarked bounds silently.
+
+The [calibration report](benchmark-results/matrix-submissions-2026-12-05/README.md)
+contains raw results, exact regeneration commands, validation and updated capacity
+projections. Matrix configuration calls retain their separate conservative
+allowance; settlement reservations are unchanged by this submission calibration.
+
+## Matrix ceiling of 128 (2026-12-05)
+
+The default Matrix admission cap and runtime encoding/weight ceiling are now 128.
+Governance may lower the admission cap but cannot raise it above 128. Attestation's
+limits and the 64-node registration queue are independent. Matrix's separate slot
+reservations already scale with its runtime ceiling; their provisional formulas
+are unchanged. The [active/full-queue campaign](benchmark-results/matrix-active-queue-2026-12-05/README.md)
+validated the 128-node paths, including a full queue, before adopting this ceiling.
+The [128-node production validation](benchmark-results/matrix-cap-128-2026-12-05/README.md)
+covers runtime bounds, signed calls, and compiled-Wasm submission weights.
+Historical sections below retain the limits in force when those campaigns ran.
+
+## Independent consensus slot reservations (2026-12-03)
+
+Assigned subnet slots now dispatch to separate Attestation and Matrix handlers.
+The Attestation reservation and settlement implementation live in
+`consensus/attestation/slot.rs`; Matrix settlement and round-opening reservations
+live in `consensus/matrix/slot.rs`. Matrix no longer borrows the Attestation
+settlement/election envelope or pays its historical-submission selectors. Runtime
+integrity checks validate each mechanism's complete mandatory path independently.
+
+Matrix retains a conservative 450 ms execution allowance, split into 400 ms for
+settlement and 50 ms for opening, with its own node-dependent database and proof
+allowances. These reservations are provisional, not generated regression weights.
+Direct Matrix opening reserves only opening. Shared physical cleanup, queue
+admission and burn maintenance remain separately metered after mandatory work;
+the dispatcher explicitly pays their lifecycle read.
+
+Regression tests cover complete mandatory execution at the exact budget,
+insufficient time/proof without partial settlement, independence from foreign
+Attestation counters, and direct opening. Four extra benchmarks measure the real
+Matrix `on_initialize` path with dense scores, close scores, failed credits and
+reputation loss caps. The [validation report](benchmark-results/matrix-slot-separation-2026-12-03/README.md)
+records the current 64-node hook charge and compiled-Wasm measurements. The Matrix
+default and runtime ceiling remain 64.
+
+## Matrix full-width score inputs (2026-12-03)
+
+Matrix accepts the full u128 score range. The score layout and all scoring,
+accuracy and reward-normalization formulas are unchanged; intermediate products
+already use U256. Dense capacity fixtures now span the full u128 range. No extra
+storage reads, writes, per-row normalization or production node-cap changes are
+introduced. The arithmetic proof and boundary tests are documented in the Matrix
+guide. Fixture checks do not recalibrate the provisional production reservations.
+
+## Matrix performance threshold removal (2026-12-03)
+
+Removing the configurable performance threshold shrinks each reputation policy
+by 16 bytes. Existing zero-versus-positive performance checks retain their default
+behavior. Scoring, normalization, accuracy, capacity fixtures and provisional
+weight reservations are unchanged. Historical entries below describe earlier
+configuration layouts.
+
 ## Matrix hybrid reputation (2026-12-01)
 
 Active Matrix reputation uses a linear gain/loss rule around a hybrid raw-accuracy

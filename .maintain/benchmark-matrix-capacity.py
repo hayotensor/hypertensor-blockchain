@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 METHODS = ','.join('capacity_matrix_' + x for x in (
     'open', 'commit', 'reveal', 'commit_loaded', 'reveal_loaded', 'slot', 'reputation_cap',
-    'failed_credits', 'promotions', 'sparse_stake', 'no_scores'))
+    'failed_credits', 'sparse_stake', 'sparse_rows', 'no_scores'))
 
 
 def command(args, directory, name, env=None):
@@ -43,8 +44,12 @@ def main():
     parser.add_argument('--restore', action='store_true')
     parser.add_argument('--sizes', default='32,64,128,256,384,512')
     parser.add_argument('--repeat', type=int, default=20)
+    parser.add_argument('--ceiling', type=int, default=512,
+                        help='research Matrix ceiling; complete hooks need a reservation that fits')
     parser.add_argument('--methods', default=METHODS)
     args = parser.parse_args()
+    if not 4 <= args.ceiling <= 512:
+        parser.error('--ceiling must be between 4 and 512')
     out = args.directory.resolve()
     out.mkdir(parents=True, exist_ok=True)
     node = args.node.resolve()
@@ -74,18 +79,20 @@ def main():
             shutil.copy2(original, dest)
             hashes[name] = hashlib.sha256(original.read_bytes()).hexdigest()
         types = source / 'runtime/src/configs/common.rs'
-        old = 'pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = 64;'
         text = types.read_text()
-        assert text.count(old) == 1
-        types.write_text(text.replace(old, old.replace('64', '512')))
+        pattern = r'(pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = )(\d+)(;)'
+        matches = list(re.finditer(pattern, text))
+        assert len(matches) == 1
+        production_bound = int(matches[0].group(2))
+        types.write_text(re.sub(pattern, lambda m: f'{m[1]}{args.ceiling}{m[3]}', text))
         (out / 'manifest.json').write_text(json.dumps({
             'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-            'source_sha256': hashes, 'research_matrix_bound': 512,
-            'production_matrix_bound': 64, 'production_weights_regenerated': False,
+            'source_sha256': hashes, 'research_matrix_bound': args.ceiling,
+            'production_matrix_bound': production_bound, 'production_weights_regenerated': False,
             'research_overrides': {'runtime/src/configs/common.rs': {
                 'original_sha256': hashes['runtime/src/configs/common.rs'],
                 'research_sha256': hashlib.sha256(types.read_bytes()).hexdigest(),
-                'replacement': 'NetworkMaxMatrixSubnetNodesUpperBound: 64 -> 512'}},
+                'replacement': f'NetworkMaxMatrixSubnetNodesUpperBound: {production_bound} -> {args.ceiling}'}},
             'host': platform.platform(), 'node': str(node),
             'node_sha256': hashlib.sha256(node.read_bytes()).hexdigest(),
             'rustc': subprocess.check_output(['rustc', '--version'], text=True).strip(),
@@ -107,7 +114,7 @@ def main():
         (out / 'runtime.sha256').write_text(hashlib.sha256((out / 'runtime.wasm').read_bytes()).hexdigest() + '\n')
         return
     for size in map(int, args.sizes.split(',')):
-        assert 4 <= size <= 512
+        assert 4 <= size <= args.ceiling
         directory = out / f'n-{size}'
         directory.mkdir(exist_ok=True)
         command([node, 'benchmark', 'pallet', '--runtime', out / 'runtime.wasm',

@@ -170,6 +170,7 @@ parameter_types! {
 
 impl pallet_network::Config for Test {
     type WeightInfo = ();
+    type MatrixWeightInfo = ();
     type RuntimeEvent = RuntimeEvent;
     type Currency = Balances;
     type MajorityCollectiveOrigin =
@@ -191,7 +192,9 @@ impl pallet_network::Config for Test {
     type InitialSubnetUid = NetworkInitialSubnetUid;
     type MaxPhysicalSubnetsUpperBound = NetworkMaxPhysicalSubnetsUpperBound;
     type MaxSubnetNodesUpperBound = NetworkMaxSubnetNodesUpperBound;
-    type MaxMatrixSubnetNodesUpperBound = ConstU32<64>;
+    type MaxMatrixSubnetNodesUpperBound = ConstU32<128>;
+    type MinMatrixNodeImmunityEpochs = ConstU32<1>;
+    type MaxMatrixNodeImmunityEpochs = ConstU32<100>;
     type MaxValidatorNodesUpperBound = NetworkMaxValidatorNodesUpperBound;
     type MaxOverwatchNodesUpperBound = NetworkMaxOverwatchNodesUpperBound;
     type MaxOverwatchCommitCutoffPercent = NetworkMaxOverwatchCommitCutoffPercent;

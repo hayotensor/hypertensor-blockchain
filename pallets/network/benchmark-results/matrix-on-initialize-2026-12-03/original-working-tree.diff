@@ -1,0 +1,984 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 1f77b22..56bb71b 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -307,12 +307,13 @@ missing accuracy evidence is excluded and real zeros count. With no usable peers
+ there is no accuracy loss. `reputation_accuracy_tolerance`, `reputation_gain_min_accuracy`,
+ and `reputation_gain_peer_factor` configure these cutoffs through the separate
+ `MatrixReputation` owner policy. The owner signs `owner_set_matrix_reputation(subnet_id,
+-reputation)` with all seven reputation fields within `MatrixReputationLimits`.
++reputation)` with all six reputation fields within `MatrixReputationLimits`.
+ Changes are scheduled in `SubnetMatrixReputation` after the existing owner factor
+ cooldown (at least one subnet epoch). The collective controls inclusive per-field
+ limits with `set_matrix_reputation_bounds(bounds)`; new rounds clamp both owner
+ requests and defaults to current limits, while open rounds retain their snapshots.
+-Performance threshold and Probation promotion reputation are also owner settings.
++Probation promotion reputation is also an owner setting. Positive received
++performance qualifies as work; there is no configurable performance threshold.
+ Maximum gain defaults to 5% of starting reputation. After gains and service
+ penalties, total loss is capped at 10% of starting reputation. All parameters are
+ snapshotted per round. The collective sets the
+@@ -329,7 +330,8 @@ New rounds snapshot the algorithm and effective reputation separately; existing
+ rounds retain theirs. Matrix accepts any eligible nonempty revealed rows regardless of
+ turnout, voting stake share, or validator-identity count. Accuracy references exclude
+ only the scorer's node; sibling nodes remain included.
+-Partial lists contain absolute Q18 scores in [0, Q]; omissions are not zeros. Received
++Partial lists accept integer scores in [0, u128::MAX]; omissions are not zeros.
++Scores are stored unchanged and reward shares normalize later to Q18. Received
+ performance averages only the positive-weight nodes that assessed that target. Accuracy
+ is the mean per-target quadratic quality `max(0, 1 - (error / τ)²)` over targets
+ with another positive-weight assessment. The Q18 `accuracy_error_threshold` (τ)
+diff --git a/pallets/network/BENCHMARKING_AUDIT.md b/pallets/network/BENCHMARKING_AUDIT.md
+index b317b2d..ce61a91 100644
+--- a/pallets/network/BENCHMARKING_AUDIT.md
++++ b/pallets/network/BENCHMARKING_AUDIT.md
+@@ -2,6 +2,23 @@
+ 
+ Date: 2026-08-30
+ 
++## Matrix full-width score inputs (2026-12-03)
++
++Matrix accepts the full u128 score range. The score layout and all scoring,
++accuracy and reward-normalization formulas are unchanged; intermediate products
++already use U256. Dense capacity fixtures now span the full u128 range. No extra
++storage reads, writes, per-row normalization or production node-cap changes are
++introduced. The arithmetic proof and boundary tests are documented in the Matrix
++guide. Fixture checks do not recalibrate the provisional production reservations.
++
++## Matrix performance threshold removal (2026-12-03)
++
++Removing the configurable performance threshold shrinks each reputation policy
++by 16 bytes. Existing zero-versus-positive performance checks retain their default
++behavior. Scoring, normalization, accuracy, capacity fixtures and provisional
++weight reservations are unchanged. Historical entries below describe earlier
++configuration layouts.
++
+ ## Matrix hybrid reputation (2026-12-01)
+ 
+ Active Matrix reputation uses a linear gain/loss rule around a hybrid raw-accuracy
+diff --git a/pallets/network/REWARDS.md b/pallets/network/REWARDS.md
+index 60b20da..bfc6fc2 100644
+--- a/pallets/network/REWARDS.md
++++ b/pallets/network/REWARDS.md
+@@ -385,7 +385,8 @@ quorum gates Matrix rewards or reputation. Any nonempty eligible row is accepted
+ the scorer's own row is excluded from its accuracy reference, but sibling nodes
+ are included. Zero-weight reveals contribute no voting influence.
+ 
+-Partial lists contain absolute Q18 scores in [0, Q]; omissions are not zeros. Received
++Partial lists accept integer scores in [0, u128::MAX]; omissions are not zeros.
++Scores are stored unchanged and reward shares normalize later to Q18. Received
+ performance averages only the positive-weight nodes that assessed that target. Accuracy
+ is the mean per-target quadratic quality `max(0, 1 - (error / τ)²)` over targets
+ with another positive-weight assessment. The Q18 `accuracy_error_threshold` (τ)
+@@ -421,14 +422,15 @@ are collective-only settings in `MatrixConfig`, updated through
+ `set_matrix_config(parameters)`. Reputation fields belong to `MatrixReputation`:
+ the owner schedules them through `owner_set_matrix_reputation(subnet_id, reputation)`
+ within collective `MatrixReputationLimits`. This includes accuracy gain thresholds,
+-accuracy tolerance, gain/loss maxima, performance threshold, and promotion reputation.
++accuracy tolerance, gain/loss maxima, and promotion reputation.
+ The owner cooldown is at least one subnet epoch. `set_matrix_reputation_bounds(bounds)`
+ updates collective limits immediately for future rounds; existing owner requests
+ and defaults are clamped at snapshot time. Both collective calls require the runtime's
+ supermajority origin and their implementations live in `admin/admin.rs`.
+-Open rounds retain independent algorithm and reputation snapshots. The default performance threshold is zero; at or
+-below the configured threshold, assessed nodes receive the absence penalty and
+-Probation progress resets. This threshold does not rewrite received scores or
+-reward weights. Promotion requires the configured reputation (default Q) and the
+-shared number of Probation rounds. Q18 precision and the supported roster bounds
++Open rounds retain independent algorithm and reputation snapshots. Received
++performance of zero retains the absence penalty and resets Probation progress;
++positive performance permits recovery. There is no configurable performance
++threshold. These reputation checks do not rewrite received scores or reward weights.
++Promotion requires the configured reputation (default Q) and the shared number
++of Probation rounds. Q18 precision and the supported roster bounds
+ remain protocol constraints.
+diff --git a/pallets/network/src/benchmarking/matrix.rs b/pallets/network/src/benchmarking/matrix.rs
+index ad605a6..30f7220 100644
+--- a/pallets/network/src/benchmarking/matrix.rs
++++ b/pallets/network/src/benchmarking/matrix.rs
+@@ -14,9 +14,8 @@ pub(super) fn raw_scores<T: Config>(nodes: u32, scorer: u32) -> MatrixScores<T>
+         .filter(|id| *id != scorer)
+         .map(|id| SubnetNodeConsensusData {
+             subnet_node_id: id,
+-            // Dense absolute scores spanning the supported Q18 range.
+-            score: u128::from_le_bytes(blake2_128(&(scorer, id).encode())) % PERCENTAGE_FACTOR_U128
+-                + 1,
++            // Dense scores spanning the supported u128 range.
++            score: u128::from_le_bytes(blake2_128(&(scorer, id).encode())),
+         })
+         .collect::<Vec<_>>()
+         .try_into()
+diff --git a/pallets/network/src/consensus/matrix/README.md b/pallets/network/src/consensus/matrix/README.md
+index ea777a2..00bfcd1 100644
+--- a/pallets/network/src/consensus/matrix/README.md
++++ b/pallets/network/src/consensus/matrix/README.md
+@@ -70,7 +70,7 @@ reputation for inaccurate scoring.
+ flowchart TD
+     S[Freeze roster, voting weights, and policy] --> C[Commit a score-row hash]
+     C --> R[Reveal the original row and salt]
+-    R --> N[Validate partial rows and absolute scores]
++    R --> N[Validate partial row targets]
+     N --> V{Valid round evidence?}
+     V -->|No| F[Cancel; retain allocation; freeze reputation]
+     V -->|Yes| Q{Any nonempty revealed rows?}
+@@ -304,14 +304,18 @@ revealed bytes match the previously committed bytes.
+ Build a strictly node-ID-ordered vector of `{ subnet_node_id: u32, score: u128 }`
+ containing the targets you assessed. Every listed target must belong to
+ `round.nodes` and differ from your own node. Self entries, duplicate IDs, unknown
+-IDs, out-of-order entries, and scores above Q are rejected. Omitted targets are
++IDs and out-of-order entries are rejected. Omitted targets are
+ allowed. An empty list is also valid and records an abstention.
+ 
+-Every score is an **absolute Q18 value between 0 and 1**, inclusive. For example,
+-`0.7` is encoded as `700_000_000_000_000_000`. The subnet's off-chain protocol must
+-define a common measurement scale across its sectors. A list does not need to sum
+-to Q: scoring two targets `0.7` each leaves both scores at `0.7`, and scoring just
+-one target `0.7` also leaves it at `0.7`. There is no per-row rescaling.
++Each score may use the **full unsigned `u128` range**, from zero through
++`340282366920938463463374607431768211455`. Scores need not sum to Q or fit within
++0–Q. The runtime stores the submitted integers unchanged; there is no per-row
++rescaling. Reward shares are normalized to Q18 later.
++
++This input-range change does not change the scoring formulas. Accuracy still uses
++raw score differences against the configured error threshold, so changing score
++units can change accuracy and reputation. Full-width input support establishes
++arithmetic safety; it does not make the existing calculation independent of scale.
+ 
+ Choose a fresh secret 32-byte salt. Persist the exact score list, salt, subnet ID,
+ round epoch, and node ID until the reveal is confirmed. The commitment binds the
+@@ -346,7 +350,7 @@ Encoding test vector:
+ | Roster hash | `3be00b8e24b50815a9db9da85ef610076e32e431baba4e48b67f29db2c603295` |
+ | Commitment | `fee5e7c5835d70e94b468107b8f1bade5dda6ba3d6f85f2ff94406105b7f443c` |
+ 
+-The tiny scores in this encoding test are literal Q18 base units, not 5% and 10%.
++The scores in this encoding test are literal integers, not 5% and 10%.
+ 
+ The effective hotkey submits:
+ 
+@@ -424,8 +428,8 @@ voting weight contributes no influence to other nodes' assessments.
+ 
+ ### 1. Preserve absolute assessments and missing entries
+ 
+-Write `q_ij` for node `i`'s submitted Q18 score of target `j`. It exists only if
+-that target appears in the list. Every score is between 0 and Q; row sums have
++Write `q_ij` for node `i`'s submitted u128 score of target `j`. It exists only if
++that target appears in the list. Scores can reach `u128::MAX`; row sums have
+ no role in the calculation. Scores in different sectors must use the same
+ subnet-defined scale.
+ 
+@@ -471,7 +475,7 @@ C_i  = {j in i's submitted targets: D_ij > 0}
+ ```
+ 
+ `C_i` is the set of comparable targets. Missing references are excluded; explicit
+-zero references remain. References stay on the absolute Q18 scale and are not
++zero references remain. References stay in the submitted score units and are not
+ renormalized across targets. Unrelated assessments in another sector cannot
+ change this target's reference.
+ 
+@@ -601,6 +605,40 @@ component is enabled. The scorer receives nothing because nobody assessed it.
+ The subnet's off-chain protocol determines which work merits each score. Commit/reveal
+ binds submissions to the round; it does not establish the truth of the underlying work.
+ 
++### Arithmetic bounds and node count
++
++Let `M = u128::MAX`, `Q = 10^18`, and `N` be the number of nodes. Settlement verifies
++that all voting weights sum to a stored u128 total and that each row lists a target
++at most once. Consequently:
++
++| Operation | Upper bound | Arithmetic type |
++| --- | --- | --- |
++| Weighted score column | `M × total_voting_weight <= M²` | U256 |
++| Received performance or independent reference | `M` after division | u128 |
++| Sum of performance values during normalization | `N × M` | U256 |
++| Performance normalization numerator | `M × Q` | U256 |
++| Accuracy numerator; final blend normalization numerator | `Q³` | U256 |
++| Per-scorer sum of target qualities | `(N - 1) × Q` | u128 |
++
++An error is squared only when it is below the validated threshold `τ <= Q`.
++All these bounds fit at 64 nodes and even at the u32 node-ID population limit.
++There is **no arithmetic-overflow node count within the representable roster**
++while the aggregate voting-weight invariant holds. The production cap remains 64;
++memory and execution cost impose separate limits.
++
++Ignoring representation and memory limits, the first count-dependent scoring
++accumulator bound is `quality_sum` at `floor(M / Q) + 1` perfect
++comparable targets, requiring at least **340282366920938463465 nodes**. This is a
++closed-form bound, not a supported or practically executable subnet size.
++Without the aggregate voting-weight validation, just two assessors each supplying
++maximum stake and maximum score could overflow a weighted column. Such snapshots
++are rejected before scoring.
++
++Tests cover full-width commits, reveals and settlement at the 64-node cap; every
++population from 3 through 64; arithmetic-only simulations at 65, 128, 256 and 512;
++near-maximum score differences; malformed aggregate stake; and the closed-form
++bounds above. These tests do not authorize increasing the production node cap.
++
+ ## Worked example: from scores to emissions
+ 
+ Assume three Active nodes with the voting weights below. Their validator
+@@ -847,7 +885,7 @@ gets neither an accuracy gain nor an accuracy loss. Its service penalties can
+ still apply when other nodes actually assessed it. Cancelled rounds apply no
+ reputation adjustments; empty rounds create no non-participation penalty.
+ 
+-All seven reputation fields belong to `MatrixReputation`, defined separately in
++All six reputation fields belong to `MatrixReputation`, defined separately in
+ [the reputation policy module](../../utilities/matrix_reputation.rs). Defaults and
+ initial inclusive owner ranges are:
+ 
+@@ -858,11 +896,10 @@ initial inclusive owner ranges are:
+ | `reputation_accuracy_tolerance` | 10 percentage points | 5 points | 20 points |
+ | `max_reputation_decrease` | 10% | 1% | 10% |
+ | `max_reputation_increase` | 5% | 0% | 5% |
+-| `performance_threshold` | 0% | 0% | 50% |
+ | `probation_promotion_reputation` | 100% | 80% | 100% |
+ 
+ The exact subnet owner signs `owner_set_matrix_reputation(subnet_id, reputation)`
+-with all seven fields in Q18. Other accounts, validator coldkeys/hotkeys without
++with all six fields in Q18. Other accounts, validator coldkeys/hotkeys without
+ subnet ownership, Root, and collective origins cannot use this signed owner call.
+ The subnet must exist and use Matrix; Registered and Active subnets can be configured.
+ The call obeys the global network pause and rejects out-of-range values atomically.
+@@ -893,7 +930,7 @@ An existing round never consults changed bounds during settlement. Bounds change
+ emit `MatrixReputationBoundsUpdated` with the complete limits.
+ 
+ Collective bounds must respect the protocol's arithmetic limits: gain minimum is
+-strictly between zero and Q; gain peer factor and performance threshold are below
++strictly between zero and Q; gain peer factor is below
+ Q; tolerance, gain/loss maxima, and promotion reputation are at most Q. Within
+ those limits the collective can broaden the initial owner ranges. A tolerance of
+ Q disables accuracy losses; zero permits losses for any shortfall below peers.
+@@ -910,9 +947,10 @@ reward-blend allocation does not enable or disable this reputation rule.
+ 
+ ### Order matters
+ 
+-Here “positive performance” means strictly above the snapshotted
+-`performance_threshold`, which defaults to zero. The threshold governs reputation
+-and progression; it does not rewrite performance scores or their reward shares.
++Here “positive performance” means strictly greater than zero. The configurable
++performance threshold is removed; zero-versus-positive performance retains the
++previous default behavior for reputation and progression. These checks do not
++rewrite performance scores or their reward shares.
+ 
+ For an eligible node in a valid round, settlement calculates reputation locally
+ in this order. No identity or stake participation threshold gates these changes:
+@@ -921,7 +959,7 @@ in this order. No identity or stake participation threshold gates these changes:
+ | ---: | --- | --- |
+ | 1 | Active node with an independent accuracy reference | Apply the configured accuracy gain or loss |
+ | 1, alternative | Probation node with positive received performance | Apply the shared `included_increase` recovery formula |
+-| 2 | At least one other positive-weight node assessed it, but received performance is at or below the threshold | Apply `absent_decrease` |
++| 2 | At least one other positive-weight node assessed it, but received performance is zero | Apply `absent_decrease` |
+ | 3 | An external weighted assessment exists and the Active node's final emission weight is strictly below the configured minimum weight | Apply `below_min_weight_decrease` |
+ | 4 | Active node after all adjustments | Enforce the total loss cap against starting reputation |
+ | 5 | Final reputation is below the minimum | Mark for removal; skip its node reward |
+@@ -963,7 +1001,7 @@ positive-weight assessment of the Probation node:
+ 
+ - Positive received performance applies the shared reputation recovery and increments
+   `SubnetNodeProbationProgress`.
+-- Performance at or below the configured threshold incurs the absence decrease
++- Zero performance incurs the absence decrease
+   and resets that progress.
+ - Promotion requires `probation_promotion_reputation` (default 100%) and the
+   configured number of qualifying rounds. `ProbationRounds` defaults to two.
+@@ -1061,8 +1099,8 @@ A missing round is simply not settled.
+ 
+ Before calculation, settlement validates the stored roster order and bounds
+ (3 through 64), eligible node ownership, stake total, parameters, and the shape
+-and absolute Q18 bounds of all stored partial rows. Unusable evidence produces `Cancelled`
+-with no node metrics. Valid evidence with no nonempty rows produces `NoScores`,
++of all stored partial rows. Scores may use the full u128 range. Unusable evidence
++produces `Cancelled` with no node metrics. Valid evidence with no nonempty rows produces `NoScores`,
+ with zero node metrics and no behavioral reputation changes. Both outcomes use the shared
+ allocation-retention path, but only `Cancelled` freezes all reputation changes.
+ 
+@@ -1083,7 +1121,7 @@ following sequence applies to nodes that choose to submit assessments.
+ 1. Read the subnet's mechanism and the exact `MatrixRounds(subnet_id, epoch)` record.
+    Verify that your node is an eligible submitter and determine its effective hotkey.
+ 2. Run the subnet's off-chain work/scoring protocol. Build an ordered subset of the stored
+-   roster with absolute Q18 scores. Include explicit zeros only for targets assessed as zero.
++   roster with unsigned u128 scores. Include explicit zeros only for targets assessed as zero.
+ 3. Save the raw row and a fresh secret salt. Calculate the commitment with the
+    canonical SCALE layout and submit during the commit phase.
+ 4. Confirm commitment inclusion. Reveal the saved bytes during the reveal phase;
+@@ -1111,7 +1149,7 @@ application. Do not disclose salts before the reveal phase.
+ | `SubnetMatrixReputation` | Subnet ID | Requested current and pending owner reputation policy |
+ | `MatrixRounds` | Subnet ID, local epoch | Frozen roster, weights, shared policy, algorithm `parameters`, bounded `reputation`, and block boundaries |
+ | `MatrixCommitments` | Subnet ID, local epoch, node ID | Commitment hash |
+-| `MatrixRows` | Subnet ID, local epoch, node ID | Exact revealed partial list of absolute Q18 scores |
++| `MatrixRows` | Subnet ID, local epoch, node ID | Exact revealed partial list of u128 scores |
+ | `MatrixResults` | Subnet ID, local epoch | Outcome, revealed weight, nonempty-row node count, and per-node metrics |
+ | `SubnetNodeReputation` | Subnet ID, node ID | Current reputation, which may differ from a past round's value |
+ | `SubnetNodeProbationProgress` | Subnet ID, node ID | Qualifying Probation progress |
+@@ -1157,7 +1195,7 @@ for Matrix rounds. No synthetic proposer is stored.
+ | `NotCommitPeriod` / `NotRevealPeriod` | The current block is outside the snapshotted commit or reveal phase |
+ | `AlreadyCommitted` / `AlreadyRevealed` | That node already completed the relevant action |
+ | `NoCommitFound` | Reveal was attempted without a stored commitment |
+-| `InvalidMatrixScores` | Self/unknown/duplicate target, invalid ordering, or score above Q |
++| `InvalidMatrixScores` | Self/unknown/duplicate target or invalid ordering |
+ | `RevealMismatch` | Scores, salt, or commitment inputs do not match |
+ 
+ Wrong-hotkey calls also fail the shared ownership checks. These submission errors
+@@ -1170,7 +1208,7 @@ no accuracy component but may still receive performance rewards from peer assess
+ | --- | --- | --- |
+ | Frozen voting and policy snapshots | Prevents mid-round stake/configuration changes from rewriting the calculation | Does not freeze future rounds |
+ | Commit/reveal | Prevents choosing a new commitment after current-round reveals begin | Does not prevent prior-round copying or coordination before commits |
+-| Absolute Q18 scores and per-target averages | Keeps partial and full lists comparable; omissions do not dilute assessments | Requires a common off-chain measurement scale |
++| Raw u128 scores and per-target averages | Keeps partial and full lists comparable; omissions do not dilute assessments | Requires a common off-chain measurement scale |
+ | Accuracy over overlapping targets | Supports independent sectors without a coverage requirement | Does not reward scoring volume; selecting easy targets can yield high accuracy |
+ | No self-score | Removes a direct self-vote | Does not exclude all same-validator siblings from received performance |
+ | Accuracy reference from other nodes | Excludes the scorer's own row from its accuracy benchmark | Does not prevent collusion, including among nodes sharing a validator |
+diff --git a/pallets/network/src/consensus/matrix/math.rs b/pallets/network/src/consensus/matrix/math.rs
+index 6e8e61c..62e0da6 100644
+--- a/pallets/network/src/consensus/matrix/math.rs
++++ b/pallets/network/src/consensus/matrix/math.rs
+@@ -1,8 +1,9 @@
+ //! Integer-only Matrix scoring. Stake transformations remain in the shared snapshot helper.
+ use super::*;
+ 
+-/// Largest-remainder normalization for reward shares. At most 64 inputs, each
+-/// bounded by Q^2 in the blend; totals and multiplication by Q fit in U256.
++/// Largest-remainder normalization for reward shares. Performance inputs may reach
++/// u128::MAX; accuracy inputs are at most Q and blended inputs at most Q^2.
++/// Even a u32-sized roster's sum, and each value times Q, fit in U256.
+ pub(crate) fn normalize(values: &BTreeMap<u32, U256>) -> BTreeMap<u32, u128> {
+     let total = values.values().fold(U256::zero(), |a, b| a + *b);
+     let mut result = BTreeMap::new();
+@@ -43,6 +44,10 @@ pub(crate) fn calculate<S: Get<u32>>(
+         round.nodes.iter().map(|n| (n.id, U256::zero())).collect();
+     let mut assessed_weight: BTreeMap<u32, u128> = round.nodes.iter().map(|n| (n.id, 0)).collect();
+     let mut total = 0u128;
++    // Settlement verifies sum(stake.weights) == stake.total_weight <= u128::MAX
++    // and unique targets per row. Thus each column is bounded by
++    // u128::MAX * sum(stake.weights) <= u128::MAX^2, which fits U256 regardless
++    // of the number of assessors. Full-width scores must never be narrowed early.
+     for (&id, row) in &informative {
+         let weight = round.stake.weights.get(&id).copied().unwrap_or(0);
+         total += weight;
+@@ -92,7 +97,8 @@ pub(crate) fn calculate<S: Get<u32>>(
+             let error = score.score.abs_diff(reference);
+             if error < tau {
+                 // floor(Q * max(0, 1 - (error / tau)^2)), with one division.
+-                // Q * tau^2 <= Q^3 fits U256; the at-most-64 quality sum fits u128.
++                // Only errors below tau <= Q are squared, even for full-width scores.
++                // Q * tau^2 <= Q^3 fits U256; a u32-sized roster's quality sum fits u128.
+                 let error_squared = U256::from(error) * U256::from(error);
+                 quality_sum +=
+                     (U256::from(q) * (tau_squared - error_squared) / tau_squared).as_u128();
+diff --git a/pallets/network/src/consensus/matrix/settlement.rs b/pallets/network/src/consensus/matrix/settlement.rs
+index 489ec4f..f842046 100644
+--- a/pallets/network/src/consensus/matrix/settlement.rs
++++ b/pallets/network/src/consensus/matrix/settlement.rs
+@@ -102,11 +102,7 @@ impl<T: Config> Pallet<T> {
+             let mut node_rewards = Vec::new();
+             let mut node_delegate_stake_rewards = Vec::new();
+             let mut node_delegate_account_allocations = Vec::new();
+-            if result
+-                .nodes
+-                .values()
+-                .filter(|n| n.performance > round.reputation.performance_threshold)
+-                .count()
++            if result.nodes.values().filter(|n| n.performance > 0).count()
+                 >= round.policy.min_subnet_nodes as usize
+             {
+                 Self::increase_subnet_reputation(
+@@ -210,14 +206,12 @@ impl<T: Config> Pallet<T> {
+                             .min(PERCENTAGE_FACTOR_U128);
+                         reputation = Self::decrease_rep(reputation, decrease, None);
+                     }
+-                } else if metrics.performance > round.reputation.performance_threshold {
++                } else if metrics.performance > 0 {
+                     reputation = Self::increase_rep(reputation, factors.included_increase, None);
+                 }
+                 // A lone revealer has no external assessment. Do not penalize it for
+                 // other nodes failing to provide a score or for the resulting zero weight.
+-                if has_received_assessment
+-                    && metrics.performance <= round.reputation.performance_threshold
+-                {
++                if has_received_assessment && metrics.performance == 0 {
+                     reputation = Self::decrease_rep(reputation, factors.absent_decrease, None);
+                 }
+                 if node.classification.node_class == SubnetNodeClass::Active {
+@@ -246,7 +240,7 @@ impl<T: Config> Pallet<T> {
+             }
+             if node.classification.node_class == SubnetNodeClass::Probation {
+                 if has_received_assessment {
+-                    if metrics.performance > round.reputation.performance_threshold {
++                    if metrics.performance > 0 {
+                         Self::handle_probation_node(
+                             meter,
+                             subnet_id,
+diff --git a/pallets/network/src/consensus/matrix/types.rs b/pallets/network/src/consensus/matrix/types.rs
+index 391b5c7..7e473e0 100644
+--- a/pallets/network/src/consensus/matrix/types.rs
++++ b/pallets/network/src/consensus/matrix/types.rs
+@@ -57,7 +57,7 @@ pub struct MatrixRound {
+ }
+ 
+ impl MatrixRound {
+-    /// Partial, sorted target lists use absolute Q18 scores. Empty means abstention;
++    /// Partial, sorted target lists accept the full u128 score range. Empty means abstention;
+     /// an explicit zero is an assessment. Both reveal and settlement use this contract.
+     pub(crate) fn valid_scores(&self, scorer: u32, scores: &[SubnetNodeConsensusData]) -> bool {
+         scores
+@@ -65,7 +65,6 @@ impl MatrixRound {
+             .all(|pair| pair[0].subnet_node_id < pair[1].subnet_node_id)
+             && scores.iter().all(|score| {
+                 score.subnet_node_id != scorer
+-                    && score.score <= PERCENTAGE_FACTOR_U128
+                     && self
+                         .nodes
+                         .binary_search_by_key(&score.subnet_node_id, |n| n.id)
+diff --git a/pallets/network/src/lib.rs b/pallets/network/src/lib.rs
+index 796a1b8..dcd4d74 100644
+--- a/pallets/network/src/lib.rs
++++ b/pallets/network/src/lib.rs
+@@ -8589,7 +8589,7 @@ pub mod pallet {
+             )
+         }
+ 
+-        /// Reveal a sorted subset of other roster nodes with absolute Q18 scores (0..=1e18).
++        /// Reveal a sorted subset of other roster nodes with scores in 0..=u128::MAX.
+         /// Omission is not a zero assessment; an empty list is an abstention.
+         #[pallet::call_index(191)]
+         #[pallet::weight(Pallet::<T>::matrix_submission_weight())]
+diff --git a/pallets/network/src/tests/matrix.rs b/pallets/network/src/tests/matrix.rs
+index be2aff6..543f12c 100644
+--- a/pallets/network/src/tests/matrix.rs
++++ b/pallets/network/src/tests/matrix.rs
+@@ -116,6 +116,10 @@ fn uniform(round: &MatrixRound) -> BTreeMap<u32, MatrixScores<Test>> {
+ }
+ 
+ pub(super) fn fixture() -> (u32, u32) {
++    fixture_with_nodes(4)
++}
++
++fn fixture_with_nodes(count: u32) -> (u32, u32) {
+     increase_epochs(50);
+     let name = b"matrix-fixture".to_vec();
+     let mut data = default_registration_subnet_data(
+@@ -123,10 +127,18 @@ pub(super) fn fixture() -> (u32, u32) {
+         MaxAttestationSubnetNodes::<Test>::get(),
+         name.clone(),
+         0,
+-        4,
++        count,
+     );
+     data.consensus_mechanism = ConsensusMechanism::Matrix;
+-    build_registered_subnet(name.clone(), 0, 4, 10_000 * Q, 100 * Q, true, Some(data));
++    build_registered_subnet(
++        name.clone(),
++        0,
++        count,
++        10_000 * Q,
++        100 * Q,
++        true,
++        Some(data),
++    );
+     let subnet = SubnetName::<Test>::get(name).unwrap();
+     let owner = SubnetOwner::<Test>::get(subnet).unwrap();
+     assert_eq!(
+@@ -143,7 +155,7 @@ pub(super) fn fixture() -> (u32, u32) {
+         RuntimeOrigin::signed(owner),
+         subnet
+     ));
+-    for node in 1..=4 {
++    for node in 1..=count {
+         let validator = SubnetNodeValidatorId::<Test>::get(subnet, node).unwrap();
+         assert_ok!(Network::handle_increase_account_validator_delegate_stake(
+             &account(99),
+@@ -232,6 +244,216 @@ fn normalization_is_exact_scale_invariant_and_full_width() {
+     assert!(normalized(&[(1, 0), (2, 0)]).iter().all(|s| s.score == 0));
+ }
+ 
++#[test]
++fn full_width_scores_reveal_and_settle_at_the_live_node_limit() {
++    for (count, value) in [(4, Q + 1), (4, u128::MAX), (64, u128::MAX)] {
++        new_test_ext().execute_with(|| {
++            let (subnet, epoch) = fixture_with_nodes(count);
++            MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
++                round.as_mut().unwrap().stake = maximum_voting_round(count).stake;
++            });
++            let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
++            let rows: BTreeMap<_, _> = (1..=count)
++                .map(|id| (id, raw_row(&round, id, value)))
++                .collect();
++            let before: Vec<_> = (1..=count)
++                .map(|id| NodeSubnetStake::<Test>::get(id, subnet))
++                .collect();
++            submit_rows(subnet, epoch, &rows);
++            for (&id, row) in &rows {
++                assert_eq!(
++                    MatrixRows::<Test>::get((subnet, epoch, id)),
++                    Some(row.clone())
++                );
++            }
++            Network::settle_matrix_round(subnet, epoch + 1);
++            let result = MatrixResults::<Test>::get(subnet, epoch).unwrap();
++            assert_eq!(result.outcome, MatrixOutcome::Accepted);
++            assert_eq!(result.revealed_weight, u128::MAX);
++            assert_eq!(result.nodes.values().map(|n| n.weight).sum::<u128>(), Q);
++            for (&id, metrics) in &result.nodes {
++                assert_eq!(metrics.performance, value);
++                assert_eq!(metrics.accuracy, Q);
++                assert!(NodeSubnetStake::<Test>::get(id, subnet) > before[id as usize - 1]);
++            }
++            let paid: Vec<_> = (1..=count)
++                .map(|id| NodeSubnetStake::<Test>::get(id, subnet))
++                .collect();
++            Network::settle_matrix_round(subnet, epoch + 1);
++            assert_eq!(MatrixResults::<Test>::get(subnet, epoch), Some(result));
++            assert_eq!(
++                (1..=count)
++                    .map(|id| NodeSubnetStake::<Test>::get(id, subnet))
++                    .collect::<Vec<_>>(),
++                paid
++            );
++        });
++    }
++}
++
++fn maximum_voting_round(count: u32) -> MatrixRound {
++    let mut round = pure_round(count);
++    let n = u128::from(count);
++    round.stake.weights = (1..=count)
++        .map(|id| {
++            (
++                id,
++                u128::MAX / n + u128::from(u128::from(id) <= u128::MAX % n),
++            )
++        })
++        .collect();
++    round.stake.total_weight = u128::MAX;
++    round
++}
++
++#[test]
++fn full_width_scores_do_not_overflow_at_any_supported_population() {
++    for count in 3..=NetworkMaxMatrixSubnetNodesUpperBound::get() {
++        let round = maximum_voting_round(count);
++        let rows = (1..=count)
++            .map(|id| (id, raw_row(&round, id, u128::MAX)))
++            .collect();
++        let result = math::calculate(&round, &rows);
++        assert_eq!(result.revealed_weight, u128::MAX);
++        for (&id, metrics) in &result.nodes {
++            assert!(metrics.has_received_assessment && metrics.has_accuracy_reference);
++            assert_eq!(metrics.performance, u128::MAX);
++            assert_eq!(metrics.accuracy, Q);
++            let n = u128::from(count);
++            assert_eq!(metrics.weight, Q / n + u128::from(u128::from(id) <= Q % n));
++        }
++        assert_eq!(result.nodes.values().map(|n| n.weight).sum::<u128>(), Q);
++    }
++}
++
++#[test]
++fn full_width_scores_do_not_overflow_in_larger_simulated_rosters() {
++    // Arithmetic simulation only: the chain's 64-node admission/encoding cap is unchanged.
++    type ResearchScores = BoundedVec<SubnetNodeConsensusData, frame_support::traits::ConstU32<512>>;
++    for count in [65, 128, 256, 512] {
++        let round = maximum_voting_round(count);
++        let rows: BTreeMap<u32, ResearchScores> = (1..=count)
++            .map(|id| {
++                let row: Vec<_> = (1..=count)
++                    .filter(|target| *target != id)
++                    .map(|target| SubnetNodeConsensusData {
++                        subnet_node_id: target,
++                        score: u128::MAX,
++                    })
++                    .collect();
++                (id, row.try_into().unwrap())
++            })
++            .collect();
++        let result = math::calculate(&round, &rows);
++        assert_eq!(result.revealed_nodes, count);
++        assert_eq!(result.revealed_weight, u128::MAX);
++        assert_eq!(result.nodes.values().map(|n| n.weight).sum::<u128>(), Q);
++        assert!(result
++            .nodes
++            .values()
++            .all(|n| n.performance == u128::MAX && n.accuracy == Q));
++    }
++}
++
++#[test]
++fn full_width_accuracy_preserves_small_errors_and_clips_large_errors_before_squaring() {
++    let mut round = pure_round(3);
++    round.stake.weights = BTreeMap::from([(1, u128::MAX / 2), (2, u128::MAX / 2), (3, 1)]);
++    round.stake.total_weight = u128::MAX;
++    for (tau, error, accuracy) in [
++        (Q / 2, 0, Q),
++        (Q / 2, 1, Q - 1),
++        (Q / 2, Q / 4, 3 * Q / 4),
++        (Q / 2, Q / 2, 0),
++        (Q / 2, u128::MAX, 0),
++        (Q, 0, Q),
++        (Q, Q / 2, 3 * Q / 4),
++        (Q, Q - 1, 1),
++        (1, 0, Q),
++        (1, 1, 0),
++    ] {
++        round.parameters.accuracy_error_threshold = tau;
++        let rows = BTreeMap::from([
++            (1, scores(&[(3, u128::MAX)])),
++            (2, scores(&[(3, u128::MAX - error)])),
++        ]);
++        let result = math::calculate(&round, &rows);
++        for id in [1, 2] {
++            assert!(result.nodes[&id].has_accuracy_reference);
++            assert_eq!(result.nodes[&id].accuracy, accuracy);
++        }
++        // Equal assessing stake gives floor((MAX + MAX-error) / 2), without a u128 sum.
++        assert_eq!(
++            result.nodes[&3].performance,
++            u128::MAX - error / 2 - error % 2
++        );
++        assert_eq!(result.nodes[&3].weight, Q);
++    }
++}
++
++#[test]
++fn full_width_scores_with_excess_total_voting_weight_cancel_before_arithmetic() {
++    new_test_ext().execute_with(|| {
++        let (subnet, epoch) = fixture();
++        let round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
++        let rows = (1..=4)
++            .map(|id| (id, raw_row(&round, id, u128::MAX)))
++            .collect();
++        submit_rows(subnet, epoch, &rows);
++        MatrixRounds::<Test>::mutate(subnet, epoch, |round| {
++            let round = round.as_mut().unwrap();
++            round.stake.weights = BTreeMap::from([(1, u128::MAX), (2, u128::MAX), (3, 0), (4, 0)]);
++            round.stake.total_weight = u128::MAX;
++        });
++        // Without aggregate validation, two maximum weighted contributions overflow U256.
++        let contribution = U256::from(u128::MAX)
++            .checked_mul(U256::from(u128::MAX))
++            .unwrap();
++        assert!(contribution.checked_add(contribution).is_none());
++        let before: Vec<_> = (1..=4)
++            .map(|id| NodeSubnetStake::<Test>::get(id, subnet))
++            .collect();
++        Network::settle_matrix_round(subnet, epoch + 1);
++        assert_eq!(
++            MatrixResults::<Test>::get(subnet, epoch).unwrap().outcome,
++            MatrixOutcome::Cancelled
++        );
++        assert_eq!(
++            (1..=4)
++                .map(|id| NodeSubnetStake::<Test>::get(id, subnet))
++                .collect::<Vec<_>>(),
++            before
++        );
++        assert_eq!(SubnetRewardCapacitor::<Test>::get(subnet), 10 * Q);
++    });
++}
++
++#[test]
++fn full_width_arithmetic_bounds_cover_every_representable_node_count() {
++    let max_score = U256::from(u128::MAX);
++    let q = U256::from(Q);
++    // Even all possible u32 IDs, a more generous bound than any u32 admission limit.
++    let nodes = U256::from(u32::MAX) + U256::one();
++    assert!(max_score.checked_mul(max_score).is_some()); // Weighted column.
++    assert!(nodes.checked_mul(max_score).is_some()); // Sum of received performances.
++    assert!(max_score.checked_mul(q).is_some()); // Normalize full-width performances.
++    assert!(q.checked_mul(q).unwrap().checked_mul(q).is_some()); // Accuracy/blend numerator.
++    assert!(nodes.checked_mul(q).unwrap() <= max_score); // u128 quality accumulator.
++
++    // Hypothetical first overflow in quality_sum if the ID/roster bounds were removed:
++    // one perfect Q18 quality per comparable target; at most N-1 targets per scorer.
++    let last_safe_targets = u128::MAX / Q;
++    assert!(last_safe_targets.checked_mul(Q).is_some());
++    assert!((last_safe_targets + 1).checked_mul(Q).is_none());
++    let first_overflow_nodes = last_safe_targets + 2;
++    assert_eq!(first_overflow_nodes, 340_282_366_920_938_463_465u128);
++    assert!(U256::from(first_overflow_nodes) > nodes);
++    // The U256 performance total remains safe there, so it is not the first accumulator.
++    assert!(U256::from(first_overflow_nodes)
++        .checked_mul(max_score)
++        .is_some());
++}
++
+ #[test]
+ fn matching_independent_vectors_have_perfect_accuracy() {
+     let round = pure_round(3);
+@@ -473,12 +695,12 @@ fn sparse_weighted_arithmetic_handles_maximum_stake_and_zero_weight_assessors()
+     round.stake.weights = BTreeMap::from([(1, u128::MAX - 1), (2, 1), (3, 0), (4, 0)]);
+     round.stake.total_weight = u128::MAX;
+     let rows = BTreeMap::from([
+-        (1, scores(&[(3, Q)])),
+-        (2, scores(&[(3, Q)])),
+-        (3, scores(&[(1, Q), (4, Q)])),
++        (1, scores(&[(3, u128::MAX)])),
++        (2, scores(&[(3, u128::MAX)])),
++        (3, scores(&[(1, u128::MAX), (4, u128::MAX)])),
+     ]);
+     let result = math::calculate(&round, &rows);
+-    assert_eq!(result.nodes[&3].performance, Q);
++    assert_eq!(result.nodes[&3].performance, u128::MAX);
+     assert_eq!(result.nodes[&3].weight, Q);
+     assert_eq!(result.nodes[&1].accuracy, Q);
+     assert_eq!(result.nodes[&2].accuracy, Q);
+@@ -533,10 +755,8 @@ fn partial_reveals_settle_and_omitted_nodes_keep_reputation_and_receive_no_rewar
+ #[test]
+ fn sparse_validation_rejects_invalid_entries_at_reveal_and_settlement() {
+     for invalid in [
+-        scores(&[(1, Q)]),     // Self.
+-        scores(&[(99, Q)]),    // Outside the roster.
+-        scores(&[(2, Q + 1)]), // Above the absolute scale.
+-        scores(&[(2, u128::MAX)]),
++        scores(&[(1, Q)]),         // Self.
++        scores(&[(99, Q)]),        // Outside the roster.
+         scores(&[(2, Q), (2, 0)]), // Duplicate.
+         scores(&[(3, Q), (2, Q)]), // Out of order.
+     ] {
+@@ -3049,8 +3269,8 @@ fn global_timing_and_population_limits_are_used_by_new_rounds() {
+ }
+ 
+ #[test]
+-fn configured_performance_threshold_and_promotion_reputation_are_snapshotted() {
+-    for received in [Q / 2, Q / 2 + 1] {
++fn positive_performance_and_snapshotted_promotion_reputation_govern_probation() {
++    for received in [0, 1, Q / 2, Q] {
+         new_test_ext().execute_with(|| {
+             let (subnet, epoch) = fixture();
+             MatrixRounds::<Test>::remove(subnet, epoch);
+@@ -3059,7 +3279,6 @@ fn configured_performance_threshold_and_promotion_reputation_are_snapshotted() {
+                 node.classification.node_class = SubnetNodeClass::Probation;
+             });
+             let parameters = MatrixReputation {
+-                performance_threshold: Q / 2,
+                 probation_promotion_reputation: 80 * Q / 100,
+                 ..MatrixReputation::default()
+             };
+@@ -3074,7 +3293,7 @@ fn configured_performance_threshold_and_promotion_reputation_are_snapshotted() {
+             );
+             Network::open_matrix_round(subnet, epoch);
+             let frozen = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
+-            // Later configuration must not alter either threshold for this round.
++            // Later configuration must not alter the promotion threshold for this round.
+             assert_ok!(update_reputation_config(
+                 subnet,
+                 MatrixReputation::default()
+@@ -3086,7 +3305,7 @@ fn configured_performance_threshold_and_promotion_reputation_are_snapshotted() {
+             );
+             Network::settle_matrix_round(subnet, epoch + 1);
+             assert_eq!(MatrixRounds::<Test>::get(subnet, epoch).unwrap(), frozen);
+-            let promoted = received > parameters.performance_threshold;
++            let promoted = received > 0;
+             assert_eq!(
+                 SubnetNodesData::<Test>::get(subnet, 4)
+                     .classification
+@@ -3119,7 +3338,6 @@ fn full_reputation_bounds() -> MatrixReputationBounds {
+             reputation_accuracy_tolerance: 0,
+             max_reputation_decrease: 0,
+             max_reputation_increase: 0,
+-            performance_threshold: 0,
+             probation_promotion_reputation: 0,
+         },
+         max: MatrixReputation {
+@@ -3128,7 +3346,6 @@ fn full_reputation_bounds() -> MatrixReputationBounds {
+             reputation_accuracy_tolerance: Q,
+             max_reputation_decrease: Q,
+             max_reputation_increase: Q,
+-            performance_threshold: Q - 1,
+             probation_promotion_reputation: Q,
+         },
+     }
+@@ -3240,7 +3457,6 @@ fn owner_reputation_limits_are_inclusive_and_enforced_for_every_field() {
+         check!(reputation_accuracy_tolerance);
+         check!(max_reputation_decrease);
+         check!(max_reputation_increase);
+-        check!(performance_threshold);
+         check!(probation_promotion_reputation);
+     });
+ }
+@@ -3265,7 +3481,6 @@ fn collective_reputation_bounds_validate_every_range_without_subnet_scans() {
+         inverted!(reputation_accuracy_tolerance);
+         inverted!(max_reputation_decrease);
+         inverted!(max_reputation_increase);
+-        inverted!(performance_threshold);
+         inverted!(probation_promotion_reputation);
+         for (minimum, maximum) in [(0, Q / 2), (Q / 2, Q)] {
+             let mut bounds = initial;
+@@ -3443,10 +3658,6 @@ fn malformed_reputation_snapshots_cancel_and_invalid_limits_prevent_new_rounds()
+             max_reputation_increase: Q + 1,
+             ..MatrixReputation::default()
+         },
+-        MatrixReputation {
+-            performance_threshold: Q,
+-            ..MatrixReputation::default()
+-        },
+         MatrixReputation {
+             probation_promotion_reputation: Q + 1,
+             ..MatrixReputation::default()
+diff --git a/pallets/network/src/utilities/matrix_reputation.rs b/pallets/network/src/utilities/matrix_reputation.rs
+index 22e8f10..336e341 100644
+--- a/pallets/network/src/utilities/matrix_reputation.rs
++++ b/pallets/network/src/utilities/matrix_reputation.rs
+@@ -15,8 +15,6 @@ pub struct MatrixReputation {
+     pub max_reputation_decrease: u128,
+     /// Maximum accuracy gain as a fraction of starting reputation, before service penalties.
+     pub max_reputation_increase: u128,
+-    /// Received performance must strictly exceed this threshold to qualify as positive work.
+-    pub performance_threshold: u128,
+     pub probation_promotion_reputation: u128,
+ }
+ 
+@@ -29,7 +27,6 @@ impl Default for MatrixReputation {
+             reputation_accuracy_tolerance: q / 10,
+             max_reputation_decrease: q / 10,
+             max_reputation_increase: q / 20,
+-            performance_threshold: 0,
+             probation_promotion_reputation: q,
+         }
+     }
+@@ -44,18 +41,16 @@ impl MatrixReputation {
+             && self.reputation_accuracy_tolerance <= q
+             && self.max_reputation_decrease <= q
+             && self.max_reputation_increase <= q
+-            && self.performance_threshold < q
+             && self.probation_promotion_reputation <= q
+     }
+ 
+-    fn values(&self) -> [u128; 7] {
++    fn values(&self) -> [u128; 6] {
+         [
+             self.reputation_gain_min_accuracy,
+             self.reputation_gain_peer_factor,
+             self.reputation_accuracy_tolerance,
+             self.max_reputation_decrease,
+             self.max_reputation_increase,
+-            self.performance_threshold,
+             self.probation_promotion_reputation,
+         ]
+     }
+@@ -78,7 +73,6 @@ impl Default for MatrixReputationBounds {
+                 reputation_accuracy_tolerance: 5 * q / 100,
+                 max_reputation_decrease: q / 100,
+                 max_reputation_increase: 0,
+-                performance_threshold: 0,
+                 probation_promotion_reputation: 80 * q / 100,
+             },
+             max: MatrixReputation {
+@@ -87,7 +81,6 @@ impl Default for MatrixReputationBounds {
+                 reputation_accuracy_tolerance: 20 * q / 100,
+                 max_reputation_decrease: q / 10,
+                 max_reputation_increase: 7 * q / 100,
+-                performance_threshold: q / 2,
+                 probation_promotion_reputation: q,
+             },
+         }
+@@ -144,10 +137,6 @@ impl MatrixReputationBounds {
+                 self.min.max_reputation_increase,
+                 self.max.max_reputation_increase,
+             ),
+-            performance_threshold: value.performance_threshold.clamp(
+-                self.min.performance_threshold,
+-                self.max.performance_threshold,
+-            ),
+             probation_promotion_reputation: value.probation_promotion_reputation.clamp(
+                 self.min.probation_promotion_reputation,
+                 self.max.probation_promotion_reputation,
+diff --git a/precompiles/network/README.md b/precompiles/network/README.md
+index 218c595..3544930 100644
+--- a/precompiles/network/README.md
++++ b/precompiles/network/README.md
+@@ -176,7 +176,7 @@ See the [Matrix reputation rules](../../pallets/network/src/consensus/matrix/REA
+ 
+ Subnet owners configure reputation separately through
+ `ownerSetMatrixReputation(uint32,MatrixReputation)` in `ISubnets` (native
+-`owner_set_matrix_reputation`). Its seven Q18 fields are defined in `NetworkTypes.sol`.
++`owner_set_matrix_reputation`). Its six Q18 fields are defined in `NetworkTypes.sol`.
+ Native dispatch requires the exact subnet owner, a Matrix subnet, an unpaused
+ network, and values within the collective bounds. The existing owner factor cooldown
+ (at least one subnet epoch) applies; open rounds keep their snapshots.
+diff --git a/precompiles/network/coverage.json b/precompiles/network/coverage.json
+index 7d7ee61..78f337d 100644
+--- a/precompiles/network/coverage.json
++++ b/precompiles/network/coverage.json
+@@ -2767,7 +2767,7 @@
+     "origin": "signed",
+     "index": 192,
+     "domain": "Subnets",
+-    "signature": "ownerSetMatrixReputation(uint32,(uint128,uint128,uint128,uint128,uint128,uint128,uint128))",
++    "signature": "ownerSetMatrixReputation(uint32,(uint128,uint128,uint128,uint128,uint128,uint128))",
+     "status": "implemented",
+     "authorization": "Immediate caller must be the subnet owner; collective reputation limits apply"
+   },
+diff --git a/precompiles/network/interfaces/IConsensus.sol b/precompiles/network/interfaces/IConsensus.sol
+index 3815720..d7d3d7a 100644
+--- a/precompiles/network/interfaces/IConsensus.sol
++++ b/precompiles/network/interfaces/IConsensus.sol
+@@ -8,7 +8,7 @@ interface IConsensus {
+     /// Network::commit_matrix_scores (call index 190).
+     function commitMatrixScores(uint32 subnetId, uint32 subnetEpoch, uint32 subnetNodeId, bytes32 commitment) external;
+     /// Network::reveal_matrix_scores (call index 191). Salt is exactly 32 bytes.
+-    /// Sorted subset of other roster nodes; absolute scores 0..=1e18.
++    /// Sorted subset of other roster nodes; scores may use the full uint128 range.
+     /// Omitted targets are unassessed; an empty list abstains.
+     function revealMatrixScores(uint32 subnetId, uint32 subnetEpoch, uint32 subnetNodeId, NodeScore[] calldata scores, bytes32 salt) external;
+     /// Network::propose_attestation (call index 69).
+diff --git a/precompiles/network/interfaces/NetworkTypes.sol b/precompiles/network/interfaces/NetworkTypes.sol
+index 6e51910..0168e9f 100644
+--- a/precompiles/network/interfaces/NetworkTypes.sol
++++ b/precompiles/network/interfaces/NetworkTypes.sol
+@@ -239,6 +239,5 @@ struct MatrixReputation {
+     uint128 reputationAccuracyTolerance;
+     uint128 maxReputationDecrease;
+     uint128 maxReputationIncrease;
+-    uint128 performanceThreshold;
+     uint128 probationPromotionReputation;
+ }
+diff --git a/precompiles/network/src/convert.rs b/precompiles/network/src/convert.rs
+index 67cbe63..10d9408 100644
+--- a/precompiles/network/src/convert.rs
++++ b/precompiles/network/src/convert.rs
+@@ -306,7 +306,6 @@ pub fn matrix_reputation(value: &abi::MatrixReputation) -> pallet_network::Matri
+         reputation_accuracy_tolerance: value.reputationAccuracyTolerance,
+         max_reputation_decrease: value.maxReputationDecrease,
+         max_reputation_increase: value.maxReputationIncrease,
+-        performance_threshold: value.performanceThreshold,
+         probation_promotion_reputation: value.probationPromotionReputation,
+     }
+ }
+diff --git a/precompiles/network/src/tests.rs b/precompiles/network/src/tests.rs
+index 2128ab9..ebfa27d 100644
+--- a/precompiles/network/src/tests.rs
++++ b/precompiles/network/src/tests.rs
+@@ -238,7 +238,6 @@ fn matrix_reputation_abi_preserves_all_owner_fields_and_bounds_stay_native() {
+         reputationAccuracyTolerance: 3,
+         maxReputationDecrease: 4,
+         maxReputationIncrease: 5,
+-        performanceThreshold: 6,
+         probationPromotionReputation: 7,
+     };
+     assert_eq!(
+@@ -249,7 +248,6 @@ fn matrix_reputation_abi_preserves_all_owner_fields_and_bounds_stay_native() {
+             reputation_accuracy_tolerance: 3,
+             max_reputation_decrease: 4,
+             max_reputation_increase: 5,
+-            performance_threshold: 6,
+             probation_promotion_reputation: 7,
+         }
+     );
+@@ -260,6 +258,7 @@ fn matrix_reputation_abi_preserves_all_owner_fields_and_bounds_stay_native() {
+         },
+     );
+     let encoded = call.abi_encode();
++    assert_eq!(encoded.len(), 4 + 7 * 32); // Selector, subnet ID and six policy fields.
+     let decoded = abi::ISubnets::ISubnetsCalls::abi_decode(&encoded).unwrap();
+     assert_eq!(decoded, call);
+     let entries: Vec<serde_json::Value> =
+diff --git a/runtime/src/tests/revive/network_precompiles/mod.rs b/runtime/src/tests/revive/network_precompiles/mod.rs
+index dfdde36..bd51413 100644
+--- a/runtime/src/tests/revive/network_precompiles/mod.rs
++++ b/runtime/src/tests/revive/network_precompiles/mod.rs
+@@ -1443,7 +1443,6 @@ fn matrix_owner_reputation_native_and_precompile_match_and_enforce_limits() {
+                     7 * q / 100
+                 },
+                 maxReputationIncrease: 3 * q / 100,
+-                performanceThreshold: q / 10,
+                 probationPromotionReputation: 9 * q / 10,
+             };
+             System::reset_events();

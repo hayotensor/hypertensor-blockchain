@@ -23,7 +23,7 @@ use crate::{
     ValidatorNodeDelegateStakeWeights, ValidatorSubnetNodes, ValidatorsData,
     NETWORK_EPOCH_PRELIMINARIES_SLOT,
 };
-use crate::{AttestEntry, ConsensusPolicySnapshot, Event, SubnetReputationFactors};
+use crate::{AttestEntry, AttestationPolicySnapshot, Event, SubnetReputationFactors};
 use frame_support::dispatch::{DispatchResultWithPostInfo, Pays};
 use frame_support::pallet_prelude::DispatchResult;
 use frame_support::traits::Currency;
@@ -190,9 +190,9 @@ fn calculate_fixture_attestor_weights(
                 .ok_or(Error::<Test>::InvalidSubnetNodeId)
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
-    Ok(Network::snapshot_consensus_attestor_weights(
+    Ok(Network::snapshot_consensus_voting_weights(
         subnet_id,
-        &Network::consensus_policy_snapshot(subnet_id, subnet_epoch),
+        &Network::attestation_policy_snapshot(subnet_id, subnet_epoch),
         &identities,
     ))
 }
@@ -1461,9 +1461,9 @@ fn test_consensus_snapshot_uses_supplied_identity_mapping() {
         );
 
         SubnetNodeValidatorId::<Test>::remove(subnet_id, 1);
-        let snapshot = Network::snapshot_consensus_attestor_weights(
+        let snapshot = Network::snapshot_consensus_voting_weights(
             subnet_id,
-            &Network::consensus_policy_snapshot(subnet_id, 0),
+            &Network::attestation_policy_snapshot(subnet_id, 0),
             &BTreeMap::from([(1, validator_id)]),
         );
         assert_eq!(snapshot.weights, BTreeMap::from([(1, 9)]));
@@ -2646,7 +2646,7 @@ fn test_post_election_withdrawal_allocation_and_node_count_apply_to_next_round()
                 (subnet_id, queued_node_id, test_percent(3, 4))
             ],
         ));
-        let changed = Network::snapshot_consensus_attestor_weights(
+        let changed = Network::snapshot_consensus_voting_weights(
             subnet_id,
             &round.policy,
             &round.eligible_validator_identity_ids,
@@ -2680,7 +2680,7 @@ fn test_post_election_withdrawal_allocation_and_node_count_apply_to_next_round()
         );
 
         set_block_to_subnet_slot_epoch(subnet_epoch + 1, subnet_id);
-        let next_expected = Network::snapshot_consensus_attestor_weights(
+        let next_expected = Network::snapshot_consensus_voting_weights(
             subnet_id,
             &round.policy,
             &round.eligible_validator_identity_ids,
@@ -5239,7 +5239,7 @@ fn run_strong_rejection_attestor_reputation_case(
         let starting_pool_balance = 500;
         let percentage_factor = Network::percentage_factor_as_u128();
         let reputation_factors = SubnetReputationFactors::default();
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             min_attestation_percentage: test_percent(2, 3),
             strong_rejection_threshold: strong_rejection_threshold,
             reputation_factors,
@@ -6559,7 +6559,7 @@ fn test_attestor_reward_factor_never_falls_below_integer_fallback() {
         percentage_factor - 1,
         percentage_factor,
     ] {
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             attestor_min_reward_factor: minimum,
             attestor_reward_exponent: 10,
             ..Default::default()
@@ -9437,7 +9437,7 @@ fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
         let base_validator_reward = 100;
         let initial_node_stake = 10_000;
 
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             min_attestation_percentage: test_percent(2, 3),
             super_majority_attestation_ratio: test_percent(2, 3),
             base_validator_reward,

@@ -165,6 +165,11 @@ fn register_extra_node(subnet: u32) -> frame_support::dispatch::DispatchResult {
         &coldkey,
         10_000 * PERCENTAGE_FACTOR_U128,
     ));
+    try_register_extra_node(subnet)
+}
+
+fn try_register_extra_node(subnet: u32) -> frame_support::dispatch::DispatchResult {
+    let coldkey = ValidatorColdkey::<Test>::get(1).unwrap();
     Network::register_subnet_node(
         RuntimeOrigin::signed(coldkey),
         1,
@@ -199,9 +204,26 @@ fn bootstrap_registration_uses_only_its_consensus_capacity() {
         new_test_ext().execute_with(|| {
             let subnet = node_limit_fixture(mechanism);
             set_selected_capacity(mechanism, 5);
+            if mechanism == ConsensusMechanism::Matrix {
+                MaxRegisteredNodes::<Test>::insert(subnet, 0);
+            }
             for expected in [4, 5] {
                 assert_ok!(register_extra_node(subnet));
                 assert_eq!(TotalAdmittedSubnetNodes::<Test>::get(subnet), expected);
+                assert_eq!(
+                    SubnetNodesData::<Test>::get(subnet, expected)
+                        .classification
+                        .node_class,
+                    SubnetNodeClass::Active
+                );
+                assert_eq!(
+                    SubnetNodeElectionSlots::<Test>::get(subnet).contains(&expected),
+                    mechanism == ConsensusMechanism::Attestation
+                );
+                assert!(SubnetNodeQueue::<Test>::get(subnet).is_empty());
+                assert!(!QueuedSubnetNodesData::<Test>::contains_key(
+                    subnet, expected
+                ));
             }
             // Fund before assert_noop so the rejected dispatch itself must be atomic.
             let coldkey = ValidatorColdkey::<Test>::get(1).unwrap();
@@ -232,7 +254,7 @@ fn bootstrap_registration_uses_only_its_consensus_capacity() {
 }
 
 #[test]
-fn queue_admission_obeys_each_mechanism_capacity_and_reopens_when_raised() {
+fn active_admission_obeys_each_mechanism_capacity_and_reopens_when_raised() {
     for mechanism in [ConsensusMechanism::Attestation, ConsensusMechanism::Matrix] {
         new_test_ext().execute_with(|| {
             let subnet = node_limit_fixture(mechanism);
@@ -246,6 +268,31 @@ fn queue_admission_obeys_each_mechanism_capacity_and_reopens_when_raised() {
                 subnet
             ));
             set_selected_capacity(mechanism, 5);
+            if mechanism == ConsensusMechanism::Matrix {
+                for expected in [4, 5] {
+                    assert_ok!(register_extra_node(subnet));
+                    assert_eq!(TotalAdmittedSubnetNodes::<Test>::get(subnet), expected);
+                    assert_eq!(
+                        SubnetNodesData::<Test>::get(subnet, expected)
+                            .classification
+                            .node_class,
+                        SubnetNodeClass::Active
+                    );
+                }
+                assert_noop!(
+                    try_register_extra_node(subnet),
+                    Error::<Test>::MatrixPreviousEpochWeightsUnavailable
+                );
+                set_selected_capacity(mechanism, 6);
+                assert_ok!(register_extra_node(subnet));
+                assert_eq!(TotalAdmittedSubnetNodes::<Test>::get(subnet), 6);
+                assert!(SubnetNodeQueue::<Test>::get(subnet).is_empty());
+                assert_eq!(
+                    QueuedSubnetNodesData::<Test>::iter_prefix(subnet).count(),
+                    0
+                );
+                return;
+            }
             for _ in 0..3 {
                 assert_ok!(register_extra_node(subnet));
             }
@@ -346,7 +393,7 @@ fn simultaneous_subnets_enforce_different_caps_at_registration_and_admission() {
                     for _ in 3..cap {
                         assert_ok!(register_extra_node(subnet));
                     }
-                    if active {
+                    if active && subnet == attestation {
                         assert_ok!(register_extra_node(subnet)); // One extra stays queued at capacity.
                         ChurnLimit::<Test>::insert(subnet, cap);
                         ChurnLimitMultiplier::<Test>::insert(subnet, 1);
@@ -381,6 +428,7 @@ fn simultaneous_subnets_enforce_different_caps_at_registration_and_admission() {
                             Error::<Test>::MaxSubnetNodes
                         );
                     } else {
+                        assert!(SubnetNodeQueue::<Test>::get(subnet).is_empty());
                         let mut candidate = SubnetNodesData::<Test>::get(subnet, 1);
                         candidate.id = cap + 1;
                         frame_support::assert_storage_noop!(assert!(
@@ -408,7 +456,11 @@ fn simultaneous_subnets_enforce_different_caps_at_registration_and_admission() {
                                 None,
                                 u128::MAX
                             ),
-                            Error::<Test>::MaxSubnetNodes
+                            if active && subnet == matrix {
+                                Error::<Test>::MatrixPreviousEpochWeightsUnavailable
+                            } else {
+                                Error::<Test>::MaxSubnetNodes
+                            }
                         );
                     }
                     assert_eq!(TotalAdmittedSubnetNodes::<Test>::get(subnet), cap);

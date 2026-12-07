@@ -715,7 +715,7 @@ fn finalized_zero_weight_submitted_round_settles_exactly_once() {
                 TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id);
             let issuance_before = Balances::total_issuance();
 
-            Network::emission_settlement_step(
+            Network::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 subnet_epoch.saturating_add(1),
                 subnet_id,
@@ -750,7 +750,7 @@ fn finalized_zero_weight_submitted_round_settles_exactly_once() {
             assert_eq!(Balances::total_issuance(), issuance_before);
 
             // A retained submission cannot issue or release the same round twice.
-            Network::emission_settlement_step(
+            Network::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 subnet_epoch.saturating_add(1),
                 subnet_id,

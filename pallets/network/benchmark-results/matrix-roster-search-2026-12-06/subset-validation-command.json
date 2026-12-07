@@ -1,0 +1,18 @@
+{
+  "command": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "pallet-network",
+    "--features",
+    "runtime-benchmarks",
+    "tests::matrix::settlement_accepts_gaps_and_a_scorer_subset_in_the_frozen_roster"
+  ],
+  "env": {
+    "SKIP_WASM_BUILD": "1",
+    "SKIP_PALLET_REVIVE_FIXTURES": "1",
+    "SKIP_FRAME_STORAGE_ACCESS_TEST_RUNTIME_WASM_BUILD": "1"
+  }
+}

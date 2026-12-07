@@ -1,0 +1,864 @@
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking/matrix.rs:136:
+     assert_eq!(SubnetNodeQueue::<T>::get(f.subnet).len(), queued as usize);
+     assert_eq!(TotalAdmittedSubnetNodes::<T>::get(f.subnet), f.nodes);
+     assert_eq!(TotalSubnetNodes::<T>::get(f.subnet), f.nodes + queued);
+[31m-    assert_eq!(QueuedSubnetNodesData::<T>::iter_prefix(f.subnet).count(), queued as usize);
+(B[m[31m-    assert!(!SubnetElectedValidator::<T>::contains_key(f.subnet, f.epoch + 1));
+(B[m[32m+    assert_eq!(
+(B[m[32m+        QueuedSubnetNodesData::<T>::iter_prefix(f.subnet).count(),
+(B[m[32m+        queued as usize
+(B[m[32m+    );
+(B[m[32m+    assert!(!SubnetElectedValidator::<T>::contains_key(
+(B[m[32m+        f.subnet,
+(B[m[32m+        f.epoch + 1
+(B[m[32m+    ));
+(B[m }
+ 
+ /// Force reputation writes and the total-loss cap for every Active node. Perfect
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking/matrix.rs:255:
+ #[test]
+ #[ignore = "opt-in capacity report with research Matrix ceilings"]
+ fn matrix_hook_charge_report() {
+[31m-    use crate::tests::mock::{new_test_ext, NetworkMaxMatrixSubnetNodesUpperBound, Test, TestDbWeight};
+(B[m[32m+    use crate::tests::mock::{
+(B[m[32m+        new_test_ext, NetworkMaxMatrixSubnetNodesUpperBound, Test, TestDbWeight,
+(B[m[32m+    };
+(B[m     use frame_support::weights::constants::RocksDbWeight;
+ 
+     for nodes in [64, 128, 256] {
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking/matrix.rs:269:
+                 }
+                 close_scores::<Test>(&f);
+                 advance::<Test>(&f);
+[31m-                let charged = Network::<Test>::on_initialize(frame_system::Pallet::<Test>::block_number());
+(B[m[32m+                let charged =
+(B[m[32m+                    Network::<Test>::on_initialize(frame_system::Pallet::<Test>::block_number());
+(B[m                 verify::<Test>(&f, false);
+                 if queued {
+                     verify_full_queue::<Test>(&f);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking/matrix.rs:276:
+                 }
+                 assert!(charged.all_lte(Weight::from_parts(1_000_000_000_000, 16 * 1024 * 1024)));
+[31m-                println!("matrix_hook_charge,{nodes},{},{},{}",
+(B[m[31m-                    if queued { <Test as Config>::MaxRegisteredNodesUpperBound::get() } else { 0 },
+(B[m[31m-                    charged.ref_time(), charged.proof_size());
+(B[m[32m+                println!(
+(B[m[32m+                    "matrix_hook_charge,{nodes},{},{},{}",
+(B[m[32m+                    if queued {
+(B[m[32m+                        <Test as Config>::MaxRegisteredNodesUpperBound::get()
+(B[m[32m+                    } else {
+(B[m[32m+                        0
+(B[m[32m+                    },
+(B[m[32m+                    charged.ref_time(),
+(B[m[32m+                    charged.proof_size()
+(B[m[32m+                );
+(B[m                 NetworkMaxMatrixSubnetNodesUpperBound::set(DefaultMaxMatrixSubnetNodes::get());
+                 TestDbWeight::set(frame_support::weights::RuntimeDbWeight { read: 0, write: 0 });
+             });
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking/promotions.rs:257:
+     let slots = SubnetNodeElectionSlots::<T>::get(subnet);
+     assert_eq!(slots.len() as u32, fixture.electable_before + promoted);
+     for (index, id) in slots.iter().enumerate() {
+[31m-        assert_eq!(NodeElectionSlotIndex::<T>::get(subnet, id), Some(index as u32));
+(B[m[32m+        assert_eq!(
+(B[m[32m+            NodeElectionSlotIndex::<T>::get(subnet, id),
+(B[m[32m+            Some(index as u32)
+(B[m[32m+        );
+(B[m     }
+     for id in 1..=fixture.scenario.nodes {
+         let index = (id - 1) as usize;
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3339:
+     /// Complete Matrix hook, including mechanism selection and empty maintenance.
+     /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+     #[benchmark(extra)]
+[31m-    fn matrix_slot_close_scores(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+(B[m[32m+    fn matrix_slot_close_scores(
+(B[m[32m+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+(B[m[32m+    ) {
+(B[m         let n = n / 2;
+         let f = matrix::fixture::<T>(n, 0, true);
+         matrix::close_scores::<T>(&f);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3357:
+     /// Complete Matrix hook, including mechanism selection and empty maintenance.
+     /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+     #[benchmark(extra)]
+[31m-    fn matrix_slot_failed_credits(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+(B[m[32m+    fn matrix_slot_failed_credits(
+(B[m[32m+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+(B[m[32m+    ) {
+(B[m         let n = n / 2;
+         let f = matrix::fixture::<T>(n, 0, true);
+         matrix::close_scores::<T>(&f);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3376:
+     /// Complete Matrix hook, including mechanism selection and empty maintenance.
+     /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+     #[benchmark(extra)]
+[31m-    fn matrix_slot_reputation_cap(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+(B[m[32m+    fn matrix_slot_reputation_cap(
+(B[m[32m+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+(B[m[32m+    ) {
+(B[m         let n = n / 2;
+         let f = matrix::fixture::<T>(n, 0, true);
+         matrix::reputation_cap::<T>(&f);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3393:
+ 
+     /// Complete Matrix hook with every admitted node Active and a full registration queue.
+     #[benchmark(extra)]
+[31m-    fn matrix_slot_dense_full_queue(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+(B[m[32m+    fn matrix_slot_dense_full_queue(
+(B[m[32m+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+(B[m[32m+    ) {
+(B[m         let n = n / 2;
+         let f = matrix::fixture::<T>(n, 0, true);
+         matrix::full_queue::<T>(&f);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3411:
+ 
+     /// Complete Matrix hook with every admitted node Active and a full registration queue.
+     #[benchmark(extra)]
+[31m-    fn matrix_slot_close_scores_full_queue(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+(B[m[32m+    fn matrix_slot_close_scores_full_queue(
+(B[m[32m+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+(B[m[32m+    ) {
+(B[m         let n = n / 2;
+         let f = matrix::fixture::<T>(n, 0, true);
+         matrix::full_queue::<T>(&f);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3430:
+ 
+     /// Complete Matrix hook with every admitted node Active and a full registration queue.
+     #[benchmark(extra)]
+[31m-    fn matrix_slot_failed_credits_full_queue(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+(B[m[32m+    fn matrix_slot_failed_credits_full_queue(
+(B[m[32m+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+(B[m[32m+    ) {
+(B[m         let n = n / 2;
+         let f = matrix::fixture::<T>(n, 0, true);
+         matrix::full_queue::<T>(&f);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3450:
+ 
+     /// Complete Matrix hook with every admitted node Active and a full registration queue.
+     #[benchmark(extra)]
+[31m-    fn matrix_slot_reputation_cap_full_queue(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+(B[m[32m+    fn matrix_slot_reputation_cap_full_queue(
+(B[m[32m+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+(B[m[32m+    ) {
+(B[m         let n = n / 2;
+         let f = matrix::fixture::<T>(n, 0, true);
+         matrix::full_queue::<T>(&f);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3506:
+         let commitment = T::Hashing::hash(&[27; 32]);
+         #[extrinsic_call]
+         _(RawOrigin::Signed(hotkey), f.subnet, f.epoch, 1, commitment);
+[31m-        assert_eq!(MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)), Some(commitment));
+(B[m[32m+        assert_eq!(
+(B[m[32m+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+(B[m[32m+            Some(commitment)
+(B[m[32m+        );
+(B[m     }
+ 
+     #[benchmark(extra)]
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3516:
+         let commitment = T::Hashing::hash(&[27; 32]);
+         #[extrinsic_call]
+         commit_matrix_scores(RawOrigin::Signed(hotkey), f.subnet, f.epoch, 1, commitment);
+[31m-        assert_eq!(MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)), Some(commitment));
+(B[m[32m+        assert_eq!(
+(B[m[32m+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+(B[m[32m+            Some(commitment)
+(B[m[32m+        );
+(B[m     }
+ 
+     #[benchmark(extra)]
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3525:
+         let expected = MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)).unwrap();
+         #[block]
+         {
+[31m-            assert_err!(Network::<T>::commit_matrix_scores(
+(B[m[31m-                RawOrigin::Signed(hotkey).into(), f.subnet, f.epoch, 1, T::Hash::default(),
+(B[m[31m-            ), Error::<T>::AlreadyCommitted);
+(B[m[32m+            assert_err!(
+(B[m[32m+                Network::<T>::commit_matrix_scores(
+(B[m[32m+                    RawOrigin::Signed(hotkey).into(),
+(B[m[32m+                    f.subnet,
+(B[m[32m+                    f.epoch,
+(B[m[32m+                    1,
+(B[m[32m+                    T::Hash::default(),
+(B[m[32m+                ),
+(B[m[32m+                Error::<T>::AlreadyCommitted
+(B[m[32m+            );
+(B[m         }
+[31m-        assert_eq!(MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+(B[m[32m+        assert_eq!(
+(B[m[32m+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+(B[m[32m+            Some(expected)
+(B[m[32m+        );
+(B[m     }
+ 
+     #[benchmark]
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3540:
+         let expected = scores.clone();
+         frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+         #[extrinsic_call]
+[31m-        _(RawOrigin::Signed(hotkey), f.subnet, f.epoch, 1, scores, [27; 32]);
+(B[m[32m+        _(
+(B[m[32m+            RawOrigin::Signed(hotkey),
+(B[m[32m+            f.subnet,
+(B[m[32m+            f.epoch,
+(B[m[32m+            1,
+(B[m[32m+            scores,
+(B[m[32m+            [27; 32],
+(B[m[32m+        );
+(B[m         assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+     }
+ 
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3552:
+         let expected = scores.clone();
+         frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+         #[extrinsic_call]
+[31m-        reveal_matrix_scores(RawOrigin::Signed(hotkey), f.subnet, f.epoch, 1, scores, [27; 32]);
+(B[m[32m+        reveal_matrix_scores(
+(B[m[32m+            RawOrigin::Signed(hotkey),
+(B[m[32m+            f.subnet,
+(B[m[32m+            f.epoch,
+(B[m[32m+            1,
+(B[m[32m+            scores,
+(B[m[32m+            [27; 32],
+(B[m[32m+        );
+(B[m         assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+     }
+ 
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3565:
+         frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+         #[block]
+         {
+[31m-            assert_err!(Network::<T>::reveal_matrix_scores(
+(B[m[31m-                RawOrigin::Signed(hotkey).into(), f.subnet, f.epoch, 1, scores, [27; 32],
+(B[m[31m-            ), Error::<T>::AlreadyRevealed);
+(B[m[32m+            assert_err!(
+(B[m[32m+                Network::<T>::reveal_matrix_scores(
+(B[m[32m+                    RawOrigin::Signed(hotkey).into(),
+(B[m[32m+                    f.subnet,
+(B[m[32m+                    f.epoch,
+(B[m[32m+                    1,
+(B[m[32m+                    scores,
+(B[m[32m+                    [27; 32],
+(B[m[32m+                ),
+(B[m[32m+                Error::<T>::AlreadyRevealed
+(B[m[32m+            );
+(B[m         }
+         assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+     }
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3582:
+         frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+         #[block]
+         {
+[31m-            assert_err!(Network::<T>::reveal_matrix_scores(
+(B[m[31m-                RawOrigin::Signed(hotkey).into(), f.subnet, f.epoch, 1, scores, [28; 32],
+(B[m[31m-            ), Error::<T>::RevealMismatch);
+(B[m[32m+            assert_err!(
+(B[m[32m+                Network::<T>::reveal_matrix_scores(
+(B[m[32m+                    RawOrigin::Signed(hotkey).into(),
+(B[m[32m+                    f.subnet,
+(B[m[32m+                    f.epoch,
+(B[m[32m+                    1,
+(B[m[32m+                    scores,
+(B[m[32m+                    [28; 32],
+(B[m[32m+                ),
+(B[m[32m+                Error::<T>::RevealMismatch
+(B[m[32m+            );
+(B[m         }
+         assert!(!MatrixRows::<T>::contains_key((f.subnet, f.epoch, 1)));
+     }
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3596:
+         let (f, hotkey) = matrix::submission::<T>(false);
+         let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+         let mut scores = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+[31m-        scores.try_push(SubnetNodeConsensusData { subnet_node_id: f.nodes + 1, score: u128::MAX }).unwrap();
+(B[m[31m-        assert_eq!(scores.len(), T::MaxMatrixSubnetNodesUpperBound::get() as usize);
+(B[m[32m+        scores
+(B[m[32m+            .try_push(SubnetNodeConsensusData {
+(B[m[32m+                subnet_node_id: f.nodes + 1,
+(B[m[32m+                score: u128::MAX,
+(B[m[32m+            })
+(B[m[32m+            .unwrap();
+(B[m[32m+        assert_eq!(
+(B[m[32m+            scores.len(),
+(B[m[32m+            T::MaxMatrixSubnetNodesUpperBound::get() as usize
+(B[m[32m+        );
+(B[m         frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+         #[block]
+         {
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:3604:
+[31m-            assert_err!(Network::<T>::reveal_matrix_scores(
+(B[m[31m-                RawOrigin::Signed(hotkey).into(), f.subnet, f.epoch, 1, scores, [27; 32],
+(B[m[31m-            ), Error::<T>::InvalidMatrixScores);
+(B[m[32m+            assert_err!(
+(B[m[32m+                Network::<T>::reveal_matrix_scores(
+(B[m[32m+                    RawOrigin::Signed(hotkey).into(),
+(B[m[32m+                    f.subnet,
+(B[m[32m+                    f.epoch,
+(B[m[32m+                    1,
+(B[m[32m+                    scores,
+(B[m[32m+                    [27; 32],
+(B[m[32m+                ),
+(B[m[32m+                Error::<T>::InvalidMatrixScores
+(B[m[32m+            );
+(B[m         }
+         assert!(!MatrixRows::<T>::contains_key((f.subnet, f.epoch, 1)));
+     }
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/benchmarking.rs:11482:
+     }
+ 
+     #[benchmark]
+[31m-    fn pending_consensus_operations_enqueue(n: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN + 3 }>) {
+(B[m[32m+    fn pending_consensus_operations_enqueue(
+(B[m[32m+        n: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN + 3 }>,
+(B[m[32m+    ) {
+(B[m         let operation = pending_operations::node_reward::<T>();
+         assert_ok!(Network::<T>::enqueue_consensus_operation(
+             7,
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/consensus/attestation/mod.rs:1:
+[31m-mod slot;
+(B[m pub mod policy;
+[32m+mod slot;
+(B[m pub mod subnet_validator;
+ 
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/consensus/attestation/slot.rs:94:
+     pub(crate) fn attestation_election_weight(nodes: u32) -> Weight {
+         // Existing benchmark plus the mechanism guard. The Attestation policy
+         // reader already knows its mechanism and does not re-read it for voting settings.
+[31m-        T::WeightInfo::elect_validator(nodes)
+(B[m[31m-            .saturating_add(Self::subnet_lifecycle_read_weight())
+(B[m[32m+        T::WeightInfo::elect_validator(nodes).saturating_add(Self::subnet_lifecycle_read_weight())
+(B[m     }
+ 
+     /// The caller pays the generated fixed selector envelope before these bounded reads.
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/consensus/attestation/subnet_validator.rs:210:
+         // cleanup. It must not create a proposal or receive the fee waiver for normal consensus
+         // work.
+         if pending_ids.contains(&validator_subnet_node_id) {
+[31m-            let _ = Self::finalize_pending_subnet_node_removal(subnet_id, validator_subnet_node_id)?;
+(B[m[32m+            let _ =
+(B[m[32m+                Self::finalize_pending_subnet_node_removal(subnet_id, validator_subnet_node_id)?;
+(B[m             return Ok(Pays::Yes.into());
+         }
+ 
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/hook_maintenance_liveness.rs:49:
+         let _guard = DbWeightGuard::new();
+         let db = TestDbWeight::get();
+         // Includes the subnet mechanism, pause counter, pause marker, and queue-clock lookups.
+[31m-        let selector = db.reads(11).saturating_add(Network::subnet_lifecycle_read_weight());
+(B[m[32m+        let selector = db
+(B[m[32m+            .reads(11)
+(B[m[32m+            .saturating_add(Network::subnet_lifecycle_read_weight());
+(B[m         let admission = db
+             .reads(1)
+             .saturating_add(Network::admission_capacity_read_weight())
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/node_classifications.rs:176:
+         assert!(!SubnetNodeProbationProgress::<Test>::contains_key(
+             subnet, NEW_NODE
+         ));
+[31m-        assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, NEW_NODE));
+(B[m[32m+        assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+(B[m[32m+            subnet, NEW_NODE
+(B[m[32m+        ));
+(B[m         let submission = propose_round(subnet, maturity, Some(100), false, 4);
+         assert!(submission
+             .data
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/node_classifications.rs:312:
+         assert!(!SubnetNodeProbationProgress::<Test>::contains_key(
+             subnet, NEW_NODE
+         ));
+[31m-        assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, NEW_NODE));
+(B[m[32m+        assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+(B[m[32m+            subnet, NEW_NODE
+(B[m[32m+        ));
+(B[m     });
+ }
+ 
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/node_classifications.rs:384:
+                 SubnetNodeProbationProgress::<Test>::get(subnet, NEW_NODE),
+                 1
+             );
+[31m-            assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, NEW_NODE));
+(B[m[32m+            assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+(B[m[32m+                subnet, NEW_NODE
+(B[m[32m+            ));
+(B[m             assert_eq!(promotion_events(subnet), 0);
+             if remove {
+                 Network::cleanup_deferred_node_metadata(&mut WeightMeter::new());
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/node_classifications.rs:422:
+             SubnetNodeProbationProgress::<Test>::get(subnet, NEW_NODE),
+             2
+         );
+[31m-        assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, NEW_NODE));
+(B[m[32m+        assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+(B[m[32m+            subnet, NEW_NODE
+(B[m[32m+        ));
+(B[m         assert_eq!(promotion_events(subnet), 0);
+         TotalElectableNodes::<Test>::put(BOOTSTRAP_NODES);
+         let pending = [NEW_NODE]
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/node_metadata.rs:908:
+ 
+         Network::perform_remove_subnet_node(subnet, node);
+         assert_eq!(SubnetNodeElectionSlots::<Test>::get(subnet)[0], moved_node);
+[31m-        assert_eq!(NodeElectionSlotIndex::<Test>::get(subnet, moved_node), Some(0));
+(B[m[32m+        assert_eq!(
+(B[m[32m+            NodeElectionSlotIndex::<Test>::get(subnet, moved_node),
+(B[m[32m+            Some(0)
+(B[m[32m+        );
+(B[m         assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, node));
+         assert_eq!(
+             SubnetNodeIdHotkey::<Test>::get(subnet, node),
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/node_metadata.rs:917:
+         Network::on_idle(System::block_number(), Weight::MAX);
+         assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, node));
+         assert!(!SubnetNodeIdHotkey::<Test>::contains_key(subnet, node));
+[31m-        assert_eq!(NodeElectionSlotIndex::<Test>::get(subnet, moved_node), Some(0));
+(B[m[32m+        assert_eq!(
+(B[m[32m+            NodeElectionSlotIndex::<Test>::get(subnet, moved_node),
+(B[m[32m+            Some(0)
+(B[m[32m+        );
+(B[m     });
+ }
+ 
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/node_metadata.rs:963:
+         );
+         assert!(!SubnetNodeMetadata::<Test>::contains_key(subnet, node));
+         assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, node));
+[31m-        assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, second_node));
+(B[m[32m+        assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+(B[m[32m+            subnet,
+(B[m[32m+            second_node
+(B[m[32m+        ));
+(B[m         assert_indexes(subnet, node, &metadata, false);
+         assert_indexes(subnet, second_node, &second_metadata, true);
+         let counts = (TotalNodes::<Test>::get(), TotalAdmittedNodes::<Test>::get());
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/node_metadata.rs:970:
+         Network::cleanup_deferred_node_metadata(&mut WeightMeter::new());
+         assert!(!NodeMetadataCleanupQueue::<Test>::exists());
+         assert_indexes(subnet, second_node, &second_metadata, false);
+[31m-        assert!(!NodeElectionSlotIndex::<Test>::contains_key(subnet, second_node));
+(B[m[32m+        assert!(!NodeElectionSlotIndex::<Test>::contains_key(
+(B[m[32m+            subnet,
+(B[m[32m+            second_node
+(B[m[32m+        ));
+(B[m         Network::cleanup_deferred_node_metadata(&mut WeightMeter::new());
+         assert_eq!(
+             counts,
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/node_staking.rs:80:
+ 
+         set_block_to_subnet_slot_epoch(subnet_epoch + 1, subnet_id);
+         let settle = || {
+[31m-            Network::attestation_settlement_step(&mut WeightMeter::new(), subnet_epoch + 1, subnet_id)
+(B[m[32m+            Network::attestation_settlement_step(
+(B[m[32m+                &mut WeightMeter::new(),
+(B[m[32m+                subnet_epoch + 1,
+(B[m[32m+                subnet_id,
+(B[m[32m+            )
+(B[m         };
+         settle();
+         assert_eq!(NodeSubnetStake::<Test>::get(node_id, subnet_id), 0);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/pending_consensus_operations.rs:176:
+         let before = Balances::free_balance(&recipient);
+         settle_owner_reward(&mut WeightMeter::new(), 1, 10);
+         assert_eq!(Balances::free_balance(&recipient), before + 10);
+[31m-        assert_storage_noop!(settle_owner_reward(
+(B[m[31m-            &mut WeightMeter::new(),
+(B[m[31m-            1,
+(B[m[31m-            0
+(B[m[31m-        ));
+(B[m[31m-        assert_storage_noop!(settle_owner_reward(
+(B[m[31m-            &mut WeightMeter::new(),
+(B[m[31m-            2,
+(B[m[31m-            10
+(B[m[31m-        ));
+(B[m[32m+        assert_storage_noop!(settle_owner_reward(&mut WeightMeter::new(), 1, 0));
+(B[m[32m+        assert_storage_noop!(settle_owner_reward(&mut WeightMeter::new(), 2, 10));
+(B[m         assert!(!PendingConsensusOperationsQueue::<Test>::exists());
+         assert_eq!(PendingConsensusOperations::<Test>::iter().count(), 0);
+     });
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/pending_removals.rs:45:
+         0,
+     );
+     let subnet_node_id = 1;
+[31m-    assert!(Network::insert_node_into_election_slot(subnet_id, subnet_node_id));
+(B[m[32m+    assert!(Network::insert_node_into_election_slot(
+(B[m[32m+        subnet_id,
+(B[m[32m+        subnet_node_id
+(B[m[32m+    ));
+(B[m     mark_admitted_pending(subnet_id, subnet_node_id);
+     (subnet_node_id, account(coldkey_number))
+ }
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/pending_removals.rs:728:
+             SubnetNodeClass::Active,
+             0,
+         );
+[31m-        assert!(Network::insert_node_into_election_slot(subnet_id, subnet_node_id));
+(B[m[32m+        assert!(Network::insert_node_into_election_slot(
+(B[m[32m+            subnet_id,
+(B[m[32m+            subnet_node_id
+(B[m[32m+        ));
+(B[m         mark_admitted_pending(subnet_id, subnet_node_id);
+         // A mismatched stale marker must not survive the common terminal removal path either.
+         mark_queued_pending(subnet_id, subnet_node_id);
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/pending_removals.rs:735:
+ 
+[31m-        assert!(Network::remove_admitted_subnet_node(
+(B[m[31m-            subnet_id,
+(B[m[31m-            subnet_node_id
+(B[m[31m-        ).unwrap());
+(B[m[32m+        assert!(Network::remove_admitted_subnet_node(subnet_id, subnet_node_id).unwrap());
+(B[m 
+         assert!(PendingAdmittedNodeRemovals::<Test>::get(subnet_id).is_empty());
+         assert!(PendingQueuedNodeRemovals::<Test>::get(subnet_id).is_empty());
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/pending_removals.rs:848:
+             SubnetNodeClass::Active,
+             0,
+         );
+[31m-        assert!(Network::insert_node_into_election_slot(subnet_id, subnet_node_id));
+(B[m[32m+        assert!(Network::insert_node_into_election_slot(
+(B[m[32m+            subnet_id,
+(B[m[32m+            subnet_node_id
+(B[m[32m+        ));
+(B[m         mark_admitted_pending(subnet_id, subnet_node_id);
+ 
+         let db_weight: frame_support::weights::RuntimeDbWeight =
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/randomization.rs:166:
+                 &Default::default(),
+             );
+             let subnet_id = 11u32;
+[31m-        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
+(B[m[32m+            super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
+(B[m             let subnet_epoch = 7u32;
+             crate::SubnetNodeElectionSlots::<Test>::insert(subnet_id, vec![10, 20, 30, 40]);
+             for node_id in [10u32, 20, 30, 40] {
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/tests/reward_failure_liveness.rs:25:
+     increase_epochs(50);
+     if nodes > MaxAttestationSubnetNodes::<Test>::get() {
+         assert_ok!(Network::set_max_attestation_subnet_nodes(
+[31m-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)), nodes
+(B[m[32m+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+(B[m[32m+            nodes
+(B[m         ));
+     }
+     let name = b"reward-failure-liveness".to_vec();
+Diff in /home/bob/hypertensor-blockchain-matrix/pallets/network/src/utilities/subnet_node.rs:389:
+             subnet_id,
+             |slot_list| -> Result<bool, DispatchError> {
+                 let pos = NodeElectionSlotIndex::<T>::get(subnet_id, subnet_node_id)
+[31m-                    .ok_or(Error::<T>::InvalidNodeElectionSlotIndex)? as usize;
+(B[m[32m+                    .ok_or(Error::<T>::InvalidNodeElectionSlotIndex)?
+(B[m[32m+                    as usize;
+(B[m                 ensure!(
+                     slot_list.get(pos) == Some(&subnet_node_id),
+                     Error::<T>::InvalidNodeElectionSlotIndex
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/genesis/presets.rs:102:
+         || config.balances.dev_accounts.is_some()
+         || config.collective.members.iter().any(dev)
+     {
+[31m-        return Err("genesis uses a public development key for sudo, session keys, staking, \
+(B[m[32m+        return Err(
+(B[m[32m+            "genesis uses a public development key for sudo, session keys, staking, \
+(B[m             balances or council"
+[31m-            .into());
+(B[m[32m+                .into(),
+(B[m[32m+        );
+(B[m     }
+     Ok(())
+ }
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/matrix_capacity.rs:17:
+         let limits = BlockWeights::get();
+         for (label, weight) in [
+             ("block", limits.max_block),
+[31m-            ("normal", limits.get(DispatchClass::Normal).max_total.unwrap()),
+(B[m[32m+            (
+(B[m[32m+                "normal",
+(B[m[32m+                limits.get(DispatchClass::Normal).max_total.unwrap(),
+(B[m[32m+            ),
+(B[m             ("base_block", limits.base_block),
+             ("network_hook", MaximumHooksWeight::get()),
+         ] {
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/matrix_capacity.rs:24:
+[31m-            println!("capacity_limit,{label},{},{}", weight.ref_time(), weight.proof_size());
+(B[m[32m+            println!(
+(B[m[32m+                "capacity_limit,{label},{},{}",
+(B[m[32m+                weight.ref_time(),
+(B[m[32m+                weight.proof_size()
+(B[m[32m+            );
+(B[m         }
+[31m-        println!("capacity_length,{}", BlockLength::get().max.get(DispatchClass::Normal));
+(B[m[31m-        println!("capacity_epoch,{}", <Runtime as n::Config>::EpochLength::get());
+(B[m[31m-        let scores = (1..=128).map(|subnet_node_id| n::SubnetNodeConsensusData {
+(B[m[31m-            subnet_node_id, score: n::PERCENTAGE_FACTOR_U128,
+(B[m[31m-        }).collect::<Vec<_>>();
+(B[m[32m+        println!(
+(B[m[32m+            "capacity_length,{}",
+(B[m[32m+            BlockLength::get().max.get(DispatchClass::Normal)
+(B[m[32m+        );
+(B[m[32m+        println!(
+(B[m[32m+            "capacity_epoch,{}",
+(B[m[32m+            <Runtime as n::Config>::EpochLength::get()
+(B[m[32m+        );
+(B[m[32m+        let scores = (1..=128)
+(B[m[32m+            .map(|subnet_node_id| n::SubnetNodeConsensusData {
+(B[m[32m+                subnet_node_id,
+(B[m[32m+                score: n::PERCENTAGE_FACTOR_U128,
+(B[m[32m+            })
+(B[m[32m+            .collect::<Vec<_>>();
+(B[m         let mut calls: Vec<(&str, RuntimeCall)> = vec![
+[31m-            ("transfer", pallet_balances::Call::transfer_keep_alive {
+(B[m[31m-                dest: AccountId::new([2; 32]), value: TENSOR,
+(B[m[31m-            }.into()),
+(B[m[31m-            ("node_stake", n::Call::add_node_stake {
+(B[m[31m-                subnet_id: 1, subnet_node_id: 1, stake_to_be_added: TENSOR,
+(B[m[31m-            }.into()),
+(B[m[31m-            ("subnet_delegate_stake", n::Call::add_subnet_delegate_stake {
+(B[m[31m-                subnet_id: 1, stake_to_be_added: TENSOR, min_shares_out: 1,
+(B[m[31m-            }.into()),
+(B[m[31m-            ("validator_delegate_stake", n::Call::add_validator_delegate_stake {
+(B[m[31m-                validator_id: 1, delegate_stake_to_be_added: TENSOR, min_shares_out: 1,
+(B[m[31m-            }.into()),
+(B[m[31m-            ("matrix_commit", n::Call::commit_matrix_scores {
+(B[m[31m-                subnet_id: 1, subnet_epoch: 1, subnet_node_id: 1,
+(B[m[31m-                commitment: Default::default(),
+(B[m[31m-            }.into()),
+(B[m[31m-            ("matrix_reveal", n::Call::reveal_matrix_scores {
+(B[m[31m-                subnet_id: 1, subnet_epoch: 1, subnet_node_id: 1,
+(B[m[31m-                scores: scores[1..].to_vec().try_into().unwrap(), salt: [27; 32],
+(B[m[31m-            }.into()),
+(B[m[31m-            ("attestation_proposal", n::Call::propose_attestation {
+(B[m[31m-                subnet_id: 1, data: scores, prioritize_queue_node_id: None,
+(B[m[31m-                remove_queue_node_id: None, args: None, attest_data: None,
+(B[m[31m-            }.into()),
+(B[m[31m-            ("attest", n::Call::attest { subnet_id: 1, subnet_node_id: 1, data: None }.into()),
+(B[m[32m+            (
+(B[m[32m+                "transfer",
+(B[m[32m+                pallet_balances::Call::transfer_keep_alive {
+(B[m[32m+                    dest: AccountId::new([2; 32]),
+(B[m[32m+                    value: TENSOR,
+(B[m[32m+                }
+(B[m[32m+                .into(),
+(B[m[32m+            ),
+(B[m[32m+            (
+(B[m[32m+                "node_stake",
+(B[m[32m+                n::Call::add_node_stake {
+(B[m[32m+                    subnet_id: 1,
+(B[m[32m+                    subnet_node_id: 1,
+(B[m[32m+                    stake_to_be_added: TENSOR,
+(B[m[32m+                }
+(B[m[32m+                .into(),
+(B[m[32m+            ),
+(B[m[32m+            (
+(B[m[32m+                "subnet_delegate_stake",
+(B[m[32m+                n::Call::add_subnet_delegate_stake {
+(B[m[32m+                    subnet_id: 1,
+(B[m[32m+                    stake_to_be_added: TENSOR,
+(B[m[32m+                    min_shares_out: 1,
+(B[m[32m+                }
+(B[m[32m+                .into(),
+(B[m[32m+            ),
+(B[m[32m+            (
+(B[m[32m+                "validator_delegate_stake",
+(B[m[32m+                n::Call::add_validator_delegate_stake {
+(B[m[32m+                    validator_id: 1,
+(B[m[32m+                    delegate_stake_to_be_added: TENSOR,
+(B[m[32m+                    min_shares_out: 1,
+(B[m[32m+                }
+(B[m[32m+                .into(),
+(B[m[32m+            ),
+(B[m[32m+            (
+(B[m[32m+                "matrix_commit",
+(B[m[32m+                n::Call::commit_matrix_scores {
+(B[m[32m+                    subnet_id: 1,
+(B[m[32m+                    subnet_epoch: 1,
+(B[m[32m+                    subnet_node_id: 1,
+(B[m[32m+                    commitment: Default::default(),
+(B[m[32m+                }
+(B[m[32m+                .into(),
+(B[m[32m+            ),
+(B[m[32m+            (
+(B[m[32m+                "matrix_reveal",
+(B[m[32m+                n::Call::reveal_matrix_scores {
+(B[m[32m+                    subnet_id: 1,
+(B[m[32m+                    subnet_epoch: 1,
+(B[m[32m+                    subnet_node_id: 1,
+(B[m[32m+                    scores: scores[1..].to_vec().try_into().unwrap(),
+(B[m[32m+                    salt: [27; 32],
+(B[m[32m+                }
+(B[m[32m+                .into(),
+(B[m[32m+            ),
+(B[m[32m+            (
+(B[m[32m+                "attestation_proposal",
+(B[m[32m+                n::Call::propose_attestation {
+(B[m[32m+                    subnet_id: 1,
+(B[m[32m+                    data: scores,
+(B[m[32m+                    prioritize_queue_node_id: None,
+(B[m[32m+                    remove_queue_node_id: None,
+(B[m[32m+                    args: None,
+(B[m[32m+                    attest_data: None,
+(B[m[32m+                }
+(B[m[32m+                .into(),
+(B[m[32m+            ),
+(B[m[32m+            (
+(B[m[32m+                "attest",
+(B[m[32m+                n::Call::attest {
+(B[m[32m+                    subnet_id: 1,
+(B[m[32m+                    subnet_node_id: 1,
+(B[m[32m+                    data: None,
+(B[m[32m+                }
+(B[m[32m+                .into(),
+(B[m[32m+            ),
+(B[m         ];
+         let proof_args: n::ValidatorArgs<Runtime> = vec![0; 4096].try_into().unwrap();
+[31m-        calls.push(("attest_4k", n::Call::attest {
+(B[m[31m-            subnet_id: 1, subnet_node_id: 1, data: Some(proof_args),
+(B[m[31m-        }.into()));
+(B[m[32m+        calls.push((
+(B[m[32m+            "attest_4k",
+(B[m[32m+            n::Call::attest {
+(B[m[32m+                subnet_id: 1,
+(B[m[32m+                subnet_node_id: 1,
+(B[m[32m+                data: Some(proof_args),
+(B[m[32m+            }
+(B[m[32m+            .into(),
+(B[m[32m+        ));
+(B[m         for (label, call) in calls {
+             let mut extra = EthExtraImpl::get_eth_extension(1_000_000, 0);
+             extra.9 = Default::default();
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/matrix_capacity.rs:65:
+             let signature: Signature = sp_core::sr25519::Signature::from_raw([0; 64]).into();
+             let extrinsic: UncheckedExtrinsic = generic::UncheckedExtrinsic::new_signed(
+[31m-                call, AccountId::new([1; 32]), signature, extra,
+(B[m[31m-            ).into();
+(B[m[32m+                call,
+(B[m[32m+                AccountId::new([1; 32]),
+(B[m[32m+                signature,
+(B[m[32m+                extra,
+(B[m[32m+            )
+(B[m[32m+            .into();
+(B[m             let info = extrinsic.get_dispatch_info();
+             assert_eq!(info.class, DispatchClass::Normal);
+             let length = extrinsic.encoded_size();
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/matrix_capacity.rs:72:
+[31m-            let weight = info.total_weight()
+(B[m[32m+            let weight = info
+(B[m[32m+                .total_weight()
+(B[m                 .saturating_add(limits.get(info.class).base_extrinsic)
+                 .saturating_add_proof_size(length as u64);
+[31m-            println!("capacity_call,{label},{},{},{length}", weight.ref_time(), weight.proof_size());
+(B[m[32m+            println!(
+(B[m[32m+                "capacity_call,{label},{},{},{length}",
+(B[m[32m+                weight.ref_time(),
+(B[m[32m+                weight.proof_size()
+(B[m[32m+            );
+(B[m         }
+     });
+ }
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/matrix_capacity.rs:83:
+     super::npos::ext().execute_with(|| {
+         assert_eq!(NetworkMaxMatrixSubnetNodesUpperBound::get(), 128);
+         assert_eq!(pallet_network::MaxMatrixSubnetNodes::<Runtime>::get(), 128);
+[31m-        let council = || RuntimeOrigin::from(
+(B[m[31m-            pallet_collective::RawOrigin::<AccountId, Instance1>::Members(4, 5),
+(B[m[31m-        );
+(B[m[32m+        let council = || {
+(B[m[32m+            RuntimeOrigin::from(pallet_collective::RawOrigin::<AccountId, Instance1>::Members(4, 5))
+(B[m[32m+        };
+(B[m         assert_ok!(Network::set_max_matrix_subnet_nodes(council(), 128));
+         assert_noop!(
+             Network::set_max_matrix_subnet_nodes(council(), 129),
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/matrix_capacity.rs:92:
+             pallet_network::Error::<Runtime>::InvalidMaxSubnetNodes
+         );
+[31m-        assert_eq!(pallet_network::MaxAttestationSubnetNodes::<Runtime>::get(), 256);
+(B[m[31m-        let row = vec![pallet_network::SubnetNodeConsensusData {
+(B[m[31m-            subnet_node_id: 1, score: 1,
+(B[m[31m-        }; 129];
+(B[m[32m+        assert_eq!(
+(B[m[32m+            pallet_network::MaxAttestationSubnetNodes::<Runtime>::get(),
+(B[m[32m+            256
+(B[m[32m+        );
+(B[m[32m+        let row = vec![
+(B[m[32m+            pallet_network::SubnetNodeConsensusData {
+(B[m[32m+                subnet_node_id: 1,
+(B[m[32m+                score: 1,
+(B[m[32m+            };
+(B[m[32m+            129
+(B[m[32m+        ];
+(B[m         assert!(pallet_network::MatrixScores::<Runtime>::try_from(row).is_err());
+     });
+ }
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/matrix_capacity.rs:122:
+             "matrix_normal_length,{}",
+             BlockLength::get().max.get(DispatchClass::Normal)
+         );
+[31m-        let scores: pallet_network::MatrixScores<Runtime> = (2..=NetworkMaxMatrixSubnetNodesUpperBound::get())
+(B[m[32m+        let scores: pallet_network::MatrixScores<Runtime> = (2
+(B[m[32m+            ..=NetworkMaxMatrixSubnetNodesUpperBound::get())
+(B[m             .map(|subnet_node_id| pallet_network::SubnetNodeConsensusData {
+                 subnet_node_id,
+                 score: pallet_network::PERCENTAGE_FACTOR_U128,
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/matrix_capacity.rs:365:
+                     Err(error) => panic!("unexpected signed Matrix failure: {error:?}"),
+                 }
+             }
+[31m-            assert!(!rejected, "one full Matrix round must fit alongside the Network hook reserve");
+(B[m[32m+            assert!(
+(B[m[32m+                !rejected,
+(B[m[32m+                "one full Matrix round must fit alongside the Network hook reserve"
+(B[m[32m+            );
+(B[m             assert_eq!(accepted, nodes);
+             let after = System::block_weight().total();
+             let normal = *System::block_weight().get(DispatchClass::Normal);
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/npos.rs:693:
+                     .map(|(era, _)| era)
+                     .collect();
+                 assert_eq!(keys.len(), 1, "delay {delay}");
+[31m-                assert!(keys[0] > active, "delay {delay}: slash keyed to past era {}", keys[0]);
+(B[m[32m+                assert!(
+(B[m[32m+                    keys[0] > active,
+(B[m[32m+                    "delay {delay}: slash keyed to past era {}",
+(B[m[32m+                    keys[0]
+(B[m[32m+                );
+(B[m                 frame_support::storage::TransactionOutcome::Rollback(())
+             });
+         }
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/npos.rs:714:
+             proof
+         ));
+         // Unbond in the offence era, then try to withdraw on every block until the slash lands.
+[31m-        assert_ok!(Staking::bond_extra(RuntimeOrigin::signed(alice.clone()), 100 * TENSOR));
+(B[m[31m-        assert_ok!(Staking::unbond(RuntimeOrigin::signed(alice.clone()), 100 * TENSOR));
+(B[m[32m+        assert_ok!(Staking::bond_extra(
+(B[m[32m+            RuntimeOrigin::signed(alice.clone()),
+(B[m[32m+            100 * TENSOR
+(B[m[32m+        ));
+(B[m[32m+        assert_ok!(Staking::unbond(
+(B[m[32m+            RuntimeOrigin::signed(alice.clone()),
+(B[m[32m+            100 * TENSOR
+(B[m[32m+        ));
+(B[m         let total = VALIDATOR_BOND + 100 * TENSOR;
+         while Staking::active_era().unwrap().index <= offence_era + SlashDeferDuration::get() {
+             block(System::block_number() + 1);
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/production.rs:72:
+                 .max(W::emission_step_accepted_queue_mutations_front(queued)),
+         )
+         .saturating_add(W::emission_step_accepted_below_min_weight_reputation(nodes))
+[31m-        .saturating_add(
+(B[m[31m-            W::pending_consensus_operations_enqueue(nodes + 3),
+(B[m[31m-        )
+(B[m[32m+        .saturating_add(W::pending_consensus_operations_enqueue(nodes + 3))
+(B[m         .saturating_add(W::consensus_node_reward_snapshot().saturating_mul(u64::from(nodes)))
+         .saturating_add(W::emission_step_accepted_non_attestor_reputation(
+             nodes - minimum_attestors,
+Diff in /home/bob/hypertensor-blockchain-matrix/runtime/src/tests/production.rs:435:
+     let subnets = NetworkMaxPhysicalSubnetsUpperBound::get();
+     // Slot 2 always selects the Overwatch no-op path. Its mandatory work ends after
+     // allocation; any following swap queue processing is admitted by the remaining meter.
+[31m-    let allocation = W::handle_subnet_emission_weights(subnets)
+(B[m[31m-        .max(W::handle_subnet_emission_weights_empty());
+(B[m[32m+    let allocation =
+(B[m[32m+        W::handle_subnet_emission_weights(subnets).max(W::handle_subnet_emission_weights_empty());
+(B[m     let envelope = W::on_initialize_base()
+         .saturating_add(W::advance_overwatch_epoch_noop())
+         .saturating_add(W::total_subnets_selector())

@@ -278,6 +278,41 @@ fn owner_configuration_is_scoped_to_its_mechanism_through_calls_and_helpers() {
 }
 
 #[test]
+fn probation_configuration_applies_only_to_attestation() {
+    for mechanism in [ConsensusMechanism::Attestation, ConsensusMechanism::Matrix] {
+        for direct in [false, true] {
+            new_test_ext().execute_with(|| {
+                let subnet = match mechanism {
+                    ConsensusMechanism::Attestation => attestation_fixture().0,
+                    ConsensusMechanism::Matrix => super::matrix::fixture().0,
+                };
+                let owner = SubnetOwner::<Test>::get(subnet).unwrap();
+                let apply = || {
+                    if direct {
+                        Network::do_owner_update_probation_rounds(
+                            RuntimeOrigin::signed(owner.clone()),
+                            subnet,
+                            MinProbationRounds::<Test>::get(),
+                        )
+                    } else {
+                        Network::owner_update_probation_rounds(
+                            RuntimeOrigin::signed(owner.clone()),
+                            subnet,
+                            MinProbationRounds::<Test>::get(),
+                        )
+                    }
+                };
+                if mechanism == ConsensusMechanism::Matrix {
+                    assert_noop!(apply(), Error::<Test>::InvalidConsensusMechanism);
+                } else {
+                    assert_ok!(apply());
+                }
+            });
+        }
+    }
+}
+
+#[test]
 fn matrix_rejects_every_attestation_penalty_and_mixed_updates_atomically() {
     for mechanism in [ConsensusMechanism::Attestation, ConsensusMechanism::Matrix] {
         for direct in [false, true] {
@@ -302,7 +337,7 @@ fn matrix_rejects_every_attestation_penalty_and_mixed_updates_atomically() {
                         )
                     }
                 };
-                for field in 0..4 {
+                for field in 0..5 {
                     for mixed in [false, true] {
                         let mut updates = SubnetReputationFactorUpdates::default();
                         if mixed {
@@ -321,8 +356,12 @@ fn matrix_rejects_every_attestation_penalty_and_mixed_updates_atomically() {
                                 updates.validator_absent_decrease =
                                     Some(MinNodeReputationFactor::<Test>::get())
                             }
-                            _ => {
+                            3 => {
                                 updates.validator_non_consensus_decrease =
+                                    Some(MinNodeReputationFactor::<Test>::get())
+                            }
+                            _ => {
+                                updates.included_increase =
                                     Some(MinNodeReputationFactor::<Test>::get())
                             }
                         }
@@ -335,7 +374,6 @@ fn matrix_rejects_every_attestation_penalty_and_mixed_updates_atomically() {
                 }
                 // These factors affect service in both mechanisms and remain owner configurable.
                 assert_ok!(apply(SubnetReputationFactorUpdates {
-                    included_increase: Some(MinNodeReputationFactor::<Test>::get()),
                     absent_decrease: Some(MinNodeReputationFactor::<Test>::get()),
                     below_min_weight_decrease: Some(MinNodeReputationFactor::<Test>::get()),
                     ..Default::default()
@@ -351,16 +389,20 @@ fn matrix_weight_policy_comes_from_collective_and_freezes_each_round() {
         let (subnet, epoch) = super::matrix::fixture();
         let owner = SubnetOwner::<Test>::get(subnet).unwrap();
         let original = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
-        let validator = original.identities[&1];
+        let validator = original.node(1).unwrap().validator_id;
         assert_ok!(Network::handle_increase_account_validator_delegate_stake(
             &account(99),
             validator,
             300 * Q
         ));
-        let before = Network::snapshot_consensus_attestor_weights(
+        let before = Network::snapshot_consensus_voting_weights(
             subnet,
-            &original.policy,
-            &original.identities,
+            &original.parameters,
+            &original
+                .nodes
+                .iter()
+                .map(|node| (node.id, node.validator_id))
+                .collect(),
         );
         assert!(before.weights[&1] > before.weights[&2]);
         // Foreign owner-policy storage cannot influence a Matrix round or its effective read API.
@@ -394,8 +436,8 @@ fn matrix_weight_policy_comes_from_collective_and_freezes_each_round() {
         Network::open_matrix_round(subnet, epoch + 1);
         let next = MatrixRounds::<Test>::get(subnet, epoch + 1).unwrap();
         assert_eq!(next.parameters, parameters);
-        assert_eq!(next.policy.consensus_validator_stake_weight_power, 0);
-        assert_eq!(next.policy.consensus_validator_node_count_decay, Q / 2);
+        assert_eq!(next.parameters.validator_stake_weight_power, 0);
+        assert_eq!(next.parameters.validator_node_count_decay, Q / 2);
         assert_eq!(next.stake.weights[&1], next.stake.weights[&2]);
         assert_ne!(before, next.stake);
         let info = Network::rpc_get_subnet_info(subnet).unwrap();
@@ -409,7 +451,7 @@ fn matrix_algorithm_updates_do_not_change_attestation_policy_or_rounds() {
     new_test_ext().execute_with(|| {
         let (subnet, epoch, _, _) = attestation_fixture();
         let original = SubnetElectedValidator::<Test>::get(subnet, epoch).unwrap();
-        let original_policy = Network::consensus_policy_snapshot(subnet, epoch + 1);
+        let original_policy = Network::attestation_policy_snapshot(subnet, epoch + 1);
         let parameters = MatrixParameters {
             validator_node_count_decay: 0,
             validator_stake_weight_power: 0,
@@ -424,7 +466,7 @@ fn matrix_algorithm_updates_do_not_change_attestation_policy_or_rounds() {
             original
         );
         assert_eq!(
-            Network::consensus_policy_snapshot(subnet, epoch + 1),
+            Network::attestation_policy_snapshot(subnet, epoch + 1),
             original_policy
         );
     });
@@ -443,7 +485,7 @@ fn attestation_helpers_cannot_cancel_elect_or_slash_a_matrix_round() {
             assert!(Network::precheck_subnet_consensus_submission(subnet, epoch)
                 .0
                 .is_none());
-            Network::emission_settlement_step(&mut WeightMeter::new(), epoch + 1, subnet);
+            Network::attestation_settlement_step(&mut WeightMeter::new(), epoch + 1, subnet);
             Network::slash_subnet_node(subnet, 1, 0, Q, Q, Q, Some(Q));
             Network::slash_subnet_node_for_round_with_policy(
                 subnet,
@@ -530,7 +572,7 @@ fn consensus_entry_points_ignore_removed_subnets_without_mutation() {
                 Network::elect_validator(subnet, epoch + 1);
                 Network::open_matrix_round(subnet, epoch + 1);
                 Network::settle_matrix_round(subnet, epoch + 1);
-                Network::emission_settlement_step(&mut WeightMeter::new(), epoch + 1, subnet);
+                Network::attestation_settlement_step(&mut WeightMeter::new(), epoch + 1, subnet);
                 Network::emission_operational_step(&mut WeightMeter::new(), epoch + 1, subnet);
                 assert!(Network::precheck_subnet_consensus_submission(subnet, epoch)
                     .0

@@ -18,6 +18,4 @@ pub mod subnet_node;
 pub mod validator;
 
 pub mod matrix_reputation;
-pub use matrix_reputation::{
-    MatrixReputation, MatrixReputationBounds, MatrixReputationSchedule, PendingMatrixReputation,
-};
+pub use matrix_reputation::{MatrixReputation, MatrixReputationBounds};
