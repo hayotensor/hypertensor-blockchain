@@ -93,7 +93,8 @@ for removal does not receive that round's node reward.
 ## Algorithm parameters
 
 `MatrixParameters` contains only algorithm settings: accuracy/performance reward
-blend, accuracy error threshold, commit timing, and voting-weight transformations. The collective
+blend (`accuracy_weight`), accuracy error threshold (`accuracy_error_threshold`),
+and commit timing (`commit_phase_percentage`). The collective
 updates network-wide `MatrixConfig` through `set_matrix_config(parameters)`.
 Owners cannot change these settings. Updates write immediately; new rounds snapshot
 the current value and open rounds keep their original parameters.
@@ -108,8 +109,10 @@ simultaneous Attestation and Matrix subnets with different caps through bootstra
 registration, active-subnet admission, and activation.
 
 Reputation is separate: each owner sets a `MatrixReputation` for its subnet,
-subject to collective `MatrixReputationLimits`. Both policies are frozen in each
-round: `parameters` for the algorithm and `reputation` for reputation behavior.
+subject to collective `MatrixReputationLimits`. Voting parameters are also separate:
+each owner sets `MatrixVotingParameters` within collective `MatrixVotingLimits`.
+Each round freezes `parameters` for the algorithm, `voting` for the voting
+transformations, and `reputation` for reputation behavior.
 
 All proportions use Q18: `Q = 1_000_000_000_000_000_000` represents `100%`.
 These are integer proportions, not token amounts. For example, `Q / 10` is 10%.
@@ -125,7 +128,7 @@ These are integer proportions, not token amounts. For example, `Q / 10` is 10%.
 `MatrixPolicySnapshot` supplies minimum node reputation (default 10%), the two
 service-reputation factors, minimum emission-weight threshold, minimum node count,
 subnet reputation gain and reward splits. Voting
-transformations are frozen separately in `MatrixParameters`; accuracy reputation
+transformations are frozen separately in `MatrixVotingParameters`; accuracy reputation
 rules are frozen in `MatrixReputation`. All remain immutable for the entire round.
 `AttestationPolicySnapshot` and its reader are separate. Matrix does not read
 Attestation's dedicated quorum, proposer-reward or slash settings. The two service factors come from `SubnetMatrixServiceReputationFactors`;
@@ -235,12 +238,26 @@ resulting node weights at the start of the round.
 
 Both mechanisms call `snapshot_consensus_voting_weights` in the shared
 [`consensus/voting.rs`](../voting.rs) module. Matrix supplies its frozen
-`MatrixParameters`; Attestation supplies its `AttestationPolicySnapshot`.
-For Matrix, the collective controls `validator_node_count_decay` and
-`validator_stake_weight_power` in `MatrixConfig`, each in `[0, Q]` and defaulting
-to `Q`. The Attestation owner settings do not affect Matrix. Effective policy
-queries and new round snapshots use the collective configuration; open rounds
-retain their voting weights and policy.
+`MatrixVotingParameters`; Attestation supplies its `AttestationPolicySnapshot`.
+The Matrix subnet owner sets `validator_node_count_decay` and
+`validator_stake_weight_power` together through
+`owner_set_matrix_voting_parameters(subnet_id, parameters)`. Both default to `Q`.
+The exact current owner must sign, the subnet must use Matrix, and the network
+must be unpaused. Updates immediately write `SubnetMatrixVotingParameters(subnet_id)`
+and emit `MatrixVotingParametersUpdated`; they have no pending schedule or cooldown.
+Open rounds retain their `voting` and `stake` snapshots.
+
+The supermajority collective sets inclusive per-field limits through
+`set_matrix_voting_bounds(MatrixVotingBounds { min, max })`, which writes
+`MatrixVotingLimits` and emits `MatrixVotingBoundsUpdated`. Each field defaults to
+`[0, Q]`; limits must satisfy `0 <= min <= max <= Q`. Equal endpoints fix a field
+to one value. Owner requests outside the current limits are rejected. New rounds
+clamp existing requests and compiled defaults to current limits without scanning
+or rewriting subnets. Requested storage is retained, so widening limits can make
+an earlier requested value effective again. `matrix_voting_parameters(subnet_id)`
+and subnet-info voting fields report these effective values. The Attestation
+owner settings and bounds do not affect Matrix. Deleting a subnet removes its
+requested voting parameters.
 
 With the default transformations:
 
@@ -265,7 +282,7 @@ The shared helper can apply two transformations. Using 0–1
 notation for their settings:
 
 1. **Node-count decay:** allocated weight is divided by `n^(1 - c)` when applicable,
-   where `c` is `MatrixParameters.validator_node_count_decay` and `n` is the validator's
+   where `c` is `MatrixVotingParameters.validator_node_count_decay` and `n` is the validator's
    node count in this subnet, at least the number included in the snapshot.
    Default `c = 1` means no decay. This discourages concentrating many nodes under
    one identity when decay is enabled.
@@ -1221,7 +1238,9 @@ application. Do not disclose salts before the reveal phase.
 | Storage | Key | What it tells you |
 | --- | --- | --- |
 | `SubnetsData` | Subnet ID | Mechanism and lifecycle state |
-| `MatrixConfig` | No key; network-wide | Current algorithm parameters; writes apply immediately for future snapshots |
+| `MatrixConfig` | No key; network-wide | Collective accuracy and commit-timing parameters; writes apply immediately for future snapshots |
+| `MatrixVotingLimits` | No key; network-wide | Collective inclusive minimum/maximum for both voting fields |
+| `SubnetMatrixVotingParameters` | Subnet ID | Current requested owner voting parameters; each round freezes bounded values in `voting` |
 | `MinSubnetNodes` | No key; network-wide | Universal minimum admitted population, default 3 |
 | `MaxAttestationSubnetNodes` | No key; network-wide | Attestation admission cap, default 256 |
 | `MaxMatrixSubnetNodes` | No key; network-wide | Matrix admission cap, default 128 |

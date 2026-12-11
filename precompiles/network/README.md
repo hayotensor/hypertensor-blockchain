@@ -2,7 +2,7 @@
 
 Six stateless Revive precompiles expose the network pallet through typed Solidity
 interfaces. They are compiled into the runtime; no contract deployment is needed.
-All 70 signed network extrinsics have one wrapper. The 81 collective-controlled
+All 75 signed network extrinsics have one wrapper. The 86 collective-controlled
 extrinsics are recorded as deferred in [coverage.json](coverage.json).
 
 | Interface | Address | Responsibility |
@@ -192,3 +192,15 @@ immediately, without a pending schedule; open rounds keep their snapshots.
 `set_matrix_reputation_bounds(bounds)` is collective-only and has no precompile
 selector. Read `MatrixReputationLimits`, `SubnetMatrixReputation`, and the round's
 `reputation` snapshot through native metadata-backed storage queries.
+
+Subnet owners set the two Matrix voting parameters through
+`ownerSetMatrixVotingParameters(uint32,MatrixVotingParameters)` in `ISubnets`
+(native `owner_set_matrix_voting_parameters`). The tuple contains
+`validatorNodeCountDecay` and `validatorStakeWeightPower`, in that order.
+The exact owner must sign, the subnet must use Matrix, and the network must be
+unpaused. Both default to Q18 `1e18`; owner requests must satisfy the inclusive
+collective `MatrixVotingLimits`. The native `set_matrix_voting_bounds(bounds)`
+call requires supermajority approval and has no signed precompile selector.
+Updates affect future snapshots; open rounds retain their voting parameters and
+stake. `MatrixConfig` contains only the collective-controlled accuracy weight,
+accuracy error threshold, and commit-phase percentage.

@@ -368,6 +368,7 @@ fn matrix_current_signed_block_capacity() {
                 .collect();
             let round = n::MatrixRound {
                 reputation: n::MatrixReputation::default(),
+                voting: n::MatrixVotingParameters::default(),
                 start_block: 0,
                 reveal_block: if reveal { block } else { block + 10 },
                 end_block: block + 20,

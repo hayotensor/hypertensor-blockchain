@@ -2831,5 +2831,38 @@
     "signature": "ownerSetMatrixNodeImmunityEpochs(uint32,uint32)",
     "status": "implemented",
     "authorization": "Immediate caller must be the subnet owner; runtime Matrix immunity bounds apply"
+  },
+  {
+    "name": "owner_set_matrix_voting_parameters",
+    "args": [
+      [
+        "subnet_id",
+        "u32"
+      ],
+      [
+        "parameters",
+        "MatrixVotingParameters"
+      ]
+    ],
+    "origin": "signed",
+    "index": 197,
+    "domain": "Subnets",
+    "signature": "ownerSetMatrixVotingParameters(uint32,(uint128,uint128))",
+    "status": "implemented",
+    "authorization": "Immediate caller must be the subnet owner; collective Matrix voting limits apply"
+  },
+  {
+    "name": "set_matrix_voting_bounds",
+    "args": [
+      [
+        "bounds",
+        "MatrixVotingBounds"
+      ]
+    ],
+    "origin": "supermajority",
+    "index": 198,
+    "domain": "Governance",
+    "status": "deferred",
+    "authorization": "Council approval: at least 4/5 of members in this runtime"
   }
 ]

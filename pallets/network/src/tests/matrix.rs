@@ -52,6 +52,7 @@ fn pure_round(count: u32) -> TestMatrixRound {
         .collect();
     MatrixRound {
         reputation: MatrixReputation::default(),
+        voting: MatrixVotingParameters::default(),
         start_block: 0,
         reveal_block: 5,
         end_block: 10,
@@ -1670,7 +1671,7 @@ fn matrix_and_attestation_share_voting_arithmetic_with_separate_policy_sources()
             round.stake,
             Network::snapshot_consensus_voting_weights(
                 subnet,
-                &round.parameters,
+                &round.voting,
                 &round
                     .nodes
                     .iter()
@@ -1689,16 +1690,19 @@ fn matrix_and_attestation_share_voting_arithmetic_with_separate_policy_sources()
             for power in [Q / 2, Q] {
                 policy.consensus_validator_node_count_decay = decay;
                 policy.consensus_validator_stake_weight_power = power;
-                let parameters = MatrixParameters {
+                let parameters = MatrixVotingParameters {
                     validator_node_count_decay: decay,
                     validator_stake_weight_power: power,
-                    ..MatrixConfig::<Test>::get()
                 };
-                assert_ok!(Network::set_matrix_config(governance_origin(), parameters));
+                assert_ok!(Network::owner_set_matrix_voting_parameters(
+                    RuntimeOrigin::signed(SubnetOwner::<Test>::get(subnet).unwrap()),
+                    subnet,
+                    parameters
+                ));
                 Network::open_matrix_round(subnet, epoch + 1);
                 let next = MatrixRounds::<Test>::take(subnet, epoch + 1).unwrap();
-                assert_eq!(next.parameters.validator_node_count_decay, decay);
-                assert_eq!(next.parameters.validator_stake_weight_power, power);
+                assert_eq!(next.voting.validator_node_count_decay, decay);
+                assert_eq!(next.voting.validator_stake_weight_power, power);
                 assert_eq!(
                     next.stake,
                     Network::snapshot_consensus_voting_weights(
@@ -1816,7 +1820,7 @@ fn a_single_validator_can_register_activate_and_complete_a_three_node_matrix_rou
             round.stake,
             Network::snapshot_consensus_voting_weights(
                 subnet,
-                &round.parameters,
+                &round.voting,
                 &round
                     .nodes
                     .iter()
@@ -4294,8 +4298,6 @@ fn governance_validates_every_matrix_policy_field_without_writes() {
             };
         }
         invalid!(accuracy_weight, Q + 1);
-        invalid!(validator_node_count_decay, Q + 1);
-        invalid!(validator_stake_weight_power, Q + 1);
         invalid!(accuracy_error_threshold, 0);
         invalid!(accuracy_error_threshold, Q + 1);
         invalid!(accuracy_error_threshold, u128::MAX);
@@ -4895,4 +4897,327 @@ fn admission_limit_updates_preserve_committed_scores_and_open_round_settlement()
             MatrixOutcome::Accepted
         );
     });
+}
+
+fn update_voting_parameters(subnet: u32, parameters: MatrixVotingParameters) -> DispatchResult {
+    Network::owner_set_matrix_voting_parameters(
+        RuntimeOrigin::signed(SubnetOwner::<Test>::get(subnet).unwrap()),
+        subnet,
+        parameters,
+    )
+}
+
+#[test]
+fn matrix_voting_authority_is_separate_from_algorithm_and_bounds() {
+    new_test_ext().execute_with(|| {
+        let (subnet, _) = fixture();
+        let owner = SubnetOwner::<Test>::get(subnet).unwrap();
+        let parameters = MatrixVotingParameters::default();
+        for origin in [
+            RuntimeOrigin::root(),
+            governance_origin(),
+            RuntimeOrigin::none(),
+        ] {
+            assert_noop!(
+                Network::owner_set_matrix_voting_parameters(origin, subnet, parameters),
+                sp_runtime::DispatchError::BadOrigin
+            );
+        }
+        for (signer, id) in [(account(98765), subnet), (owner.clone(), u32::MAX)] {
+            assert_noop!(
+                Network::owner_set_matrix_voting_parameters(
+                    RuntimeOrigin::signed(signer),
+                    id,
+                    parameters
+                ),
+                Error::<Test>::NotSubnetOwner
+            );
+        }
+        for origin in [
+            RuntimeOrigin::signed(owner.clone()),
+            RuntimeOrigin::root(),
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(3, 5)),
+        ] {
+            assert_noop!(
+                Network::set_matrix_voting_bounds(origin.clone(), MatrixVotingBounds::default()),
+                sp_runtime::DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Network::set_matrix_config(origin, MatrixConfig::<Test>::get()),
+                sp_runtime::DispatchError::BadOrigin
+            );
+        }
+        SubnetsData::<Test>::mutate(subnet, |value| {
+            value.as_mut().unwrap().consensus_mechanism = ConsensusMechanism::Attestation;
+        });
+        assert_noop!(
+            update_voting_parameters(subnet, parameters),
+            Error::<Test>::InvalidConsensusMechanism
+        );
+        SubnetsData::<Test>::mutate(subnet, |value| {
+            value.as_mut().unwrap().consensus_mechanism = ConsensusMechanism::Matrix;
+        });
+        NetworkPaused::<Test>::put(true);
+        assert_noop!(
+            update_voting_parameters(subnet, parameters),
+            Error::<Test>::Paused
+        );
+        // Collective limits remain administrable during a pause.
+        assert_ok!(Network::set_matrix_voting_bounds(
+            governance_origin(),
+            MatrixVotingBounds::default()
+        ));
+        NetworkPaused::<Test>::put(false);
+        assert_ok!(update_voting_parameters(subnet, parameters));
+        SubnetOwner::<Test>::insert(subnet, account(98765));
+        assert_noop!(
+            Network::owner_set_matrix_voting_parameters(
+                RuntimeOrigin::signed(owner),
+                subnet,
+                parameters
+            ),
+            Error::<Test>::NotSubnetOwner
+        );
+        assert_ok!(update_voting_parameters(subnet, parameters));
+    });
+}
+
+#[test]
+fn matrix_voting_limits_are_inclusive_and_validate_both_fields() {
+    new_test_ext().execute_with(|| {
+        let (subnet, _) = fixture();
+        let mut bounds = MatrixVotingBounds::default();
+        for parameters in [bounds.min, bounds.max] {
+            assert_ok!(update_voting_parameters(subnet, parameters));
+        }
+        bounds.min = MatrixVotingParameters {
+            validator_node_count_decay: Q / 4,
+            validator_stake_weight_power: Q / 5,
+        };
+        bounds.max = MatrixVotingParameters {
+            validator_node_count_decay: 3 * Q / 4,
+            validator_stake_weight_power: 4 * Q / 5,
+        };
+        assert_ok!(Network::set_matrix_voting_bounds(
+            governance_origin(),
+            bounds
+        ));
+        System::assert_last_event(Event::<Test>::MatrixVotingBoundsUpdated { bounds }.into());
+        for parameters in [bounds.min, bounds.max] {
+            assert_ok!(update_voting_parameters(subnet, parameters));
+            assert_eq!(
+                SubnetMatrixVotingParameters::<Test>::get(subnet),
+                parameters
+            );
+            System::assert_last_event(
+                Event::<Test>::MatrixVotingParametersUpdated {
+                    subnet_id: subnet,
+                    owner: SubnetOwner::<Test>::get(subnet).unwrap(),
+                    parameters,
+                }
+                .into(),
+            );
+        }
+        macro_rules! check {
+            ($field:ident) => {{
+                for value in [
+                    bounds.min.$field - 1,
+                    bounds.max.$field + 1,
+                    Q + 1,
+                    u128::MAX,
+                ] {
+                    let parameters = MatrixVotingParameters {
+                        $field: value,
+                        ..bounds.min
+                    };
+                    assert_noop!(
+                        update_voting_parameters(subnet, parameters),
+                        if value > Q {
+                            Error::<Test>::InvalidPercent
+                        } else {
+                            Error::<Test>::MatrixVotingParametersOutOfBounds
+                        }
+                    );
+                }
+                let mut invalid = bounds;
+                invalid.min.$field = invalid.max.$field + 1;
+                assert_noop!(
+                    Network::set_matrix_voting_bounds(governance_origin(), invalid),
+                    Error::<Test>::InvalidMatrixVotingBounds
+                );
+                for minimum in [false, true] {
+                    let mut invalid = bounds;
+                    if minimum {
+                        invalid.min.$field = Q + 1;
+                    } else {
+                        invalid.max.$field = Q + 1;
+                    }
+                    assert_noop!(
+                        Network::set_matrix_voting_bounds(governance_origin(), invalid),
+                        Error::<Test>::InvalidMatrixVotingBounds
+                    );
+                }
+            }};
+        }
+        check!(validator_node_count_decay);
+        check!(validator_stake_weight_power);
+        let fixed = MatrixVotingBounds {
+            min: bounds.min,
+            max: bounds.min,
+        };
+        assert_ok!(Network::set_matrix_voting_bounds(
+            governance_origin(),
+            fixed
+        ));
+        assert_ok!(update_voting_parameters(subnet, bounds.min));
+        assert_noop!(
+            update_voting_parameters(subnet, bounds.max),
+            Error::<Test>::MatrixVotingParametersOutOfBounds
+        );
+        // Compiled defaults for untouched subnets obey new bounds too.
+        assert_eq!(Network::matrix_voting_parameters(9999), Some(bounds.min));
+    });
+}
+
+#[test]
+fn matrix_owner_voting_is_per_subnet_and_removed_with_the_subnet() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch) = fixture();
+        let old_round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
+        let other = subnet + 1;
+        SubnetsData::<Test>::insert(
+            other,
+            SubnetData {
+                id: other,
+                consensus_mechanism: ConsensusMechanism::Matrix,
+                ..Default::default()
+            },
+        );
+        SubnetOwner::<Test>::insert(other, account(98765));
+        let parameters = MatrixVotingParameters {
+            validator_node_count_decay: Q / 2,
+            validator_stake_weight_power: 0,
+        };
+        assert_ok!(update_voting_parameters(subnet, parameters));
+        assert_eq!(
+            Network::matrix_voting_parameters(other),
+            Some(MatrixVotingParameters::default())
+        );
+        assert_eq!(MatrixConfig::<Test>::get(), old_round.parameters);
+        // Replacements are immediate, with no Attestation update schedule or cooldown.
+        assert_ok!(update_voting_parameters(
+            subnet,
+            MatrixVotingParameters::default()
+        ));
+        assert_ok!(update_voting_parameters(subnet, parameters));
+        assert_eq!(Network::matrix_voting_parameters(subnet), Some(parameters));
+        assert!(!PendingConsensusValidatorNodeCountDecay::<Test>::contains_key(subnet));
+        assert!(!PendingConsensusValidatorStakeWeightPower::<Test>::contains_key(subnet));
+        assert_eq!(MatrixRounds::<Test>::get(subnet, epoch), Some(old_round));
+        Network::open_matrix_round(subnet, epoch + 1);
+        assert_eq!(
+            MatrixRounds::<Test>::get(subnet, epoch + 1).unwrap().voting,
+            parameters
+        );
+        assert_ok!(update_voting_parameters(other, parameters));
+        Network::do_remove_subnet(subnet, SubnetRemovalReason::Owner);
+        assert!(!SubnetMatrixVotingParameters::<Test>::contains_key(subnet));
+        assert_eq!(SubnetMatrixVotingParameters::<Test>::get(other), parameters);
+    });
+}
+
+#[test]
+fn tightened_matrix_voting_limits_preserve_open_rounds_and_constrain_future_weights() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch) = fixture();
+        let old_round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
+        let requested = MatrixVotingParameters {
+            validator_node_count_decay: 0,
+            validator_stake_weight_power: Q,
+        };
+        assert_ok!(update_voting_parameters(subnet, requested));
+        let bounds = MatrixVotingBounds {
+            min: MatrixVotingParameters {
+                validator_node_count_decay: Q / 4,
+                validator_stake_weight_power: Q / 4,
+            },
+            max: MatrixVotingParameters {
+                validator_node_count_decay: Q / 2,
+                validator_stake_weight_power: Q / 2,
+            },
+        };
+        assert_ok!(Network::set_matrix_voting_bounds(
+            governance_origin(),
+            bounds
+        ));
+        let effective = MatrixVotingParameters {
+            validator_node_count_decay: Q / 4,
+            validator_stake_weight_power: Q / 2,
+        };
+        assert_eq!(Network::matrix_voting_parameters(subnet), Some(effective));
+        let info = Network::rpc_get_subnet_info(subnet).unwrap();
+        assert_eq!(
+            info.consensus_validator_node_count_decay.0,
+            effective.validator_node_count_decay
+        );
+        assert_eq!(
+            info.consensus_validator_stake_weight_power.0,
+            effective.validator_stake_weight_power
+        );
+        assert_noop!(
+            update_voting_parameters(subnet, requested),
+            Error::<Test>::MatrixVotingParametersOutOfBounds
+        );
+        Network::open_matrix_round(subnet, epoch);
+        assert_eq!(
+            MatrixRounds::<Test>::get(subnet, epoch),
+            Some(old_round.clone())
+        );
+        // Settlement uses the original frozen stake despite changed owner requests and bounds.
+        let rows = uniform(&old_round);
+        let expected = math::calculate(&old_round, &rows);
+        submit_rows(subnet, epoch, &rows);
+        Network::settle_matrix_round(subnet, epoch + 1);
+        assert_eq!(MatrixResults::<Test>::get(subnet, epoch), Some(expected));
+        Network::open_matrix_round(subnet, epoch + 1);
+        let next = MatrixRounds::<Test>::get(subnet, epoch + 1).unwrap();
+        assert_eq!(next.voting, effective);
+        assert_eq!(next.parameters, old_round.parameters);
+        assert_eq!(
+            next.stake,
+            Network::snapshot_consensus_voting_weights(
+                subnet,
+                &effective,
+                &next
+                    .nodes
+                    .iter()
+                    .map(|node| (node.id, node.validator_id))
+                    .collect()
+            )
+        );
+        assert_eq!(SubnetMatrixVotingParameters::<Test>::get(subnet), requested);
+    });
+}
+
+#[test]
+fn malformed_matrix_voting_storage_prevents_new_rounds() {
+    for corrupt_bounds in [false, true] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch) = fixture();
+            let old_round = MatrixRounds::<Test>::get(subnet, epoch).unwrap();
+            if corrupt_bounds {
+                MatrixVotingLimits::<Test>::mutate(|bounds| {
+                    bounds.min.validator_node_count_decay = Q + 1
+                });
+            } else {
+                SubnetMatrixVotingParameters::<Test>::mutate(subnet, |voting| {
+                    voting.validator_stake_weight_power = Q + 1
+                });
+            }
+            assert_eq!(Network::matrix_voting_parameters(subnet), None);
+            Network::open_matrix_round(subnet, epoch + 1);
+            assert!(!MatrixRounds::<Test>::contains_key(subnet, epoch + 1));
+            assert_eq!(MatrixRounds::<Test>::get(subnet, epoch), Some(old_round));
+        });
+    }
 }

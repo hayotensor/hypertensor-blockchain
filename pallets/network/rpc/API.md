@@ -213,7 +213,13 @@ round for Matrix. Matrix subnets do not advertise an attestation window. Read
 `MatrixRounds`, `MatrixRows`, `MatrixResults`, and `MatrixCommitments` through runtime
 metadata at a consistent block hash. `MatrixConfig` is one network-wide storage
 value with no subnet key and no pending counterpart. Governance updates it
-immediately; round records retain the parameters snapshotted when they opened.
+immediately; it contains only `accuracy_weight`, `accuracy_error_threshold`, and
+`commit_phase_percentage`. Owner voting requests are stored separately in
+`SubnetMatrixVotingParameters(subnet_id)` with inclusive collective bounds in
+`MatrixVotingLimits`. Subnet-info `consensusValidatorNodeCountDecay` and
+`consensusValidatorStakeWeightPower` report the effective bounded owner values.
+Round records retain their separate `parameters`, `voting`, and `stake` snapshots;
+owner or governance changes never modify open rounds.
 Each `MatrixRounds(subnet_id, subnet_epoch)` record includes `roster_hash`,
 computed from its sorted, frozen `nodes` when the round opens. Clients can use
 that stored hash in their commitments or derive the same value from `nodes`.

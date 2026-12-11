@@ -19,7 +19,7 @@ fn manifest_covers_every_native_extrinsic_and_only_signed_calls_have_selectors()
             .map(|c| c["index"].as_u64().unwrap())
             .collect()
     );
-    assert_eq!(entries.len(), 159);
+    assert_eq!(entries.len(), 161);
     let mut implemented = 0;
     for e in &entries {
         let marker = format!("#[pallet::call_index({})]", e["index"]);
@@ -51,7 +51,7 @@ fn manifest_covers_every_native_extrinsic_and_only_signed_calls_have_selectors()
             assert!(e.get("signature").is_none());
         }
     }
-    assert_eq!(implemented, 74);
+    assert_eq!(implemented, 75);
 }
 
 #[test]
@@ -264,6 +264,39 @@ fn matrix_reputation_abi_preserves_all_owner_fields_and_bounds_stay_native() {
     let bounds = entries
         .iter()
         .find(|entry| entry["name"] == "set_matrix_reputation_bounds")
+        .unwrap();
+    assert_eq!(bounds["domain"], "Governance");
+    assert!(bounds.get("signature").is_none());
+}
+
+#[test]
+fn matrix_voting_parameters_abi_preserves_all_owner_fields_and_bounds_stay_native() {
+    let parameters = abi::MatrixVotingParameters {
+        validatorNodeCountDecay: 1,
+        validatorStakeWeightPower: 2,
+    };
+    assert_eq!(
+        convert::matrix_voting_parameters(&parameters),
+        pallet_network::MatrixVotingParameters {
+            validator_node_count_decay: 1,
+            validator_stake_weight_power: 2,
+        }
+    );
+    let call = abi::ISubnets::ISubnetsCalls::ownerSetMatrixVotingParameters(
+        abi::ISubnets::ownerSetMatrixVotingParametersCall {
+            subnetId: 42,
+            parameters,
+        },
+    );
+    let encoded = call.abi_encode();
+    assert_eq!(encoded.len(), 4 + 3 * 32); // Selector, subnet ID and two voting fields.
+    let decoded = abi::ISubnets::ISubnetsCalls::abi_decode(&encoded).unwrap();
+    assert_eq!(decoded, call);
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../coverage.json")).unwrap();
+    let bounds = entries
+        .iter()
+        .find(|entry| entry["name"] == "set_matrix_voting_bounds")
         .unwrap();
     assert_eq!(bounds["domain"], "Governance");
     assert!(bounds.get("signature").is_none());

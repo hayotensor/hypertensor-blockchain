@@ -19,3 +19,5 @@ pub mod validator;
 
 pub mod matrix_reputation;
 pub use matrix_reputation::{MatrixReputation, MatrixReputationBounds};
+pub mod matrix_voting;
+pub use matrix_voting::{MatrixVotingBounds, MatrixVotingParameters};

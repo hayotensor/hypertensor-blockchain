@@ -19,6 +19,33 @@
 use super::*;
 
 impl<T: Config> Pallet<T> {
+    pub(crate) fn do_owner_set_matrix_voting_parameters(
+        owner: T::AccountId,
+        subnet_id: u32,
+        parameters: MatrixVotingParameters,
+    ) -> DispatchResult {
+        ensure!(
+            Self::is_subnet_owner(&owner, subnet_id).unwrap_or(false),
+            Error::<T>::NotSubnetOwner
+        );
+        ensure!(
+            Self::is_matrix_subnet(subnet_id),
+            Error::<T>::InvalidConsensusMechanism
+        );
+        ensure!(parameters.is_valid(), Error::<T>::InvalidPercent);
+        ensure!(
+            MatrixVotingLimits::<T>::get().contains(&parameters),
+            Error::<T>::MatrixVotingParametersOutOfBounds
+        );
+        SubnetMatrixVotingParameters::<T>::insert(subnet_id, parameters);
+        Self::deposit_event(Event::MatrixVotingParametersUpdated {
+            subnet_id,
+            owner,
+            parameters,
+        });
+        Ok(())
+    }
+
     pub(crate) fn do_owner_set_matrix_reputation(
         owner: T::AccountId,
         subnet_id: u32,
@@ -168,7 +195,9 @@ impl<T: Config> Pallet<T> {
         subnet_epoch: u32,
     ) -> u128 {
         if Self::is_matrix_subnet(subnet_id) {
-            return MatrixConfig::<T>::get().validator_node_count_decay;
+            return Self::matrix_voting_parameters(subnet_id)
+                .map(|voting| voting.validator_node_count_decay)
+                .unwrap_or_default();
         }
         Self::get_attestation_validator_node_count_decay_for_epoch(subnet_id, subnet_epoch)
     }
@@ -189,7 +218,9 @@ impl<T: Config> Pallet<T> {
         subnet_epoch: u32,
     ) -> u128 {
         if Self::is_matrix_subnet(subnet_id) {
-            return MatrixConfig::<T>::get().validator_stake_weight_power;
+            return Self::matrix_voting_parameters(subnet_id)
+                .map(|voting| voting.validator_stake_weight_power)
+                .unwrap_or_default();
         }
         Self::get_attestation_validator_stake_weight_power_for_epoch(subnet_id, subnet_epoch)
     }

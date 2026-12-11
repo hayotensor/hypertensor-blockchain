@@ -927,3 +927,18 @@ the same helper envelope. The queue caller can no longer supply a mechanism.
 These are conservative additions to existing measured weights, not new hardware
 benchmark measurements. Benchmark smoke tests and the runtime capacity tests must
 continue to cover these paths before reducing any reservation.
+
+
+## Owner-controlled Matrix voting parameters (2026-12-07)
+
+`MatrixParameters` retains the three collective scoring/timing fields. Its two
+voting fields move to `MatrixVotingParameters`, stored separately in each round.
+The combined encoded snapshot size is unchanged. Round opening now reads
+`SubnetMatrixVotingParameters` and `MatrixVotingLimits` in addition to the global
+algorithm configuration, and clamps the owner request to inclusive limits.
+The conservative opening reservation adds two database reads and 8 KiB of proof
+headroom. Subnet deletion clears one additional key; dispatch and maintenance
+reservations add one write and 4 KiB of proof headroom. Both new configuration
+calls use the existing conservative `matrix_admin_weight` allowance. Submission
+and settlement arithmetic and their reservations are unchanged; this change does
+not claim a new benchmark calibration.

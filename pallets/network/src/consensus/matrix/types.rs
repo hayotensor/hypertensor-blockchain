@@ -30,7 +30,7 @@ impl Default for MatrixServiceReputationFactors {
 }
 
 /// Immutable reward and service-reputation policy for one Matrix round.
-/// Voting transformations remain in MatrixParameters; accuracy policy in MatrixReputation.
+/// Voting transformations live in MatrixVotingParameters; accuracy policy in MatrixReputation.
 #[derive(
     Default, Encode, Decode, DecodeWithMemTracking, Clone, Copy, PartialEq, Eq, Debug, TypeInfo,
 )]
@@ -46,6 +46,7 @@ pub struct MatrixPolicySnapshot {
     pub reputation_factors: MatrixServiceReputationFactors,
 }
 
+/// Collective-controlled, network-wide Matrix scoring and timing parameters.
 #[derive(Encode, Decode, DecodeWithMemTracking, Clone, Copy, PartialEq, Eq, Debug, TypeInfo)]
 pub struct MatrixParameters {
     pub accuracy_weight: u128,
@@ -53,10 +54,6 @@ pub struct MatrixParameters {
     pub accuracy_error_threshold: u128,
     /// Q18 fraction of the subnet epoch reserved for commits.
     pub commit_phase_percentage: u128,
-    /// Q18 sibling-node weight decay; Q leaves allocated stake unchanged.
-    pub validator_node_count_decay: u128,
-    /// Q18 power applied to allocated voting stake; Q is linear, zero is equal weight.
-    pub validator_stake_weight_power: u128,
 }
 
 impl MatrixParameters {
@@ -67,8 +64,6 @@ impl MatrixParameters {
             && self.accuracy_error_threshold <= q
             && self.commit_phase_percentage > 0
             && self.commit_phase_percentage < q
-            && self.validator_node_count_decay <= q
-            && self.validator_stake_weight_power <= q
     }
 
     pub(crate) fn commit_blocks(&self, epoch_length: u32) -> Option<u32> {
@@ -101,6 +96,8 @@ pub struct MatrixRound<Hash> {
     pub stake: ConsensusAttestorWeightSnapshot,
     pub policy: MatrixPolicySnapshot,
     pub parameters: MatrixParameters,
+    /// Owner voting parameters after collective bounds, used to build the frozen stake.
+    pub voting: MatrixVotingParameters,
     /// Owner policy after collective bounds, frozen independently of the algorithm.
     pub reputation: MatrixReputation,
 }

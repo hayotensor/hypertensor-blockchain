@@ -36,10 +36,10 @@ impl<T: Config> Pallet<T> {
         let nodes = u64::from(T::MaxMatrixSubnetNodesUpperBound::get());
         Weight::from_parts(
             50_000_000_000,
-            (64_u64 * 1024).saturating_add(nodes.saturating_mul(16 * 1024)),
+            (72_u64 * 1024).saturating_add(nodes.saturating_mul(16 * 1024)),
         )
         .saturating_add(
-            T::DbWeight::get().reads_writes(nodes.saturating_mul(4).saturating_add(64), 8),
+            T::DbWeight::get().reads_writes(nodes.saturating_mul(4).saturating_add(66), 8),
         )
     }
 

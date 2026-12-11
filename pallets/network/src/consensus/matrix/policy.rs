@@ -14,11 +14,11 @@ impl<T: Config> Pallet<T> {
             < u64::from(node_first_epoch.max(subnet_first_epoch)) + u64::from(immunity_epochs)
     }
 
-    /// Additional configuration key removed by every subnet-deletion path.
-    pub(crate) fn matrix_node_immunity_cleanup_weight() -> Weight {
+    /// Additional configuration keys removed by every subnet-deletion path.
+    pub(crate) fn matrix_configuration_cleanup_weight() -> Weight {
         T::DbWeight::get()
-            .writes(1)
-            .saturating_add(Weight::from_parts(0, 4_096))
+            .writes(2)
+            .saturating_add(Weight::from_parts(0, 8_192))
     }
 
     pub fn matrix_policy_snapshot(subnet_id: u32) -> MatrixPolicySnapshot {

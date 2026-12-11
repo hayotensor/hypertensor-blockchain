@@ -299,6 +299,15 @@ pub fn consensus_mechanism(value: u8) -> Result<pallet_network::ConsensusMechani
     }
 }
 
+pub fn matrix_voting_parameters(
+    value: &abi::MatrixVotingParameters,
+) -> pallet_network::MatrixVotingParameters {
+    pallet_network::MatrixVotingParameters {
+        validator_node_count_decay: value.validatorNodeCountDecay,
+        validator_stake_weight_power: value.validatorStakeWeightPower,
+    }
+}
+
 pub fn matrix_reputation(value: &abi::MatrixReputation) -> pallet_network::MatrixReputation {
     pallet_network::MatrixReputation {
         reputation_gain_min_accuracy: value.reputationGainMinAccuracy,

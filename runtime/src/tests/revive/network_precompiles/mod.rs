@@ -551,6 +551,7 @@ fn every_mutation_selector_routes_to_its_declared_native_call_index() {
         setValidatorNodeDelegateStakeWeightsCall => 172,
     );
     routes!(subnets, ISubnets, ISubnetsCalls;
+        ownerSetMatrixVotingParametersCall => 197,
         ownerSetMatrixReputationCall => 192,
         ownerSetMatrixNodeImmunityEpochsCall => 196,
         registerSubnetCall => 6,
@@ -1477,6 +1478,84 @@ fn matrix_owner_reputation_native_and_precompile_match_and_enforce_limits() {
                 assert_eq!(result.is_err(), invalid != 0);
             }
             let stored = n::SubnetMatrixReputation::<Runtime>::get(1);
+            assert_eq!(stored, if invalid == 0 { expected } else { original });
+            let events: Vec<_> = System::events()
+                .into_iter()
+                .filter_map(|event| match event.event {
+                    RuntimeEvent::Network(value) => Some(value.encode()),
+                    _ => None,
+                })
+                .collect();
+            (stored, events)
+        })
+    };
+    for invalid in 0..=2 {
+        assert_eq!(execute(false, invalid), execute(true, invalid));
+    }
+}
+
+#[test]
+fn matrix_owner_voting_native_and_precompile_match_and_enforce_limits() {
+    let execute = |precompile: bool, invalid: u8| {
+        crate::tests::npos::ext().execute_with(|| {
+            let owner = setup();
+            let q = n::PERCENTAGE_FACTOR_U128;
+            n::SubnetsData::<Runtime>::insert(
+                1,
+                n::SubnetData {
+                    id: 1,
+                    consensus_mechanism: n::ConsensusMechanism::Matrix,
+                    ..Default::default()
+                },
+            );
+            n::SubnetSlot::<Runtime>::insert(1, 0);
+            n::SubnetOwner::<Runtime>::insert(
+                1,
+                if invalid == 1 {
+                    AccountId::new([7; 32])
+                } else {
+                    owner.clone()
+                },
+            );
+            let mut limits = n::MatrixVotingBounds::default();
+            limits.max.validator_node_count_decay = q / 2;
+            n::MatrixVotingLimits::<Runtime>::put(limits);
+            let parameters = abi::MatrixVotingParameters {
+                validatorNodeCountDecay: if invalid == 2 { q / 2 + 1 } else { q / 3 },
+                validatorStakeWeightPower: q / 4,
+            };
+            let expected = convert::matrix_voting_parameters(&parameters);
+            let original = n::SubnetMatrixVotingParameters::<Runtime>::get(1);
+            System::reset_events();
+            if precompile {
+                let call = abi::ISubnets::ownerSetMatrixVotingParametersCall {
+                    subnetId: 1,
+                    parameters,
+                };
+                let result = Revive::bare_call(
+                    RuntimeOrigin::signed(owner),
+                    address(addresses::SUBNETS),
+                    U256::zero(),
+                    TransactionLimits::WeightAndDeposit {
+                        weight_limit: CONTRACT_WEIGHT,
+                        deposit_limit: TENSOR,
+                    },
+                    call.abi_encode(),
+                    &Default::default(),
+                );
+                assert_eq!(
+                    result.result.expect("precompile executes").did_revert(),
+                    invalid != 0
+                );
+            } else {
+                let result = Network::owner_set_matrix_voting_parameters(
+                    RuntimeOrigin::signed(owner),
+                    1,
+                    convert::matrix_voting_parameters(&parameters),
+                );
+                assert_eq!(result.is_err(), invalid != 0);
+            }
+            let stored = n::SubnetMatrixVotingParameters::<Runtime>::get(1);
             assert_eq!(stored, if invalid == 0 { expected } else { original });
             let events: Vec<_> = System::events()
                 .into_iter()

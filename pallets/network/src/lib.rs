@@ -1062,6 +1062,14 @@ pub mod pallet {
         MatrixConfigUpdated {
             parameters: MatrixParameters,
         },
+        MatrixVotingBoundsUpdated {
+            bounds: MatrixVotingBounds,
+        },
+        MatrixVotingParametersUpdated {
+            subnet_id: u32,
+            owner: T::AccountId,
+            parameters: MatrixVotingParameters,
+        },
         MatrixReputationBoundsUpdated {
             bounds: MatrixReputationBounds,
         },
@@ -1428,6 +1436,8 @@ pub mod pallet {
         /// The active node election index is missing or disagrees with its slot vector.
         InvalidNodeElectionSlotIndex,
         InvalidConsensusMechanism,
+        InvalidMatrixVotingBounds,
+        MatrixVotingParametersOutOfBounds,
         InvalidMatrixReputationBounds,
         MatrixReputationOutOfBounds,
         InvalidMatrixEpochLength,
@@ -4932,14 +4942,26 @@ pub mod pallet {
             accuracy_weight: PERCENTAGE_FACTOR_U128 / 2,
             accuracy_error_threshold: PERCENTAGE_FACTOR_U128 / 2,
             commit_phase_percentage: PERCENTAGE_FACTOR_U128 / 2,
-            validator_node_count_decay: PERCENTAGE_FACTOR_U128,
-            validator_stake_weight_power: PERCENTAGE_FACTOR_U128,
         }
     }
     /// Network-wide Matrix algorithm. Governance writes immediately; rounds snapshot at opening.
     #[pallet::storage]
     pub type MatrixConfig<T: Config> =
         StorageValue<_, MatrixParameters, ValueQuery, DefaultMatrixConfig<T>>;
+
+    #[pallet::type_value]
+    pub fn DefaultMatrixVotingBounds() -> MatrixVotingBounds {
+        MatrixVotingBounds::default()
+    }
+    /// Inclusive collective limits for both owner-controlled Matrix voting parameters.
+    #[pallet::storage]
+    pub type MatrixVotingLimits<T> =
+        StorageValue<_, MatrixVotingBounds, ValueQuery, DefaultMatrixVotingBounds>;
+
+    /// Current owner request. New rounds clamp it to collective limits and freeze the result.
+    #[pallet::storage]
+    pub type SubnetMatrixVotingParameters<T> =
+        StorageMap<_, Identity, u32, MatrixVotingParameters, ValueQuery>;
 
     #[pallet::type_value]
     pub fn DefaultMatrixReputationBounds() -> MatrixReputationBounds {
@@ -6398,7 +6420,7 @@ pub mod pallet {
         #[pallet::call_index(7)]
         #[pallet::weight(
             T::WeightInfo::activate_subnet()
-                .saturating_add(Pallet::<T>::matrix_node_immunity_cleanup_weight())
+                .saturating_add(Pallet::<T>::matrix_configuration_cleanup_weight())
                 // Bound the distinct-identity readiness scan by the full election envelope.
                 .saturating_add(Pallet::<T>::attestation_election_weight(T::MaxSubnetNodesUpperBound::get()))
                 .saturating_add(Pallet::<T>::subnet_residual_metadata_cleanup_weight(*subnet_id))
@@ -6422,7 +6444,7 @@ pub mod pallet {
         #[pallet::call_index(10)]
         #[pallet::weight(
             T::WeightInfo::owner_deactivate_subnet()
-                .saturating_add(Pallet::<T>::matrix_node_immunity_cleanup_weight())
+                .saturating_add(Pallet::<T>::matrix_configuration_cleanup_weight())
                 .saturating_add(Pallet::<T>::subnet_residual_metadata_cleanup_weight(*subnet_id))
                 .saturating_add(
                 T::WeightInfo::do_remove_registered_subnet_initial_validator_cleanup()
@@ -7757,7 +7779,7 @@ pub mod pallet {
         #[pallet::call_index(81)]
         #[pallet::weight(
             T::WeightInfo::collective_remove_subnet()
-                .saturating_add(Pallet::<T>::matrix_node_immunity_cleanup_weight())
+                .saturating_add(Pallet::<T>::matrix_configuration_cleanup_weight())
                 .saturating_add(Pallet::<T>::subnet_residual_metadata_cleanup_weight(*subnet_id))
                 .saturating_add(
                 T::WeightInfo::do_remove_registered_subnet_initial_validator_cleanup()
@@ -8697,6 +8719,31 @@ pub mod pallet {
             Self::is_paused()?;
             Self::do_owner_set_matrix_node_immunity_epochs(owner, subnet_id, value)
         }
+
+        /// Update this subnet's Matrix voting parameters within collective limits.
+        /// Writes immediately; open rounds retain their voting and stake snapshots.
+        #[pallet::call_index(197)]
+        #[pallet::weight(Pallet::<T>::matrix_admin_weight())]
+        pub fn owner_set_matrix_voting_parameters(
+            origin: OriginFor<T>,
+            subnet_id: u32,
+            parameters: MatrixVotingParameters,
+        ) -> DispatchResult {
+            let owner = ensure_signed(origin)?;
+            Self::is_paused()?;
+            Self::do_owner_set_matrix_voting_parameters(owner, subnet_id, parameters)
+        }
+
+        /// Set inclusive Matrix voting limits. New rounds enforce them; open rounds stay frozen.
+        #[pallet::call_index(198)]
+        #[pallet::weight(Pallet::<T>::matrix_admin_weight())]
+        pub fn set_matrix_voting_bounds(
+            origin: OriginFor<T>,
+            bounds: MatrixVotingBounds,
+        ) -> DispatchResult {
+            T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
+            Self::do_set_matrix_voting_bounds(bounds)
+        }
     }
 
     impl<T: Config> Pallet<T> {
@@ -9229,7 +9276,7 @@ pub mod pallet {
                 .clamp(1, T::MaxRegisteredNodesUpperBound::get());
             let o = overwatch_nodes.clamp(1, T::MaxOverwatchNodesUpperBound::get());
             let step_weight = T::WeightInfo::do_remove_subnet(a, r, o)
-                .saturating_add(Self::matrix_node_immunity_cleanup_weight())
+                .saturating_add(Self::matrix_configuration_cleanup_weight())
                 .saturating_add(Self::subnet_residual_metadata_cleanup_weight(subnet_id))
                 .saturating_add(
                     T::WeightInfo::do_remove_registered_subnet_initial_validator_cleanup(),
@@ -9619,6 +9666,12 @@ pub mod pallet {
             PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::remove(subnet_id);
             SubnetReputationFactorSchedules::<T>::remove(subnet_id);
             SubnetMatrixReputation::<T>::remove(subnet_id);
+            SubnetMatrixVotingParameters::<T>::remove(subnet_id);
+            weight = weight.saturating_add(
+                T::DbWeight::get()
+                    .writes(1)
+                    .saturating_add(Weight::from_parts(0, 4_096)),
+            );
             if subnet.consensus_mechanism == ConsensusMechanism::Matrix {
                 SubnetMatrixServiceReputationFactors::<T>::remove(subnet_id);
                 weight = weight.saturating_add(db_weight.writes(1));

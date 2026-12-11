@@ -134,7 +134,9 @@ fn attestation_slot_opens_its_own_policy_and_preserves_the_previous_round() {
         let previous = SubnetElectedValidator::<Test>::get(subnet, epoch).unwrap();
         let base_reward = previous.policy.base_validator_reward + 1;
         BaseValidatorReward::<Test>::put(base_reward);
-        MatrixConfig::<Test>::mutate(|config| config.validator_stake_weight_power = 0);
+        SubnetMatrixVotingParameters::<Test>::mutate(subnet, |config| {
+            config.validator_stake_weight_power = 0
+        });
         set_block_to_subnet_slot_epoch(epoch + 1, subnet);
         assert!(
             Network::run_assigned_subnet_slot(&mut WeightMeter::new(), epoch + 1, subnet).is_some()

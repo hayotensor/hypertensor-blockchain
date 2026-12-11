@@ -384,7 +384,7 @@ fn matrix_rejects_every_attestation_penalty_and_mixed_updates_atomically() {
 }
 
 #[test]
-fn matrix_weight_policy_comes_from_collective_and_freezes_each_round() {
+fn matrix_weight_policy_comes_from_owner_and_freezes_each_round() {
     new_test_ext().execute_with(|| {
         let (subnet, epoch) = super::matrix::fixture();
         let owner = SubnetOwner::<Test>::get(subnet).unwrap();
@@ -397,7 +397,7 @@ fn matrix_weight_policy_comes_from_collective_and_freezes_each_round() {
         ));
         let before = Network::snapshot_consensus_voting_weights(
             subnet,
-            &original.parameters,
+            &original.voting,
             &original
                 .nodes
                 .iter()
@@ -409,7 +409,7 @@ fn matrix_weight_policy_comes_from_collective_and_freezes_each_round() {
         PendingConsensusValidatorStakeWeightPower::<Test>::insert(
             subnet,
             PendingU128Update {
-                owner,
+                owner: owner.clone(),
                 value: 0,
                 effective_subnet_epoch: epoch,
             },
@@ -423,21 +423,21 @@ fn matrix_weight_policy_comes_from_collective_and_freezes_each_round() {
             Network::get_consensus_validator_node_count_decay_for_epoch(subnet, epoch),
             Q
         );
-        let parameters = MatrixParameters {
+        let parameters = MatrixVotingParameters {
             validator_stake_weight_power: 0,
             validator_node_count_decay: Q / 2,
-            ..MatrixConfig::<Test>::get()
         };
-        assert_ok!(Network::set_matrix_config(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+        assert_ok!(Network::owner_set_matrix_voting_parameters(
+            RuntimeOrigin::signed(owner),
+            subnet,
             parameters
         ));
         assert_eq!(MatrixRounds::<Test>::get(subnet, epoch).unwrap(), original);
         Network::open_matrix_round(subnet, epoch + 1);
         let next = MatrixRounds::<Test>::get(subnet, epoch + 1).unwrap();
-        assert_eq!(next.parameters, parameters);
-        assert_eq!(next.parameters.validator_stake_weight_power, 0);
-        assert_eq!(next.parameters.validator_node_count_decay, Q / 2);
+        assert_eq!(next.voting, parameters);
+        assert_eq!(next.voting.validator_stake_weight_power, 0);
+        assert_eq!(next.voting.validator_node_count_decay, Q / 2);
         assert_eq!(next.stake.weights[&1], next.stake.weights[&2]);
         assert_ne!(before, next.stake);
         let info = Network::rpc_get_subnet_info(subnet).unwrap();
@@ -453,8 +453,7 @@ fn matrix_algorithm_updates_do_not_change_attestation_policy_or_rounds() {
         let original = SubnetElectedValidator::<Test>::get(subnet, epoch).unwrap();
         let original_policy = Network::attestation_policy_snapshot(subnet, epoch + 1);
         let parameters = MatrixParameters {
-            validator_node_count_decay: 0,
-            validator_stake_weight_power: 0,
+            accuracy_weight: 0,
             ..MatrixConfig::<Test>::get()
         };
         assert_ok!(Network::set_matrix_config(

@@ -5,6 +5,8 @@ import "./NetworkTypes.sol";
 
 /// Native TENSOR base units; all mutations act as the immediate caller.
 interface ISubnets {
+    /// Network::owner_set_matrix_voting_parameters (call index 197). Applies within collective bounds to future Matrix rounds.
+    function ownerSetMatrixVotingParameters(uint32 subnetId, MatrixVotingParameters calldata parameters) external;
     /// Network::owner_set_matrix_reputation (call index 192). Updates current policy immediately; open rounds retain their snapshots.
     function ownerSetMatrixReputation(uint32 subnetId, MatrixReputation calldata reputation) external;
     /// Network::owner_set_matrix_node_immunity_epochs (call index 196). Applies to future Matrix rounds.

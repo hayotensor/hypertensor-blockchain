@@ -17,6 +17,13 @@ use super::*;
 use frame_support::pallet_prelude::DispatchResultWithPostInfo;
 
 impl<T: Config> Pallet<T> {
+    pub(crate) fn do_set_matrix_voting_bounds(bounds: MatrixVotingBounds) -> DispatchResult {
+        ensure!(bounds.is_valid(), Error::<T>::InvalidMatrixVotingBounds);
+        MatrixVotingLimits::<T>::put(bounds);
+        Self::deposit_event(Event::MatrixVotingBoundsUpdated { bounds });
+        Ok(())
+    }
+
     pub(crate) fn do_set_matrix_reputation_bounds(
         bounds: MatrixReputationBounds,
     ) -> DispatchResult {

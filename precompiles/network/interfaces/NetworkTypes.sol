@@ -232,6 +232,12 @@ struct EffectiveWeight {
     uint128 resolvedWeight;
 }
 
+/// Q18 voting parameters; changes are owner-only and bounded by collective policy.
+struct MatrixVotingParameters {
+    uint128 validatorNodeCountDecay;
+    uint128 validatorStakeWeightPower;
+}
+
 /// Q18 reputation settings; changes are owner-only and bounded by collective policy.
 struct MatrixReputation {
     uint128 reputationGainMinAccuracy;

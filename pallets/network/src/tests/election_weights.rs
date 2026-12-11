@@ -195,10 +195,9 @@ fn voting_snapshot_reads_node_counts_only_when_decay_is_enabled() {
                     BTreeMap::from([(subnet, (1..=count).collect::<BTreeSet<u32>>())]),
                 );
             }
-            let matrix = MatrixParameters {
+            let matrix = MatrixVotingParameters {
                 validator_node_count_decay: decay,
                 validator_stake_weight_power: TOKEN,
-                ..MatrixConfig::<Test>::get()
             };
             let mut attestation = Network::attestation_policy_snapshot(subnet, 0);
             attestation.consensus_validator_node_count_decay = decay;

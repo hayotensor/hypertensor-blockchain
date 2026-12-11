@@ -72,6 +72,9 @@ impl<T: Config> Pallet<T> {
             return;
         }
         let parameters = MatrixConfig::<T>::get();
+        let Some(voting) = Self::matrix_voting_parameters(subnet_id) else {
+            return;
+        };
         let Some(reputation) = Self::matrix_reputation(subnet_id) else {
             return;
         };
@@ -118,7 +121,7 @@ impl<T: Config> Pallet<T> {
         // membership and node classifications do not select Matrix participants.
         // The shared voting helper consumes this temporary map; only the roster is persisted.
         let identities: BTreeMap<_, _> = nodes.iter().map(|n| (n.id, n.validator_id)).collect();
-        let stake = Self::snapshot_consensus_voting_weights(subnet_id, &parameters, &identities);
+        let stake = Self::snapshot_consensus_voting_weights(subnet_id, &voting, &identities);
         let Some(slot) = SubnetSlot::<T>::get(subnet_id) else {
             return;
         };
@@ -141,6 +144,7 @@ impl<T: Config> Pallet<T> {
             stake,
             policy,
             parameters,
+            voting,
             reputation,
         };
         MatrixRounds::<T>::insert(subnet_id, epoch, round);

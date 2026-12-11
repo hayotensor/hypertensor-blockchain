@@ -350,17 +350,23 @@ algorithm-only, network-wide `MatrixParameters` through `set_matrix_config(param
 `SuperMajorityCollectiveOrigin` (4/5 in this runtime). `MatrixConfig` is one global
 storage value: updates write immediately, with no pending configuration or subnet
 overrides. Administrative implementations live in `pallets/network/src/admin/admin.rs`.
-Matrix voting-weight transformations also come from `MatrixConfig`:
-`validator_node_count_decay` and `validator_stake_weight_power` are collective-controlled
-Q18 values in `[0, Q]`, both defaulting to `Q`. The owner voting-weight calls apply
-only to Attestation. Matrix rejects owner updates to Attestation-specific reputation
+`MatrixParameters` contains only the collective-controlled `accuracy_weight`,
+`accuracy_error_threshold`, and `commit_phase_percentage`. Matrix owners set
+`MatrixVotingParameters { validator_node_count_decay, validator_stake_weight_power }`
+through `owner_set_matrix_voting_parameters(subnet_id, parameters)`. Both default to
+Q18 `Q`; the supermajority collective sets inclusive per-field bounds with
+`set_matrix_voting_bounds(MatrixVotingBounds { min, max })`, defaulting to `[0, Q]`.
+Owner requests write immediately to `SubnetMatrixVotingParameters`; new rounds clamp
+requests and defaults to `MatrixVotingLimits` and freeze them in `voting` alongside
+`stake`. Open rounds retain their snapshots. The existing
+`owner_update_consensus_validator_*` voting calls apply only to Attestation. Matrix rejects owner updates to Attestation-specific reputation
 penalties and inclusion recovery; service-absence and below-minimum-weight factors remain shared.
 New rounds snapshot the algorithm and effective reputation separately; existing
 rounds retain theirs. `MatrixPolicySnapshot` and `matrix_policy_snapshot` contain
 only Matrix reward and service-reputation policy; Attestation uses
 `AttestationPolicySnapshot` and `attestation_policy_snapshot`. Each mechanism's
 slot creates its own snapshot after settling the preceding round. Shared voting
-arithmetic consumes Matrix's frozen algorithm parameters or Attestation's policy;
+arithmetic consumes Matrix's frozen voting parameters or Attestation's policy;
 shared reward arithmetic consumes only the two reward percentages.
 Each Matrix round also freezes `roster_hash` alongside its sorted roster in
 `MatrixRounds(subnet_id, subnet_epoch)`. Off-chain nodes may read this hash or

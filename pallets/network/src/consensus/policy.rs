@@ -39,7 +39,7 @@ impl VotingWeightPolicy for AttestationPolicySnapshot {
     }
 }
 
-impl VotingWeightPolicy for MatrixParameters {
+impl VotingWeightPolicy for MatrixVotingParameters {
     fn node_count_decay(&self) -> u128 {
         self.validator_node_count_decay
     }

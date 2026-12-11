@@ -23,8 +23,14 @@ through `set_matrix_config(parameters)`. Subnet owners cannot change `MatrixConf
 Updates are immediate in global storage, and each new round snapshots the settings.
 See [the Matrix guide](src/consensus/matrix/README.md) for the algorithm. Owners still
 choose the subnet's consensus mechanism at registration; that choice is permanent.
-Matrix voting-weight decay and power are part of `MatrixConfig`. The similarly
-named owner calls apply only to Attestation subnets and reject Matrix subnets.
+Matrix owners set voting-weight decay and power together through
+`owner_set_matrix_voting_parameters(subnet_id, MatrixVotingParameters { validator_node_count_decay,
+validator_stake_weight_power })`. Both default to Q18 `1e18`; the collective sets
+inclusive bounds in `MatrixVotingLimits` with `set_matrix_voting_bounds(bounds)`.
+Default bounds are `[0, 1e18]` for each field. Updates write immediately and affect
+future rounds; open rounds retain their snapshots. Tightened limits clamp existing
+requests and defaults when new rounds open. The similarly named
+`owner_update_consensus_validator_*` calls apply only to Attestation.
 
 ## Owner Features
 
