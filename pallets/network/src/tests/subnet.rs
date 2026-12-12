@@ -4,43 +4,34 @@ use crate::{
     AccountSubnetDelegateStakeShares, AssignedSlots, BootnodePeerIdSubnetNodeId, ChurnLimit,
     ChurnLimitMultiplier, ClientPeerIdSubnetNodeId, ConsensusAttestorWeightSnapshot, ConsensusData,
     ConsensusMechanism, ConsensusValidatorNodeCountDecay, ConsensusValidatorStakeWeightPower,
-    CurrentNodeBurnRate, DistributionData, EmergencySubnetNodeElectionData,
-    EmergencySubnetValidatorData, Error, FinalSubnetEmissionWeights, FriendlyUidSubnetId,
-    IdleClassificationEpochs, IncludedClassificationEpochs, InitialValidatorData,
-    LastConsensusValidatorNodeCountDecayUpdate, LastConsensusValidatorStakeWeightPowerUpdate,
-    LastEmergencyValidatorEndEpoch, LastRegistrationCost, LastSubnetDelegateStakeRewardsUpdate,
-    LastSubnetRegistrationBlock, MaxBootnodes, MaxChurnLimit, MaxDelegateStakePercentage,
-    MaxIdleClassificationEpochs, MaxIncludedClassificationEpochs, MaxMaxRegisteredNodes,
-    MaxQueueEpochs, MaxRegisteredNodes, MaxSubnetMinStake, MaxSubnetNodes, MaxSubnetPauseEpochs,
-    MaxSubnets, MinChurnLimit, MinDelegateStakeDeposit, MinDelegateStakePercentage,
-    MinIdleClassificationEpochs, MinIncludedClassificationEpochs, MinMaxRegisteredNodes,
-    MinQueueEpochs, MinRegistrationCost, MinSubnetDelegateStakeBalance,
-    MinSubnetDelegateStakeFactor, MinSubnetMinStake, MinSubnetNodes, MinSubnetRegistrationEpochs,
-    MinSubnetReputation, MultiaddrSubnetNodeId, NetworkBytes, NetworkMaxStakeBalance,
-    NodeBurnRateAlpha, NodeRegistrationInitialValidatorIds, NodeRegistrationsThisEpoch,
-    NodeSlotIndex, NodeSubnetStake, OverwatchNodeIndex, OverwatchSubnetWeights,
-    PeerIdOverwatchNodeId, PeerIdSubnetNodeId, PeerInfo, PendingConsensusValidatorNodeCountDecay,
-    PendingConsensusValidatorStakeWeightPower, PendingIdleClassificationEpochs,
-    PendingIncludedClassificationEpochs, PendingMinSubnetNodeReputation, PendingOwnerU128Update,
-    PendingOwnerU32Update, PendingQueueImmunityEpochs, PendingSubnetDelegateStakeRewardsPercentage,
-    PendingSubnetDelegateStakeRewardsPercentageUpdate,
-    PendingSubnetNodeMinWeightDecreaseReputationThreshold, PendingSubnetNodeQueueEpochs,
-    PendingSubnetOwner, PrevSubnetActivationEpoch, QueueImmunityEpochs, RegisteredSubnetNodesData,
+    CurrentNodeBurnRate, DistributionData, Error, FinalSubnetEmissionWeights, FriendlyUidSubnetId,
+    InitialValidatorData, LastConsensusValidatorNodeCountDecayUpdate,
+    LastConsensusValidatorStakeWeightPowerUpdate, LastRegistrationCost,
+    LastSubnetDelegateStakeRewardsUpdate, LastSubnetRegistrationBlock, MaxBootnodes, MaxChurnLimit,
+    MaxDelegateStakePercentage, MaxMaxRegisteredNodes, MaxProbationRounds, MaxQueueEpochs,
+    MaxRegisteredNodes, MaxSubnetMinStake, MaxSubnetNodes, MaxSubnets, MinChurnLimit,
+    MinDelegateStakeDeposit, MinDelegateStakePercentage, MinMaxRegisteredNodes, MinProbationRounds,
+    MinQueueEpochs, MinRegistrationCost, MinSubnetDelegateStakeBalance, MinSubnetMinStake,
+    MinSubnetNodes, MinSubnetRegistrationEpochs, MinSubnetReputation, MultiaddrSubnetNodeId,
+    NetworkBytes, NetworkMaxStakeBalance, NodeBurnRateAlpha, NodeElectionSlotIndex,
+    NodeRegistrationInitialValidatorIds, NodeRegistrationsThisEpoch, NodeSubnetStake,
+    OverwatchNodeIndex, OverwatchSubnetWeights, PeerIdOverwatchNodeId, PeerIdSubnetNodeId,
+    PeerInfo, PendingSubnetNodeQueueEpochs, PendingSubnetOwner, PendingU32Update,
+    PrevSubnetActivationEpoch, ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData,
     RegistrationCostDecayBlocks, RegistrationSubnetData, RequireSubnetRegistrationWhitelist,
     SlotAssignment, SubnetBootnodeAccess, SubnetBootnodes, SubnetConsensusAttestorWeights,
     SubnetConsensusSubmission, SubnetData, SubnetDelegateStakeRewardsPercentage,
     SubnetElectedValidator, SubnetEnactmentEpochs, SubnetIdFriendlyUid, SubnetMaxStakeBalance,
-    SubnetMinStakeBalance, SubnetName, SubnetNetFlow, SubnetNetFlowSmoothedWeight, SubnetNode,
-    SubnetNodeClass, SubnetNodeClassification, SubnetNodeConsecutiveIncludedEpochs,
-    SubnetNodeElectionSlots, SubnetNodeIdHotkey, SubnetNodeIdleConsecutiveEpochs,
-    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeQueue, SubnetNodeQueueEpochs,
-    SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData, SubnetOwner, SubnetPauseData,
-    SubnetRegistrationEpoch, SubnetRegistrationEpochs, SubnetRegistrationWhitelist,
+    SubnetMinStakeBalance, SubnetName, SubnetNetFlow, SubnetNetFlows, SubnetNode, SubnetNodeClass,
+    SubnetNodeClassification, SubnetNodeElectionSlots, SubnetNodeIdHotkey,
+    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeProbationProgress, SubnetNodeQueue,
+    SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData,
+    SubnetOwner, SubnetRegistrationEpoch, SubnetRegistrationEpochs, SubnetRegistrationWhitelist,
     SubnetRemovalCheckInterval, SubnetRemovalReason, SubnetRepo, SubnetReputation,
-    SubnetReputationFactorSchedule, SubnetReputationFactorSchedules, SubnetSlot, SubnetState,
-    SubnetsData, TotalAccountDelegateStake, TotalActiveNodes, TotalActiveSubnetNodes,
-    TotalActiveSubnets, TotalDelegateStake, TotalElectableNodes, TotalNetworkUnbondingBalance,
-    TotalNodes, TotalOverwatchNodeStakeBalance, TotalQueuedSwapPrincipal, TotalStake,
+    SubnetReputationFactors, SubnetReputationFactorsConfig, SubnetSlot, SubnetState, SubnetsData,
+    TotalAccountDelegateStake, TotalActiveSubnets, TotalAdmittedNodes, TotalAdmittedSubnetNodes,
+    TotalDelegateStake, TotalElectableNodes, TotalNetworkUnbondingBalance, TotalNodes,
+    TotalOverwatchNodeStakeBalance, TotalQueuedSwapPrincipal, TotalStake,
     TotalSubnetDelegateStakeBalance, TotalSubnetDelegateStakeShares, TotalSubnetElectableNodes,
     TotalSubnetNodeUids, TotalSubnetNodes, TotalSubnetStake, TotalSubnetUids, TotalSubnets,
     TotalValidatorDelegateStakeBalance, TotalValidatorIds, TotalValidatorNodes,
@@ -48,6 +39,7 @@ use crate::{
     ValidatorSubnetNodes, NETWORK_EPOCH_PRELIMINARIES_SLOT,
 };
 use crate::{Event, SubnetRemovalOutcome};
+use crate::{NodeMetadata, SubnetNodeMetadata};
 use codec::{Decode, Encode};
 use frame_support::traits::{Currency, ExistenceRequirement, Get};
 use frame_support::weights::WeightMeter;
@@ -169,6 +161,21 @@ fn test_register_subnet() {
         let subnet = SubnetsData::<Test>::get(subnet_id).unwrap();
 
         assert_eq!(subnet.consensus_mechanism, ConsensusMechanism::Attestation);
+        assert_eq!(
+            crate::SubnetDelegateStakeEmas::<Test>::get(subnet_id),
+            Some(crate::SubnetDelegateStakeEma {
+                balance: Default::default(),
+                last_updated_block: block_number,
+            })
+        );
+        assert_eq!(
+            SubnetNetFlows::<Test>::get(subnet_id),
+            Some(SubnetNetFlow {
+                epoch: (block_number) / EpochLength::get(),
+                flow: Default::default(),
+                ema: Default::default(),
+            })
+        );
         assert_eq!(
             *network_events().last().unwrap(),
             Event::SubnetRegistered {
@@ -359,14 +366,16 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
 
         let active_node_id = 1;
         let active_node = SubnetNodesData::<Test>::try_get(subnet_id, active_node_id).unwrap();
+        let active_node_metadata =
+            crate::SubnetNodeMetadata::<Test>::get(subnet_id, active_node_id).unwrap_or_default();
         let active_validator_id = SubnetNodeValidatorId::<Test>::get(subnet_id, active_node_id)
             .expect("active node validator id");
         let active_coldkey =
             ValidatorColdkey::<Test>::get(active_validator_id).expect("active validator coldkey");
         let active_stake = NodeSubnetStake::<Test>::get(active_node_id, subnet_id);
-        let active_peer_info = active_node.peer_info.clone().unwrap();
-        let active_bootnode_peer_info = active_node.bootnode_peer_info.clone().unwrap();
-        let active_client_peer_info = active_node.client_peer_info.clone().unwrap();
+        let active_peer_info = active_node_metadata.peer_info.clone().unwrap();
+        let active_bootnode_peer_info = active_node_metadata.bootnode_peer_info.clone().unwrap();
+        let active_client_peer_info = active_node_metadata.client_peer_info.clone().unwrap();
 
         let delegate = account(777);
         let delegate_amount = MinDelegateStakeDeposit::<Test>::get().saturating_mul(10);
@@ -404,21 +413,27 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
             b"queued-unique-cleanup".to_vec().try_into().unwrap();
         let queued_non_unique: NetworkBytes<Test> =
             b"queued-non-unique-cleanup".to_vec().try_into().unwrap();
-        let queued_node = SubnetNode::<Test> {
+        SubnetNodeMetadata::<Test>::insert(
+            subnet_id,
+            queued_node_id,
+            NodeMetadata {
+                peer_info: Some(queued_peer_info.clone()),
+                bootnode_peer_info: Some(queued_bootnode_peer_info.clone()),
+                client_peer_info: Some(queued_client_peer_info.clone()),
+                unique: Some(queued_unique.clone()),
+                non_unique: Some(queued_non_unique),
+            },
+        );
+        let queued_node = SubnetNode {
             id: queued_node_id,
             validator_id: active_validator_id,
-            peer_info: Some(queued_peer_info.clone()),
-            bootnode_peer_info: Some(queued_bootnode_peer_info.clone()),
-            client_peer_info: Some(queued_client_peer_info.clone()),
             classification: SubnetNodeClassification {
-                node_class: SubnetNodeClass::Registered,
+                node_class: SubnetNodeClass::Queued,
                 start_epoch: Network::get_current_subnet_epoch_as_u32(subnet_id),
             },
-            unique: Some(queued_unique.clone()),
-            non_unique: Some(queued_non_unique),
         };
 
-        RegisteredSubnetNodesData::<Test>::insert(subnet_id, queued_node_id, queued_node.clone());
+        QueuedSubnetNodesData::<Test>::insert(subnet_id, queued_node_id, queued_node.clone());
         SubnetNodeQueue::<Test>::mutate(subnet_id, |queue| queue.push(queued_node.clone()));
         SubnetNodeValidatorId::<Test>::insert(subnet_id, queued_node_id, active_validator_id);
         PeerIdSubnetNodeId::<Test>::insert(
@@ -458,8 +473,8 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
             queued_node_id,
             Network::percentage_factor_as_u128(),
         );
-        SubnetNodeIdleConsecutiveEpochs::<Test>::insert(subnet_id, queued_node_id, 3);
-        SubnetNodeConsecutiveIncludedEpochs::<Test>::insert(subnet_id, queued_node_id, 4);
+
+        SubnetNodeProbationProgress::<Test>::insert(subnet_id, queued_node_id, 4);
         ValidatorSubnetNodes::<Test>::mutate(active_validator_id, |node_map| {
             node_map
                 .entry(subnet_id)
@@ -479,37 +494,14 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
         TotalNodes::<Test>::mutate(|count| *count = count.saturating_add(1));
         TotalSubnetNodeUids::<Test>::insert(subnet_id, queued_node_id);
 
-        let pending_u32 = PendingOwnerU32Update::<Test> {
+        let pending_u32 = PendingU32Update::<Test> {
             value: 7,
-            effective_subnet_epoch: 99,
-            owner: owner.clone(),
-        };
-        let pending_u128 = PendingOwnerU128Update::<Test> {
-            value: Network::percentage_factor_as_u128(),
             effective_subnet_epoch: 99,
             owner: owner.clone(),
         };
 
         PendingSubnetOwner::<Test>::insert(subnet_id, account(778));
         PendingSubnetNodeQueueEpochs::<Test>::insert(subnet_id, pending_u32.clone());
-        PendingIdleClassificationEpochs::<Test>::insert(subnet_id, pending_u32.clone());
-        PendingIncludedClassificationEpochs::<Test>::insert(subnet_id, pending_u32.clone());
-        PendingQueueImmunityEpochs::<Test>::insert(subnet_id, pending_u32);
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::insert(
-            subnet_id,
-            PendingSubnetDelegateStakeRewardsPercentageUpdate::<Test> {
-                value: Network::percentage_factor_as_u128(),
-                effective_subnet_epoch: 99,
-                owner: owner.clone(),
-            },
-        );
-        PendingMinSubnetNodeReputation::<Test>::insert(subnet_id, pending_u128.clone());
-        PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::insert(
-            subnet_id,
-            pending_u128.clone(),
-        );
-        PendingConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, pending_u128.clone());
-        PendingConsensusValidatorStakeWeightPower::<Test>::insert(subnet_id, pending_u128);
 
         let mut initial_validators = BTreeMap::new();
         initial_validators.insert(active_validator_id, 2);
@@ -521,8 +513,8 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
         ChurnLimit::<Test>::insert(subnet_id, 5);
         ChurnLimitMultiplier::<Test>::insert(subnet_id, 2);
         SubnetNodeQueueEpochs::<Test>::insert(subnet_id, 6);
-        IdleClassificationEpochs::<Test>::insert(subnet_id, 7);
-        IncludedClassificationEpochs::<Test>::insert(subnet_id, 8);
+
+        ProbationRounds::<Test>::insert(subnet_id, 8);
         QueueImmunityEpochs::<Test>::insert(subnet_id, 9);
         MaxRegisteredNodes::<Test>::insert(subnet_id, 10);
         NodeRegistrationsThisEpoch::<Test>::insert(subnet_id, 11);
@@ -532,33 +524,26 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
         LastConsensusValidatorNodeCountDecayUpdate::<Test>::insert(subnet_id, 15);
         ConsensusValidatorStakeWeightPower::<Test>::insert(subnet_id, 16);
         LastConsensusValidatorStakeWeightPowerUpdate::<Test>::insert(subnet_id, 17);
-        LastEmergencyValidatorEndEpoch::<Test>::insert(subnet_id, 18);
+
         SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::insert(subnet_id, 20);
         SubnetReputation::<Test>::insert(subnet_id, 21);
-        SubnetReputationFactorSchedules::<Test>::insert(
+        SubnetReputationFactorsConfig::<Test>::insert(
             subnet_id,
-            SubnetReputationFactorSchedule::default(),
+            SubnetReputationFactors::default(),
         );
-        SubnetNetFlow::<Test>::insert(subnet_id, -22);
-        SubnetNetFlowSmoothedWeight::<Test>::insert(subnet_id, 23);
-        EmergencySubnetNodeElectionData::<Test>::insert(
+        SubnetNetFlows::<Test>::insert(
             subnet_id,
-            EmergencySubnetValidatorData {
-                subnet_node_ids: vec![active_node_id],
-                target_emergency_validators_epochs: 1,
-                max_emergency_validators_epoch: 2,
-                total_epochs: 0,
-                activated: true,
-                started_subnet_epoch: 0,
-                reputation_factors: Default::default(),
-                min_subnet_node_reputation: 1,
-                min_weight_decrease_reputation_threshold: 1,
+            SubnetNetFlow {
+                epoch: (System::block_number()) / EpochLength::get(),
+                flow: crate::SignedNetFlow::from_amount(false, 22),
+                ema: crate::SignedNetFlow::from_amount(true, 23),
             },
         );
+
         insert_elected_subnet_node(subnet_id, 1, active_node_id);
-        NodeSlotIndex::<Test>::insert(subnet_id, active_node_id, 0);
-        SubnetNodeIdleConsecutiveEpochs::<Test>::insert(subnet_id, active_node_id, 1);
-        SubnetNodeConsecutiveIncludedEpochs::<Test>::insert(subnet_id, active_node_id, 2);
+        NodeElectionSlotIndex::<Test>::insert(subnet_id, active_node_id, 0);
+
+        SubnetNodeProbationProgress::<Test>::insert(subnet_id, active_node_id, 2);
 
         let overwatch_node_id = 1;
         let overwatch_peer = peer(90_005);
@@ -586,7 +571,9 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
                 remove_queue_node_id: None,
                 data: Vec::new(),
                 args: None,
-                emergency: None,
+
+                weight_sum: 0,
+                eligible_validator_identity_count: 0,
             },
         );
         SubnetConsensusAttestorWeights::<Test>::insert(
@@ -605,9 +592,9 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
             },
         );
 
-        let total_active_subnet_nodes_before = TotalActiveSubnetNodes::<Test>::get(subnet_id);
+        let total_active_subnet_nodes_before = TotalAdmittedSubnetNodes::<Test>::get(subnet_id);
         let total_subnet_nodes_before = TotalSubnetNodes::<Test>::get(subnet_id);
-        let total_active_nodes_before = TotalActiveNodes::<Test>::get();
+        let total_admitted_nodes_before = TotalAdmittedNodes::<Test>::get();
         let total_nodes_before = TotalNodes::<Test>::get();
         let total_electable_nodes_before = TotalElectableNodes::<Test>::get();
         let removed_electable_nodes = SubnetNodeElectionSlots::<Test>::get(subnet_id).len() as u32;
@@ -628,30 +615,34 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
         assert!(!SlotAssignment::<Test>::contains_key(slot));
         assert_subnet_slot_indexes_are_consistent();
 
+        assert!(SubnetNodesData::<Test>::contains_key(
+            subnet_id,
+            active_node_id
+        ));
+        assert!(Network::get_subnet_node_info(subnet_id, active_node_id).is_none());
+        assert!(SubnetConsensusSubmission::<Test>::contains_key(
+            subnet_id,
+            historical_subnet_epoch
+        ));
+        drain_removed_subnets();
+
         assert!(!ChurnLimit::<Test>::contains_key(subnet_id));
         assert!(!ChurnLimitMultiplier::<Test>::contains_key(subnet_id));
         assert!(!SubnetNodeQueueEpochs::<Test>::contains_key(subnet_id));
         assert!(!PendingSubnetNodeQueueEpochs::<Test>::contains_key(
             subnet_id
         ));
-        assert!(!IdleClassificationEpochs::<Test>::contains_key(subnet_id));
-        assert!(!PendingIdleClassificationEpochs::<Test>::contains_key(
-            subnet_id
-        ));
-        assert!(!IncludedClassificationEpochs::<Test>::contains_key(
-            subnet_id
-        ));
-        assert!(!PendingIncludedClassificationEpochs::<Test>::contains_key(
-            subnet_id
-        ));
+
+        assert!(!ProbationRounds::<Test>::contains_key(subnet_id));
+
         assert!(!QueueImmunityEpochs::<Test>::contains_key(subnet_id));
-        assert!(!PendingQueueImmunityEpochs::<Test>::contains_key(subnet_id));
+
         assert!(!SubnetMinStakeBalance::<Test>::contains_key(subnet_id));
         assert!(!SubnetMaxStakeBalance::<Test>::contains_key(subnet_id));
         assert!(!SubnetDelegateStakeRewardsPercentage::<Test>::contains_key(
             subnet_id
         ));
-        assert!(!PendingSubnetDelegateStakeRewardsPercentage::<Test>::contains_key(subnet_id));
+
         assert!(!LastSubnetDelegateStakeRewardsUpdate::<Test>::contains_key(
             subnet_id
         ));
@@ -666,31 +657,25 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
         assert!(!ConsensusValidatorNodeCountDecay::<Test>::contains_key(
             subnet_id
         ));
-        assert!(!PendingConsensusValidatorNodeCountDecay::<Test>::contains_key(subnet_id));
+
         assert!(!LastConsensusValidatorNodeCountDecayUpdate::<Test>::contains_key(subnet_id));
         assert!(!ConsensusValidatorStakeWeightPower::<Test>::contains_key(
             subnet_id
         ));
-        assert!(!PendingConsensusValidatorStakeWeightPower::<Test>::contains_key(subnet_id));
+
         assert!(!LastConsensusValidatorStakeWeightPowerUpdate::<Test>::contains_key(subnet_id));
-        assert!(!LastEmergencyValidatorEndEpoch::<Test>::contains_key(
-            subnet_id
-        ));
+
         assert!(!SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::contains_key(subnet_id));
-        assert!(
-            !PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::contains_key(subnet_id)
-        );
+
         assert!(!SubnetReputation::<Test>::contains_key(subnet_id));
-        assert!(!SubnetReputationFactorSchedules::<Test>::contains_key(
+        assert!(!SubnetReputationFactorsConfig::<Test>::contains_key(
             subnet_id
         ));
-        assert!(!SubnetNetFlow::<Test>::contains_key(subnet_id));
-        assert!(!SubnetNetFlowSmoothedWeight::<Test>::contains_key(
+        assert!(!SubnetNetFlows::<Test>::contains_key(subnet_id));
+        assert!(!crate::SubnetDelegateStakeEmas::<Test>::contains_key(
             subnet_id
         ));
-        assert!(!EmergencySubnetNodeElectionData::<Test>::contains_key(
-            subnet_id
-        ));
+
         assert!(!SubnetBootnodeAccess::<Test>::contains_key(subnet_id));
         assert!(!SubnetBootnodes::<Test>::contains_key(subnet_id));
 
@@ -698,7 +683,7 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
             subnet_id,
             active_node_id
         ));
-        assert!(!RegisteredSubnetNodesData::<Test>::contains_key(
+        assert!(!QueuedSubnetNodesData::<Test>::contains_key(
             subnet_id,
             queued_node_id
         ));
@@ -747,33 +732,24 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
             subnet_id,
             queued_node_id
         ));
-        assert!(!SubnetNodeIdleConsecutiveEpochs::<Test>::contains_key(
+
+        assert!(!SubnetNodeProbationProgress::<Test>::contains_key(
             subnet_id,
             active_node_id
         ));
-        assert!(!SubnetNodeIdleConsecutiveEpochs::<Test>::contains_key(
+        assert!(!SubnetNodeProbationProgress::<Test>::contains_key(
             subnet_id,
             queued_node_id
         ));
-        assert!(!SubnetNodeConsecutiveIncludedEpochs::<Test>::contains_key(
-            subnet_id,
-            active_node_id
-        ));
-        assert!(!SubnetNodeConsecutiveIncludedEpochs::<Test>::contains_key(
-            subnet_id,
-            queued_node_id
-        ));
-        // Historical election data is deliberately retained: clearing every past epoch during
-        // `on_initialize` would be unbounded, and the record remains useful for auditing settled
-        // consensus after the subnet's live state is removed.
-        assert!(SubnetElectedValidator::<Test>::contains_key(subnet_id, 1));
-        assert!(!NodeSlotIndex::<Test>::contains_key(
+        // The explicitly drained idle worker has now removed the historical election as well.
+        assert!(!SubnetElectedValidator::<Test>::contains_key(subnet_id, 1));
+        assert!(!NodeElectionSlotIndex::<Test>::contains_key(
             subnet_id,
             active_node_id
         ));
         assert!(SubnetNodeElectionSlots::<Test>::get(subnet_id).is_empty());
         assert_eq!(TotalSubnetElectableNodes::<Test>::get(subnet_id), 0);
-        assert_eq!(TotalActiveSubnetNodes::<Test>::get(subnet_id), 0);
+        assert_eq!(TotalAdmittedSubnetNodes::<Test>::get(subnet_id), 0);
         assert_eq!(TotalSubnetNodes::<Test>::get(subnet_id), 0);
         assert_eq!(TotalSubnetNodeUids::<Test>::get(subnet_id), 0);
         assert!(!PeerIdOverwatchNodeId::<Test>::contains_key(
@@ -787,8 +763,8 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
         assert!(overwatch_index.contains_key(&other_subnet_id));
 
         assert_eq!(
-            TotalActiveNodes::<Test>::get(),
-            total_active_nodes_before.saturating_sub(total_active_subnet_nodes_before)
+            TotalAdmittedNodes::<Test>::get(),
+            total_admitted_nodes_before.saturating_sub(total_active_subnet_nodes_before)
         );
         assert_eq!(
             TotalNodes::<Test>::get(),
@@ -833,11 +809,11 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
                 .all(|(stored_subnet_id, _)| *stored_subnet_id != subnet_id)
         );
 
-        assert!(SubnetConsensusSubmission::<Test>::contains_key(
+        assert!(!SubnetConsensusSubmission::<Test>::contains_key(
             subnet_id,
             historical_subnet_epoch
         ));
-        assert!(SubnetConsensusAttestorWeights::<Test>::contains_key(
+        assert!(!SubnetConsensusAttestorWeights::<Test>::contains_key(
             subnet_id,
             historical_subnet_epoch
         ));
@@ -899,7 +875,10 @@ fn test_remove_subnet_cleanup_invariant_clears_live_state_and_preserves_exit_sta
             TotalDelegateStake::<Test>::get(),
             total_delegate_stake_before.saturating_sub(delegate_balance_before)
         );
-        assert!(!SubnetNetFlow::<Test>::contains_key(subnet_id));
+        assert!(!SubnetNetFlows::<Test>::contains_key(subnet_id));
+        assert!(!crate::SubnetDelegateStakeEmas::<Test>::contains_key(
+            subnet_id
+        ));
     })
 }
 
@@ -909,7 +888,8 @@ fn test_register_subnet_no_available_slot_does_not_commit_partial_state() {
         increase_epochs(1);
 
         for subnet_id in DesignatedEpochSlots::get()..EpochLength::get() {
-            assert_ok!(Network::assign_subnet_slot(subnet_id));
+            let slot = Network::get_available_subnet_slot().unwrap();
+            Network::insert_subnet_slot_assignment(subnet_id, slot);
         }
 
         let owner = account(10_010);
@@ -1193,7 +1173,8 @@ fn test_register_subnet_repo_error() {
 //         );
 
 //         add_subnet_data.subnet_node_queue_epochs = MaxQueueEpochs::<Test>::get() - 1; // reset
-//         add_subnet_data.idle_classification_epochs = MinIdleClassificationEpochs::<Test>::get() - 1;
+//         add_subnet_data.probation_rounds =
+//             MinProbationRounds::<Test>::get() - 1;
 
 //         assert_err!(
 //             Network::register_subnet(
@@ -1201,10 +1182,11 @@ fn test_register_subnet_repo_error() {
 //                 100000000000000000000000,
 //                 add_subnet_data.clone(),
 //             ),
-//             Error::<Test>::InvalidIdleClassificationEpochs
+//             Error::<Test>::InvalidProbationRounds
 //         );
 
-//         add_subnet_data.idle_classification_epochs = MaxIdleClassificationEpochs::<Test>::get() + 1;
+//         add_subnet_data.probation_rounds =
+//             MaxProbationRounds::<Test>::get() + 1;
 
 //         assert_err!(
 //             Network::register_subnet(
@@ -1212,37 +1194,11 @@ fn test_register_subnet_repo_error() {
 //                 100000000000000000000000,
 //                 add_subnet_data.clone(),
 //             ),
-//             Error::<Test>::InvalidIdleClassificationEpochs
+//             Error::<Test>::InvalidProbationRounds
 //         );
 
-//         add_subnet_data.idle_classification_epochs = MaxIdleClassificationEpochs::<Test>::get() - 1; // reset
-
-//         add_subnet_data.included_classification_epochs =
-//             MinIncludedClassificationEpochs::<Test>::get() - 1;
-
-//         assert_err!(
-//             Network::register_subnet(
-//                 RuntimeOrigin::signed(account(0)),
-//                 100000000000000000000000,
-//                 add_subnet_data.clone(),
-//             ),
-//             Error::<Test>::InvalidIncludedClassificationEpochs
-//         );
-
-//         add_subnet_data.included_classification_epochs =
-//             MaxIncludedClassificationEpochs::<Test>::get() + 1;
-
-//         assert_err!(
-//             Network::register_subnet(
-//                 RuntimeOrigin::signed(account(0)),
-//                 100000000000000000000000,
-//                 add_subnet_data.clone(),
-//             ),
-//             Error::<Test>::InvalidIncludedClassificationEpochs
-//         );
-
-//         add_subnet_data.included_classification_epochs =
-//             MaxIncludedClassificationEpochs::<Test>::get() - 1; // reset
+//         add_subnet_data.probation_rounds =
+//             MaxProbationRounds::<Test>::get() - 1; // reset
 
 //         add_subnet_data.min_stake = MinSubnetMinStake::<Test>::get() - 1;
 
@@ -1635,6 +1591,7 @@ fn test_activate_subnet() {
             let burn_amount = Network::calculate_burn_amount(subnet_id);
             let _ =
                 Balances::deposit_creating(&coldkey.clone(), deposit_amount + burn_amount + 500);
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey,
@@ -1665,7 +1622,7 @@ fn test_activate_subnet() {
         }
 
         let min_subnet_delegate_stake =
-            Network::get_min_subnet_delegate_stake_balance(subnet_id) + 100e+18 as u128;
+            MinSubnetDelegateStakeBalance::<Test>::get() + 100e+18 as u128;
         let _ = Balances::deposit_creating(&account(1), min_subnet_delegate_stake + 500);
         // --- Add the minimum required delegate stake balance to activate the subnet
         assert_ok!(Network::add_subnet_delegate_stake(
@@ -1765,6 +1722,7 @@ fn test_activate_subnet_anytime() {
             let burn_amount = Network::calculate_burn_amount(subnet_id);
             let _ =
                 Balances::deposit_creating(&coldkey.clone(), deposit_amount + burn_amount + 500);
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey,
@@ -1795,7 +1753,7 @@ fn test_activate_subnet_anytime() {
         }
 
         let min_subnet_delegate_stake =
-            Network::get_min_subnet_delegate_stake_balance(subnet_id) + 100e+18 as u128;
+            MinSubnetDelegateStakeBalance::<Test>::get() + 100e+18 as u128;
         let _ = Balances::deposit_creating(&account(1), min_subnet_delegate_stake + 500);
         // --- Add the minimum required delegate stake balance to activate the subnet
         assert_ok!(Network::add_subnet_delegate_stake(
@@ -1954,6 +1912,7 @@ fn test_activate_subnet_invalid_subnet_id_error() {
             let burn_amount = Network::calculate_burn_amount(subnet_id);
             let _ =
                 Balances::deposit_creating(&coldkey.clone(), deposit_amount + burn_amount + 500);
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey,
@@ -2053,6 +2012,7 @@ fn test_activate_subnet_already_activated_err() {
             let burn_amount = Network::calculate_burn_amount(subnet_id);
             let _ =
                 Balances::deposit_creating(&coldkey.clone(), deposit_amount + burn_amount + 500);
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey,
@@ -2083,7 +2043,7 @@ fn test_activate_subnet_already_activated_err() {
         }
 
         let min_subnet_delegate_stake =
-            Network::get_min_subnet_delegate_stake_balance(subnet_id) + 100e+18 as u128;
+            MinSubnetDelegateStakeBalance::<Test>::get() + 100e+18 as u128;
         let _ = Balances::deposit_creating(&account(1), min_subnet_delegate_stake + 500);
         // --- Add the minimum required delegate stake balance to activate the subnet
         assert_ok!(Network::add_subnet_delegate_stake(
@@ -2176,6 +2136,7 @@ fn test_activate_subnet_min_subnet_registration_epochs_not_met_error() {
             let burn_amount = Network::calculate_burn_amount(subnet_id);
             let _ =
                 Balances::deposit_creating(&coldkey.clone(), deposit_amount + burn_amount + 500);
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey,
@@ -2215,7 +2176,7 @@ fn test_activate_subnet_min_subnet_registration_epochs_not_met_error() {
         //
 
         let min_subnet_delegate_stake =
-            Network::get_min_subnet_delegate_stake_balance(subnet_id) + 100e+18 as u128;
+            MinSubnetDelegateStakeBalance::<Test>::get() + 100e+18 as u128;
         let _ = Balances::deposit_creating(&account(1), min_subnet_delegate_stake + 500);
         // --- Add the minimum required delegate stake balance to activate the subnet
         assert_ok!(Network::add_subnet_delegate_stake(
@@ -2295,6 +2256,7 @@ fn test_activate_subnet_enactment_period_remove_subnet() {
             let burn_amount = Network::calculate_burn_amount(subnet_id);
             let _ =
                 Balances::deposit_creating(&coldkey.clone(), deposit_amount + burn_amount + 500);
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey,
@@ -2327,7 +2289,7 @@ fn test_activate_subnet_enactment_period_remove_subnet() {
         let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
 
         let min_subnet_delegate_stake =
-            Network::get_min_subnet_delegate_stake_balance(subnet_id) + 100e+18 as u128;
+            MinSubnetDelegateStakeBalance::<Test>::get() + 100e+18 as u128;
         let _ = Balances::deposit_creating(&account(1), min_subnet_delegate_stake + 500);
         // --- Add the minimum required delegate stake balance to activate the subnet
         assert_ok!(Network::add_subnet_delegate_stake(
@@ -2439,7 +2401,7 @@ fn test_activate_subnet_min_subnet_nodes_remove_subnet() {
 }
 
 #[test]
-fn test_activate_subnet_min_delegate_balance_remove_subnet() {
+fn test_activate_subnet_delegate_withdrawal_allows_funding_and_retry() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "subnet-name".into();
 
@@ -2499,6 +2461,7 @@ fn test_activate_subnet_min_delegate_balance_remove_subnet() {
             let burn_amount = Network::calculate_burn_amount(subnet_id);
             let _ =
                 Balances::deposit_creating(&coldkey.clone(), deposit_amount + burn_amount + 500);
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey,
@@ -2531,34 +2494,71 @@ fn test_activate_subnet_min_delegate_balance_remove_subnet() {
         // --- Increase epochs to enactment period
         let epochs = SubnetRegistrationEpochs::<Test>::get();
         increase_epochs(epochs + 1);
+        crate::TxRateLimit::<Test>::put(0);
 
-        assert_ok!(Network::activate_subnet(
-            RuntimeOrigin::signed(account(0)),
+        // A third party funds the subnet, then withdraws before the owner's activation
+        // in the same block. The shortfall must leave the owner able to fund and retry.
+        let delegator = account(100_000);
+        let minimum = MinSubnetDelegateStakeBalance::<Test>::get();
+        let _ = Balances::deposit_creating(&delegator, minimum + 500);
+        assert_ok!(Network::add_subnet_delegate_stake(
+            RuntimeOrigin::signed(delegator.clone()),
             subnet_id,
+            minimum,
+            1,
         ));
+        assert_eq!(Network::can_subnet_be_active(subnet_id), (true, None));
+        let shares = AccountSubnetDelegateStakeShares::<Test>::get(&delegator, subnet_id);
+        assert_ok!(Network::remove_delegate_stake(
+            RuntimeOrigin::signed(delegator),
+            subnet_id,
+            shares,
+            1,
+        ));
+        assert!(TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id) < minimum);
 
+        let events_before = network_events();
+        assert_noop!(
+            Network::activate_subnet(RuntimeOrigin::signed(account(0)), subnet_id),
+            Error::<Test>::SubnetActivationConditionsNotMetYet
+        );
+        assert_eq!(network_events(), events_before);
+        assert_eq!(SubnetName::<Test>::get(&subnet_name), Some(subnet_id));
         assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SubnetDeactivated {
-                subnet_id: subnet_id,
-                reason: SubnetRemovalReason::MinSubnetDelegateStake
-            }
+            SubnetsData::<Test>::get(subnet_id).unwrap().state,
+            SubnetState::Registered
         );
 
-        let removed_subnet_id = SubnetName::<Test>::try_get(subnet_name.clone());
-        assert_eq!(removed_subnet_id, Err(()));
-        let subnet = SubnetsData::<Test>::try_get(subnet_id);
-        assert_eq!(subnet, Err(()));
+        let _ = Balances::deposit_creating(&account(0), minimum + 500);
+        assert_ok!(Network::add_subnet_delegate_stake(
+            RuntimeOrigin::signed(account(0)),
+            subnet_id,
+            minimum,
+            1,
+        ));
+        assert_ok!(Network::activate_subnet(
+            RuntimeOrigin::signed(account(0)),
+            subnet_id
+        ));
+        assert_eq!(
+            SubnetsData::<Test>::get(subnet_id).unwrap().state,
+            SubnetState::Active
+        );
+        assert_eq!(
+            network_events().last(),
+            Some(&Event::SubnetActivated { subnet_id })
+        );
     })
 }
 
 #[test]
-fn test_assign_subnet_slot_success() {
+fn test_select_and_insert_subnet_slot_success() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
         let first_slot = DesignatedEpochSlots::get();
 
-        let slot = Network::assign_subnet_slot(subnet_id).unwrap();
+        let slot = Network::get_available_subnet_slot().unwrap();
+        Network::insert_subnet_slot_assignment(subnet_id, slot);
         assert_eq!(slot, first_slot);
 
         assert_eq!(SubnetSlot::<Test>::get(subnet_id), Some(first_slot));
@@ -2569,41 +2569,16 @@ fn test_assign_subnet_slot_success() {
 }
 
 #[test]
-fn test_assign_subnet_slot_rejects_duplicate_subnet_without_leaking_a_slot() {
-    new_test_ext().execute_with(|| {
-        let subnet_id = 42;
-        let first_slot = Network::assign_subnet_slot(subnet_id).unwrap();
-        let assigned_slots_before = AssignedSlots::<Test>::get();
-        let subnet_slots_before = SubnetSlot::<Test>::iter().collect::<BTreeMap<_, _>>();
-        let slot_assignments_before = SlotAssignment::<Test>::iter().collect::<BTreeMap<_, _>>();
-
-        assert_noop!(
-            Network::assign_subnet_slot(subnet_id),
-            Error::<Test>::SubnetSlotAlreadyAssigned
-        );
-
-        assert_eq!(SubnetSlot::<Test>::get(subnet_id), Some(first_slot));
-        assert_eq!(SlotAssignment::<Test>::get(first_slot), Some(subnet_id));
-        assert_eq!(AssignedSlots::<Test>::get(), assigned_slots_before);
-        assert_eq!(
-            SubnetSlot::<Test>::iter().collect::<BTreeMap<_, _>>(),
-            subnet_slots_before
-        );
-        assert_eq!(
-            SlotAssignment::<Test>::iter().collect::<BTreeMap<_, _>>(),
-            slot_assignments_before
-        );
-        assert_subnet_slot_indexes_are_consistent();
-    });
-}
-
-#[test]
 fn test_slot_indexes_remain_bijective_across_middle_removal_and_reuse() {
     new_test_ext().execute_with(|| {
         let subnet_ids = [91, 7, 4_000];
         let slots = subnet_ids
             .iter()
-            .map(|subnet_id| Network::assign_subnet_slot(*subnet_id).unwrap())
+            .map(|subnet_id| {
+                let slot = Network::get_available_subnet_slot().unwrap();
+                Network::insert_subnet_slot_assignment(*subnet_id, slot);
+                slot
+            })
             .collect::<Vec<_>>();
 
         assert_eq!(
@@ -2626,10 +2601,9 @@ fn test_slot_indexes_remain_bijective_across_middle_removal_and_reuse() {
         assert_subnet_slot_indexes_are_consistent();
 
         let replacement_subnet_id = 88_888;
-        assert_eq!(
-            Network::assign_subnet_slot(replacement_subnet_id),
-            Ok(removed_slot)
-        );
+        let replacement_slot = Network::get_available_subnet_slot().unwrap();
+        assert_eq!(replacement_slot, removed_slot);
+        Network::insert_subnet_slot_assignment(replacement_subnet_id, replacement_slot);
         assert_eq!(
             SubnetSlot::<Test>::get(replacement_subnet_id),
             Some(removed_slot)
@@ -2651,7 +2625,8 @@ fn test_assign_all_slots_and_fail() {
         // Fill all slots from 1..max_slots
         for i in DesignatedEpochSlots::get()..max_slots {
             let subnet_id = i;
-            assert_ok!(Network::assign_subnet_slot(subnet_id));
+            let slot = Network::get_available_subnet_slot().unwrap();
+            Network::insert_subnet_slot_assignment(subnet_id, slot);
             let expected_slot = first_slot + i - DesignatedEpochSlots::get();
             assert_eq!(SubnetSlot::<Test>::get(subnet_id), Some(expected_slot));
             assert_eq!(SlotAssignment::<Test>::get(expected_slot), Some(subnet_id));
@@ -2659,12 +2634,9 @@ fn test_assign_all_slots_and_fail() {
         }
 
         // Now this call should fail with NoAvailableSlots
-        let result = Network::assign_subnet_slot(999);
+        let result = Network::get_available_subnet_slot();
         assert_noop!(result, Error::<Test>::NoAvailableSlots);
 
-        // Duplicate ownership is rejected before capacity is considered.
-        let result = Network::assign_subnet_slot(first_slot);
-        assert_noop!(result, Error::<Test>::SubnetSlotAlreadyAssigned);
         assert_subnet_slot_indexes_are_consistent();
     });
 }
@@ -2673,7 +2645,8 @@ fn test_assign_all_slots_and_fail() {
 fn test_free_slot_removes_assignment() {
     new_test_ext().execute_with(|| {
         let subnet_id = 42;
-        let _ = Network::assign_subnet_slot(subnet_id);
+        let slot = Network::get_available_subnet_slot().unwrap();
+        Network::insert_subnet_slot_assignment(subnet_id, slot);
 
         assert!(SubnetSlot::<Test>::contains_key(subnet_id));
         assert!(AssignedSlots::<Test>::get().len() > 0);
@@ -2709,7 +2682,8 @@ fn test_assign_and_free_reassigns_correctly() {
 
         let first_slot = DesignatedEpochSlots::get();
 
-        let slot1 = Network::assign_subnet_slot(subnet1).unwrap();
+        let slot1 = Network::get_available_subnet_slot().unwrap();
+        Network::insert_subnet_slot_assignment(subnet1, slot1);
         assert_eq!(slot1, first_slot);
 
         assert_eq!(SubnetSlot::<Test>::get(subnet1), Some(first_slot));
@@ -2723,7 +2697,8 @@ fn test_assign_and_free_reassigns_correctly() {
         assert!(!AssignedSlots::<Test>::get().contains(&first_slot));
 
         // Should now reuse slot `first_slot`
-        let slot2 = Network::assign_subnet_slot(subnet2).unwrap();
+        let slot2 = Network::get_available_subnet_slot().unwrap();
+        Network::insert_subnet_slot_assignment(subnet2, slot2);
         assert_eq!(slot2, first_slot);
 
         assert_eq!(SubnetSlot::<Test>::get(subnet2), Some(first_slot));
@@ -2744,11 +2719,12 @@ fn test_assign_and_free_reassigns_correctly_at_max() {
         // Fill all slots from 1..max_slots
         for i in DesignatedEpochSlots::get()..max_slots {
             let subnet_id = i;
-            assert_ok!(Network::assign_subnet_slot(subnet_id));
+            let slot = Network::get_available_subnet_slot().unwrap();
+            Network::insert_subnet_slot_assignment(subnet_id, slot);
         }
 
         // Now this call should fail with NoAvailableSlots
-        let result = Network::assign_subnet_slot(999999);
+        let result = Network::get_available_subnet_slot();
         assert_noop!(result, Error::<Test>::NoAvailableSlots);
 
         let slot_to_remove = SubnetSlot::<Test>::get(subnet_to_remove).unwrap();
@@ -2759,8 +2735,8 @@ fn test_assign_and_free_reassigns_correctly_at_max() {
         assert_eq!(SlotAssignment::<Test>::get(slot_to_remove), None);
         assert!(!AssignedSlots::<Test>::get().contains(&slot_to_remove));
 
-        let result = Network::assign_subnet_slot(subnet_to_add);
-        assert_ok!(result);
+        let replacement_slot = Network::get_available_subnet_slot().unwrap();
+        Network::insert_subnet_slot_assignment(subnet_to_add, replacement_slot);
 
         assert_eq!(SubnetSlot::<Test>::get(subnet_to_add), Some(slot_to_remove));
         assert_eq!(
@@ -2839,7 +2815,6 @@ fn test_update_bootnodes() {
             consensus_mechanism: Default::default(),
             state: SubnetState::Registered,
             consensus_eligible_from_subnet_epoch: None,
-            pause: None,
         };
 
         // Store subnet data
@@ -2987,7 +2962,7 @@ fn test_update_bootnode_owner_updates() {
 //   new_test_ext().execute_with(|| {
 //     insert_subnet(1, SubnetState::Registered, 0);
 //     set_registration_epoch(1, 10);
-//     set_active_nodes(1, 5);
+//     set_admitted_nodes(1, 5);
 //     set_delegate_stake(1, 1_000);
 
 //     // epoch inside registration period
@@ -3013,7 +2988,7 @@ fn test_enactment_period_insufficient_nodes_removal() {
 
         // Set epoch inside enactment period
         let epoch = 5 + subnet_registration_epochs + 1;
-        set_active_nodes(min_subnet_nodes - 1, 0);
+        set_admitted_nodes(min_subnet_nodes - 1, 0);
 
         // Run preliminaries - subnet should be removed due to insufficient nodes
         Network::do_epoch_preliminaries(&mut WeightMeter::new(), 0, epoch);
@@ -3040,32 +3015,10 @@ fn test_out_of_enactment_period_removal() {
 }
 
 #[test]
-fn test_paused_subnet_reputation_and_removal() {
-    new_test_ext().execute_with(|| {
-        insert_subnet(4, SubnetState::Paused, 0);
-        set_reputation(4, 0); // at min
-
-        let max_pause_epochs = MaxSubnetPauseEpochs::<Test>::get();
-        let epoch = max_pause_epochs + 10;
-
-        SubnetsData::<Test>::mutate(4, |d| {
-            d.as_mut().unwrap().pause = Some(SubnetPauseData {
-                started_global_epoch: 0,
-                started_subnet_epoch: 0,
-            });
-        });
-
-        // Reputation should decrease and subnet removed
-        Network::do_epoch_preliminaries(&mut WeightMeter::new(), 0, epoch);
-        assert!(!SubnetsData::<Test>::contains_key(4));
-    });
-}
-
-#[test]
 fn test_activated_subnet_delegate_stake_removal() {
     new_test_ext().execute_with(|| {
         insert_subnet(5, SubnetState::Active, 0);
-        let min_dstake = Network::get_min_subnet_delegate_stake_balance(5);
+        let min_dstake = MinSubnetDelegateStakeBalance::<Test>::get();
         assert!(min_dstake > 0);
         set_delegate_stake(5, min_dstake - 1); // below min delegate stake
 
@@ -3088,7 +3041,7 @@ fn test_activated_subnet_attestation_proposal_absent_reputation_decrease() {
 
         let starting_rep = SubnetReputation::<Test>::get(6);
 
-        Network::precheck_subnet_consensus_submission(6, 1, 1);
+        Network::precheck_subnet_consensus_submission(6, 1);
         // Reputation should decrease
         assert!(SubnetReputation::<Test>::get(6) < starting_rep);
         // Subnet should remain (no removal yet)
@@ -3104,7 +3057,7 @@ fn test_activated_subnet_min_reputation_removal() {
 
         // Ensure delegate stake & nodes are sufficient so reputation doesn't increase this call
         set_delegate_stake(7, 1_000_000);
-        set_active_nodes(7, 10);
+        set_admitted_nodes(7, 10);
 
         // Epoch after consensus eligibility begins
         let epoch = 10;
@@ -3139,6 +3092,36 @@ fn test_excess_subnet_removal_lowest_delegate_stake() {
         // The subnet with id 8 (lowest stake) should be removed
         assert!(!SubnetsData::<Test>::contains_key(8));
         assert!(SubnetsData::<Test>::contains_key(9));
+    });
+}
+
+#[test]
+fn test_excess_subnet_removal_equal_stakes_preserves_storage_iteration_order() {
+    new_test_ext().execute_with(|| {
+        MaxSubnets::<Test>::put(2);
+        PrevSubnetActivationEpoch::<Test>::put(0);
+
+        for subnet_id in [30, 31, 32] {
+            insert_cardinality_test_subnet(
+                subnet_id,
+                SubnetState::Active,
+                500 * Network::percentage_factor_as_u128(),
+            );
+        }
+        synchronize_cardinality_test_counts();
+
+        // Stable sorting by equal stakes selects the first subnet in storage iteration order.
+        let original_order: Vec<_> = SubnetsData::<Test>::iter_keys().collect();
+        assert_eq!(original_order.len(), 3);
+        let epoch = SubnetRemovalCheckInterval::<Test>::get();
+        set_epoch(epoch, NETWORK_EPOCH_PRELIMINARIES_SLOT);
+        Network::do_epoch_preliminaries(&mut WeightMeter::new(), System::block_number(), epoch);
+
+        assert!(!SubnetsData::<Test>::contains_key(original_order[0]));
+        for subnet_id in &original_order[1..] {
+            assert!(SubnetsData::<Test>::contains_key(subnet_id));
+        }
+        assert_eq!(TotalSubnets::<Test>::get(), 2);
     });
 }
 
@@ -3225,7 +3208,7 @@ fn test_excess_subnet_removal_lowest_delegate_stake_fail2() {
 //         let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
 
 //         let min_subnet_delegate_stake_balance =
-//             Network::get_min_subnet_delegate_stake_balance(subnet_id);
+//             MinSubnetDelegateStakeBalance::<Test>::get();
 
 //         let subnet_delegate_stake_balance = TotalSubnetDelegateStakeBalance::<Test>::insert(
 //             subnet_id,
@@ -3298,9 +3281,9 @@ fn test_excess_subnet_removal_lowest_delegate_stake_fail2() {
 //         let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
 
 //         let delegate_staker_account = 1;
-//         // Add 100e18 to account for block increase on activation
+//         // Fund above the configured base for the fixture
 //         let mut min_subnet_delegate_stake =
-//             Network::get_min_subnet_delegate_stake_balance(subnet_id);
+//             MinSubnetDelegateStakeBalance::<Test>::get();
 //         min_subnet_delegate_stake = min_subnet_delegate_stake
 //             + Network::percent_mul(min_subnet_delegate_stake, 10000000000000000);
 //         assert_ok!(Balances::transfer(
@@ -3473,260 +3456,6 @@ fn test_do_epoch_preliminaries_remove_subnet_min_stake_balance() {
     });
 }
 
-// #[test]
-// fn test_remove_subnet_error() {
-//     new_test_ext().execute_with(|| {
-//         let subnet_name: Vec<u8> = "subnet-name".into();
-
-//         let deposit_amount: u128 = 10000000000000000000000;
-//         let amount: u128 = 1000000000000000000000;
-
-//         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-//         let max_subnets = MaxSubnets::<Test>::get();
-//         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-//         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-//         let end = 4;
-
-//         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
-//         let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-//         assert_err!(
-//             Network::remove_subnet(RuntimeOrigin::signed(account(1000)), subnet_id),
-//             Error::<Test>::InvalidSubnetRemoval
-//         );
-//     });
-// }
-
-// #[test]
-// fn test_remove_subnet_registered_error_delegate_stake_true() {
-//     new_test_ext().execute_with(|| {
-//         let subnet_name: Vec<u8> = "subnet-name".into();
-
-//         let deposit_amount: u128 = 10000000000000000000000;
-//         let amount: u128 = 1000000000000000000000;
-
-//         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-//         let max_subnets = MaxSubnets::<Test>::get();
-//         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-//         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-//         let end = 4;
-
-//         build_registered_subnet(
-//             subnet_name.clone(),
-//             0,
-//             end,
-//             deposit_amount,
-//             stake_amount,
-//             true,
-// None,
-//         );
-//         let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-//         assert_err!(
-//             Network::remove_subnet(RuntimeOrigin::signed(account(1000)), subnet_id),
-//             Error::<Test>::InvalidSubnetRemoval
-//         );
-//     });
-// }
-
-// #[test]
-// fn test_remove_subnet_registered_error_delegate_stake_false() {
-//     new_test_ext().execute_with(|| {
-//         let subnet_name: Vec<u8> = "subnet-name".into();
-
-//         let deposit_amount: u128 = 10000000000000000000000;
-//         let amount: u128 = 1000000000000000000000;
-
-//         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-//         let max_subnets = MaxSubnets::<Test>::get();
-//         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-//         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-//         let end = 4;
-
-//         build_registered_subnet(
-//             subnet_name.clone(),
-//             0,
-//             end,
-//             deposit_amount,
-//             stake_amount,
-//             false,
-// None,
-//         );
-//         let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-//         assert_err!(
-//             Network::remove_subnet(RuntimeOrigin::signed(account(1000)), subnet_id),
-//             Error::<Test>::InvalidSubnetRemoval
-//         );
-//     });
-// }
-
-fn insert_min_delegate_stake_formula_subnet(
-    subnet_id: u32,
-    state: SubnetState,
-    consensus_eligible_from_subnet_epoch: u32,
-    delegate_stake_balance: u128,
-) {
-    insert_subnet(subnet_id, state, consensus_eligible_from_subnet_epoch);
-    SubnetSlot::<Test>::insert(
-        subnet_id,
-        DesignatedEpochSlots::get().saturating_add(subnet_id),
-    );
-    TotalSubnetDelegateStakeBalance::<Test>::insert(subnet_id, delegate_stake_balance);
-}
-
-#[test]
-fn test_min_subnet_delegate_stake_uses_configurable_floor_and_live_average() {
-    new_test_ext().execute_with(|| {
-        set_epoch(10, EpochLength::get().saturating_sub(1));
-        MinSubnetDelegateStakeFactor::<Test>::set(
-            Network::percentage_factor_as_u128().saturating_div(2),
-        );
-        insert_min_delegate_stake_formula_subnet(1, SubnetState::Active, 10, 400);
-        insert_min_delegate_stake_formula_subnet(2, SubnetState::Active, 10, 600);
-
-        // The proportional minimum is 50% of the common live average: (400 + 600) / 2 / 2.
-        // A larger configured floor wins without changing the fact that every subnet receives the
-        // same requirement.
-        MinSubnetDelegateStakeBalance::<Test>::set(300);
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), 300);
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(2), 300);
-
-        MinSubnetDelegateStakeBalance::<Test>::set(10);
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), 250);
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(2), 250);
-
-        // Heavy delegation to one live subnet raises the common requirement for both subnets.
-        TotalSubnetDelegateStakeBalance::<Test>::insert(2, 1_600);
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), 500);
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(2), 500);
-    });
-}
-
-#[test]
-fn test_min_subnet_delegate_stake_equality_passes_and_one_below_fails() {
-    new_test_ext().execute_with(|| {
-        set_epoch(10, EpochLength::get().saturating_sub(1));
-        MinSubnetDelegateStakeBalance::<Test>::set(1);
-        MinSubnetDelegateStakeFactor::<Test>::set(
-            Network::percentage_factor_as_u128().saturating_div(2),
-        );
-        insert_min_delegate_stake_formula_subnet(1, SubnetState::Active, 10, 100);
-        insert_min_delegate_stake_formula_subnet(2, SubnetState::Active, 10, 300);
-        SubnetReputation::<Test>::insert(1, Network::percentage_factor_as_u128());
-        TotalActiveSubnetNodes::<Test>::insert(1, MinSubnetNodes::<Test>::get());
-
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), 100);
-        assert_eq!(Network::can_subnet_be_active(1), (true, None));
-
-        // Keep total live delegation fixed while moving one unit away from subnet 1. The shared
-        // requirement therefore remains 100 and subnet 1 is exactly one unit below it.
-        TotalSubnetDelegateStakeBalance::<Test>::insert(1, 99);
-        TotalSubnetDelegateStakeBalance::<Test>::insert(2, 301);
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), 100);
-        assert_eq!(
-            Network::can_subnet_be_active(1),
-            (false, Some(SubnetRemovalReason::MinSubnetDelegateStake))
-        );
-    });
-}
-
-#[test]
-fn test_min_subnet_delegate_stake_only_counts_active_phase_live_subnets() {
-    new_test_ext().execute_with(|| {
-        set_epoch(10, EpochLength::get().saturating_sub(1));
-        MinSubnetDelegateStakeBalance::<Test>::set(1);
-        MinSubnetDelegateStakeFactor::<Test>::set(
-            Network::percentage_factor_as_u128().saturating_div(2),
-        );
-
-        insert_min_delegate_stake_formula_subnet(1, SubnetState::Active, 10, 200);
-        insert_min_delegate_stake_formula_subnet(2, SubnetState::Active, 10, 600);
-        insert_min_delegate_stake_formula_subnet(3, SubnetState::Registered, 0, 10_000);
-        insert_min_delegate_stake_formula_subnet(4, SubnetState::Paused, 0, 10_000);
-        insert_min_delegate_stake_formula_subnet(5, SubnetState::Active, 11, 10_000);
-        // A retained delegate pool without live SubnetsData represents removed-subnet exit state.
-        TotalSubnetDelegateStakeBalance::<Test>::insert(6, 10_000);
-
-        // Only subnets 1 and 2 are Active and phase-live: (200 + 600) / 2 / 2 = 200.
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), 200);
-
-        // Once subnet 5 reaches its phase-aware eligibility epoch it joins the cohort. Registered,
-        // Paused, and removed subnet balances remain excluded.
-        set_epoch(11, EpochLength::get().saturating_sub(1));
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), 1_800);
-    });
-}
-
-#[test]
-fn test_min_subnet_delegate_stake_zero_cohort_returns_floor() {
-    new_test_ext().execute_with(|| {
-        MinSubnetDelegateStakeFactor::<Test>::set(
-            Network::percentage_factor_as_u128().saturating_div(2),
-        );
-        MinSubnetDelegateStakeBalance::<Test>::set(123);
-        insert_min_delegate_stake_formula_subnet(1, SubnetState::Registered, 0, 0);
-
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), 123);
-
-        MinSubnetDelegateStakeBalance::<Test>::set(456);
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), 456);
-    });
-}
-
-#[test]
-fn test_min_subnet_delegate_stake_sums_max_balances_without_u128_overflow() {
-    new_test_ext().execute_with(|| {
-        set_epoch(10, EpochLength::get().saturating_sub(1));
-        MinSubnetDelegateStakeBalance::<Test>::set(1);
-        MinSubnetDelegateStakeFactor::<Test>::set(
-            Network::percentage_factor_as_u128().saturating_div(2),
-        );
-        insert_min_delegate_stake_formula_subnet(1, SubnetState::Active, 10, u128::MAX);
-        insert_min_delegate_stake_formula_subnet(2, SubnetState::Active, 10, u128::MAX);
-
-        assert_eq!(
-            Network::get_min_subnet_delegate_stake_balance(1),
-            u128::MAX / 2
-        );
-        assert_eq!(
-            Network::get_min_subnet_delegate_stake_balance(2),
-            u128::MAX / 2
-        );
-
-        // The setter prevents this factor, but corrupt storage must fail closed rather than
-        // wrapping to a low survival requirement.
-        MinSubnetDelegateStakeFactor::<Test>::set(u128::MAX);
-        assert_eq!(Network::get_min_subnet_delegate_stake_balance(1), u128::MAX);
-    });
-}
-
-#[test]
-fn test_delegate_stake_removal_pass_uses_one_locked_live_average() {
-    new_test_ext().execute_with(|| {
-        MinSubnetDelegateStakeBalance::<Test>::set(1);
-        MinSubnetDelegateStakeFactor::<Test>::set(
-            Network::percentage_factor_as_u128().saturating_div(2),
-        );
-
-        for (subnet_id, balance) in [(1, 0), (2, 200), (3, 1_000)] {
-            insert_subnet(subnet_id, SubnetState::Active, 0);
-            TotalSubnetDelegateStakeBalance::<Test>::insert(subnet_id, balance);
-            TotalSubnetElectableNodes::<Test>::insert(subnet_id, MinSubnetNodes::<Test>::get());
-            SubnetReputation::<Test>::insert(subnet_id, Network::percentage_factor_as_u128());
-        }
-
-        // The locked requirement is 50% of the initial 400 average: 200. Subnet 1 is removed,
-        // subnet 2 passes at equality, and removing subnet 1 must not raise subnet 2's requirement
-        // to 300 midway through the same pass.
-        Network::do_epoch_preliminaries(&mut WeightMeter::new(), 0, 10);
-
-        assert!(!SubnetsData::<Test>::contains_key(1));
-        assert!(SubnetsData::<Test>::contains_key(2));
-        assert!(SubnetsData::<Test>::contains_key(3));
-    });
-}
-
 #[test]
 fn test_get_total_network_tvl_counts_each_network_pool_and_excludes_overwatch_and_currency() {
     new_test_ext().execute_with(|| {
@@ -3752,8 +3481,7 @@ fn test_get_total_network_tvl_counts_each_network_pool_and_excludes_overwatch_an
             11 + 22 + 33 + 44 + 55 + 66
         );
 
-        // Overflow must fail closed so corrupt aggregate accounting cannot reduce the survival
-        // threshold.
+        // Aggregate TVL saturates rather than wrapping on overflow.
         TotalStake::<Test>::set(u128::MAX);
         assert_eq!(Network::get_total_network_tvl(), u128::MAX);
     });
@@ -3852,47 +3580,6 @@ fn test_registered_health_removal_at_max_plus_one_does_not_evict_healthy_subnet(
 }
 
 #[test]
-fn test_paused_health_removal_at_max_plus_one_does_not_evict_healthy_subnet() {
-    new_test_ext().execute_with(|| {
-        MaxSubnets::<Test>::put(2);
-        PrevSubnetActivationEpoch::<Test>::put(0);
-
-        insert_cardinality_test_subnet(
-            20,
-            SubnetState::Paused,
-            1_000 * Network::percentage_factor_as_u128(),
-        );
-        set_reputation(20, MinSubnetReputation::<Test>::get());
-        insert_cardinality_test_subnet(
-            21,
-            SubnetState::Active,
-            500 * Network::percentage_factor_as_u128(),
-        );
-        insert_cardinality_test_subnet(
-            22,
-            SubnetState::Active,
-            700 * Network::percentage_factor_as_u128(),
-        );
-        synchronize_cardinality_test_counts();
-
-        let first_expired_epoch = MaxSubnetPauseEpochs::<Test>::get().saturating_add(1);
-        let interval = SubnetRemovalCheckInterval::<Test>::get();
-        let epoch = first_expired_epoch
-            .saturating_add(interval.saturating_sub(1))
-            .saturating_div(interval)
-            .saturating_mul(interval);
-        set_epoch(epoch, NETWORK_EPOCH_PRELIMINARIES_SLOT);
-
-        Network::do_epoch_preliminaries(&mut WeightMeter::new(), System::block_number(), epoch);
-
-        assert!(!SubnetsData::<Test>::contains_key(20));
-        assert!(SubnetsData::<Test>::contains_key(21));
-        assert!(SubnetsData::<Test>::contains_key(22));
-        assert_eq!(TotalSubnets::<Test>::get(), 2);
-    });
-}
-
-#[test]
 fn test_active_health_removal_at_max_plus_one_does_not_evict_healthy_subnet() {
     new_test_ext().execute_with(|| {
         MaxSubnets::<Test>::put(2);
@@ -3952,24 +3639,5 @@ fn test_health_removal_at_max_plus_two_still_evicts_one_lowest_funded_subnet() {
         assert!(SubnetsData::<Test>::contains_key(32));
         assert!(SubnetsData::<Test>::contains_key(33));
         assert_eq!(TotalSubnets::<Test>::get(), 2);
-    });
-}
-
-#[test]
-fn test_emergency_validator_subnet() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max_subnets = MaxSubnets::<Test>::get();
-        let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-        let end = 3;
-
-        build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
     });
 }

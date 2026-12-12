@@ -4,7 +4,7 @@ use crate::{
     AccountSubnetDelegateStakeShares, AccountValidatorDelegateStakeShares, DelegateAccountStake,
     DelegateStakeCooldownEpochs, Error, MaxSubnetNodes, MaxSubnets, MaxUnbondings,
     MinSubnetMinStake, NodeDelegateStakeCooldownEpochs, NodeSubnetStake, OverwatchMinStakeBalance,
-    OverwatchNodeStakeBalance, PeerInfo, RegisteredSubnetNodesData, StakeCooldownEpochs,
+    OverwatchNodeStakeBalance, PeerInfo, QueuedSubnetNodesData, StakeCooldownEpochs,
     StakeUnbondingLedger, SubnetName, SubnetNodeQueueEpochs, SubnetState,
     TotalAccountDelegateStake, TotalActiveSubnets, TotalDelegateStake,
     TotalNetworkUnbondingBalance, TotalOverwatchNodeStakeBalance, TotalStake,
@@ -367,7 +367,7 @@ fn test_overwatch_unbonding_never_enters_network_tvl() {
         let validator_id = 1;
         manual_insert_validator(validator_id, 895, 896);
         let coldkey = account(895);
-        let overwatch_node_id = insert_overwatch_node_v2(validator_id);
+        let overwatch_node_id = insert_overwatch_node(validator_id, None);
         let amount = 100;
         let stake = OverwatchMinStakeBalance::<Test>::get() + amount;
         set_overwatch_node_stake(overwatch_node_id, stake);
@@ -546,6 +546,7 @@ fn test_full_unbonding_ledger_blocks_node_unstake_without_debit() {
         let burn_amount = Network::calculate_burn_amount(subnet_id);
         let _ = Balances::deposit_creating(&coldkey, node_stake + burn_amount + 500);
 
+        fund_validator_registration(&coldkey);
         assert_ok!(Network::do_register_validator(
             RuntimeOrigin::signed(coldkey.clone()),
             hotkey,
@@ -587,6 +588,7 @@ fn test_full_unbonding_ledger_blocks_node_unstake_without_debit() {
         let total_stake = TotalStake::<Test>::get();
         let validator_subnet_nodes = ValidatorSubnetNodes::<Test>::get(validator_id);
 
+        let events_before = System::events();
         assert_err!(
             Network::remove_node_stake(
                 RuntimeOrigin::signed(coldkey.clone()),
@@ -607,6 +609,7 @@ fn test_full_unbonding_ledger_blocks_node_unstake_without_debit() {
             ValidatorSubnetNodes::<Test>::get(validator_id),
             validator_subnet_nodes
         );
+        assert_eq!(System::events(), events_before);
         assert_eq!(StakeUnbondingLedger::<Test>::get(&coldkey), ledger);
         assert_eq!(TotalNetworkUnbondingBalance::<Test>::get(), total_unbonding);
     });
@@ -651,10 +654,11 @@ fn test_full_unbonding_ledger_blocks_delegate_account_balance_removal_without_de
 #[test]
 fn test_full_unbonding_ledger_blocks_overwatch_unstake_without_debit() {
     new_test_ext().execute_with(|| {
+        System::set_block_number(1);
         let validator_id = 1;
         manual_insert_validator(validator_id, 903, 904);
         let coldkey = account(903);
-        let overwatch_node_id = insert_overwatch_node_v2(validator_id);
+        let overwatch_node_id = insert_overwatch_node(validator_id, None);
         let stake = OverwatchMinStakeBalance::<Test>::get().saturating_add(1000);
         set_overwatch_node_stake(overwatch_node_id, stake);
 
@@ -664,6 +668,7 @@ fn test_full_unbonding_ledger_blocks_overwatch_unstake_without_debit() {
         let overwatch_stake = OverwatchNodeStakeBalance::<Test>::get(overwatch_node_id);
         let total_overwatch_stake = TotalOverwatchNodeStakeBalance::<Test>::get();
 
+        let events_before = System::events();
         assert_err!(
             Network::remove_overwatch_node_stake(
                 RuntimeOrigin::signed(coldkey.clone()),
@@ -681,6 +686,7 @@ fn test_full_unbonding_ledger_blocks_overwatch_unstake_without_debit() {
             TotalOverwatchNodeStakeBalance::<Test>::get(),
             total_overwatch_stake
         );
+        assert_eq!(System::events(), events_before);
         assert_eq!(StakeUnbondingLedger::<Test>::get(&coldkey), ledger);
         assert_eq!(TotalNetworkUnbondingBalance::<Test>::get(), total_unbonding);
     });
@@ -886,6 +892,7 @@ fn test_register_remove_claim_stake_unbondings() {
         assert_eq!(starting_balance, deposit_amount + burn_amount + 500);
 
         let reward_rate = test_percent(1, 20); // 5%
+        fund_validator_registration(&coldkey);
         assert_ok!(Network::do_register_validator(
             RuntimeOrigin::signed(coldkey.clone()),
             hotkey,
@@ -1150,7 +1157,7 @@ fn test_register_remove_node_delegate_claim_stake_unbondings() {
 }
 
 #[test]
-fn test_register_activate_remove_claim_stake_unbondings() {
+fn test_register_admit_remove_claim_stake_unbondings() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "subnet-name".into();
         let deposit_amount: u128 = 1000000000000000000000000;
@@ -1181,6 +1188,7 @@ fn test_register_activate_remove_claim_stake_unbondings() {
         assert_eq!(starting_balance, deposit_amount + burn_amount + 500);
 
         let reward_rate = test_percent(1, 20); // 5%
+        fund_validator_registration(&coldkey);
         assert_ok!(Network::do_register_validator(
             RuntimeOrigin::signed(coldkey.clone()),
             hotkey,
@@ -1209,7 +1217,7 @@ fn test_register_activate_remove_claim_stake_unbondings() {
         ));
         let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
 
-        let subnet_node = RegisteredSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
+        let subnet_node = QueuedSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
         let start_epoch = subnet_node.classification.start_epoch;
 
         let stake_balance = NodeSubnetStake::<Test>::get(subnet_node_id, subnet_id);
@@ -1229,21 +1237,19 @@ fn test_register_activate_remove_claim_stake_unbondings() {
         let epoch = Network::get_current_epoch_as_u32();
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        // Get subnet weights (nodes only activate from queue if there are weights)
+        // Get subnet weights (queue admission runs when subnet weights are available)
         // Note: This means a subnet is active if it gets weights
         let _ = Network::handle_subnet_emission_weights(epoch);
 
-        // Trigger the node activation
+        // Trigger queue admission
         Network::emission_step(
             &mut WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
             Network::get_current_subnet_epoch_as_u32(subnet_id),
             subnet_id,
         );
 
         assert_eq!(
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
+            QueuedSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
             Err(())
         );
 
@@ -1340,6 +1346,7 @@ fn test_remove_stake_twice_in_epoch() {
         assert_eq!(starting_balance, deposit_amount + burn_amount + 500);
 
         let reward_rate = test_percent(1, 20); // 5%
+        fund_validator_registration(&coldkey);
         assert_ok!(Network::do_register_validator(
             RuntimeOrigin::signed(coldkey.clone()),
             hotkey,
@@ -1525,6 +1532,7 @@ fn test_claim_stake_unbondings_no_unbondings_err() {
         assert_eq!(starting_balance, deposit_amount + burn_amount + 500);
 
         let reward_rate = test_percent(1, 20); // 5%
+        fund_validator_registration(&coldkey);
         assert_ok!(Network::do_register_validator(
             RuntimeOrigin::signed(coldkey.clone()),
             hotkey,
@@ -1626,6 +1634,7 @@ fn test_remove_to_stake_max_unlockings_reached_err() {
         let starting_balance = Balances::free_balance(&coldkey.clone());
 
         let reward_rate = test_percent(1, 20); // 5%
+        fund_validator_registration(&coldkey);
         assert_ok!(Network::do_register_validator(
             RuntimeOrigin::signed(coldkey.clone()),
             hotkey,

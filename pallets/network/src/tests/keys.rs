@@ -33,7 +33,7 @@ use sp_std::collections::btree_map::BTreeMap;
 //         let fake_coldkey = get_coldkey(subnets, max_subnet_nodes, end + 3);
 
 //         // Insert overwatch node with coldkey
-//         let overwatch_node_id = insert_overwatch_node(max_subnet_nodes + end * subnets, 0);
+//         let overwatch_node_id = insert_overwatch_node(max_subnet_nodes + end * subnets, Some(0));
 //         set_overwatch_node_stake(
 //             max_subnet_nodes + end * subnets,
 //             OverwatchMinStakeBalance::<Test>::get(),
@@ -208,17 +208,6 @@ use sp_std::collections::btree_map::BTreeMap;
 //             Error::<Test>::NotKeyOwner
 //         );
 
-//         // // `do_pause_subnet_node` allows both hotkey and coldkey
-//         // // old_coldkey shouldn't work
-//         // assert_err!(
-//         //     Network::do_pause_subnet_node(
-//         //         RuntimeOrigin::signed(fake_coldkey.clone()),
-//         //         subnet_id,
-//         //         hotkey_subnet_node_id
-//         //     ),
-//         //     Error::<Test>::NotKeyOwner
-//         // );
-
 //         assert_err!(
 //             Network::update_coldkey(
 //                 RuntimeOrigin::signed(coldkey.clone()),
@@ -259,13 +248,6 @@ use sp_std::collections::btree_map::BTreeMap;
 //             hotkey.clone(),
 //             add_stake_amount,
 //         ));
-
-//         // // `do_pause_subnet_node` allows both hotkey and coldkey
-//         // assert_ok!(Network::do_pause_subnet_node(
-//         //     RuntimeOrigin::signed(new_coldkey.clone()),
-//         //     subnet_id,
-//         //     hotkey_subnet_node_id
-//         // ));
 
 //         // assert_ok!(Network::update_hotkey(
 //         //     RuntimeOrigin::signed(new_coldkey.clone()),
@@ -356,7 +338,7 @@ use sp_std::collections::btree_map::BTreeMap;
 //         let ow_hotkey_n = 1;
 //         let ow_hotkey = account(ow_hotkey_n);
 //         let overwatch_node_id =
-//             insert_overwatch_node(max_subnet_nodes + end * subnets, ow_hotkey_n);
+//             insert_overwatch_node(max_subnet_nodes + end * subnets, Some(ow_hotkey_n));
 
 //         set_overwatch_node_stake(ow_hotkey_n, OverwatchMinStakeBalance::<Test>::get());
 

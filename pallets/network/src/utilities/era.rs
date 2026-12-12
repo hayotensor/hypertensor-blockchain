@@ -14,152 +14,42 @@
 // limitations under the License.
 
 use super::*;
-use frame_support::{pallet_prelude::Weight, BoundedBTreeMap};
+use frame_support::{pallet_prelude::Weight, BoundedBTreeMap, BoundedBTreeSet};
 use frame_system::pallet_prelude::BlockNumberFor;
+use sp_runtime::DispatchError;
 
 impl<T: Config> Pallet<T> {
-    /// Whether an elected validator's delegate pool is still exposed to an unsettled round.
-    /// Share-minting deposits and every outgoing principal path must use the same predicate.
-    pub fn is_validator_delegate_stake_slash_locked(validator_id: u32) -> bool {
-        ValidatorDelegateStakePendingSlashLiabilityCount::<T>::get(validator_id) > 0
-            || Self::get_current_block_as_u32()
-                < ValidatorDelegateStakeSlashLockUntil::<T>::get(validator_id)
-    }
-
-    /// Whether this exact elected node position is still exposed to an unsettled round.
-    pub fn is_node_stake_slash_locked(subnet_id: u32, subnet_node_id: u32) -> bool {
-        NodeStakePendingSlashLiabilityCount::<T>::get(subnet_id, subnet_node_id) > 0
-            || Self::get_current_block_as_u32()
-                < NodeStakeSlashLockUntil::<T>::get(subnet_id, subnet_node_id)
-    }
-
-    fn round_has_node_stake_slash_liability(round: &ElectedConsensusRound) -> bool {
-        round.policy.base_slash_percentage > 0
-            && round.policy.max_slash_amount > 0
-            && round.validator_node_stake_balance > 0
-    }
-
-    fn round_has_validator_delegate_stake_slash_liability(round: &ElectedConsensusRound) -> bool {
-        round.policy.base_validator_delegate_stake_slash_percentage > 0
-            && round.policy.max_validator_delegate_stake_slash_amount > 0
-    }
-
-    /// Whether an election created by the live lifecycle has already consumed its economic
-    /// settlement. Untracked hand-built state is left to test/benchmark compatibility, while every
-    /// real election writes an explicit pending value.
+    /// Whether this round's economic outcome has already been processed.
     pub(crate) fn is_consensus_round_settled(subnet_id: u32, subnet_epoch: u32) -> bool {
         ConsensusRoundSettlementStatus::<T>::get(subnet_id, subnet_epoch) == Some(true)
     }
 
-    /// Mark one round settled and release exactly the liabilities that election registered.
-    ///
-    /// This is intentionally called only after the round's economic slash decision. A missing or
-    /// inconsistent counter fails closed with a permanent count instead of allowing principal to
-    /// escape an outstanding liability. The historical elected round remains immutable.
-    pub(crate) fn finalize_consensus_round_slash_liability(
+    /// Whether this round predates the latest global resume. Elections run at the assigned
+    /// slot in on_initialize, before an unpause extrinsic in the same block. Comparing local
+    /// slot start blocks therefore also invalidates same-block and short-pause elections. This
+    /// predicate does not undo settled history; settlement checks its exact-once fence first.
+    pub(crate) fn consensus_round_precedes_network_resume(
         subnet_id: u32,
         subnet_epoch: u32,
-    ) -> Weight {
+    ) -> bool {
+        LastNetworkUnpauseBlock::<T>::get().is_some_and(|block| {
+            SubnetSlot::<T>::get(subnet_id).is_some_and(|slot| {
+                let round_start =
+                    u64::from(slot) + u64::from(subnet_epoch) * u64::from(T::EpochLength::get());
+                round_start <= u64::from(block)
+            })
+        })
+    }
+
+    /// Mark this round's economic outcome complete without affecting any other election.
+    pub(crate) fn finalize_consensus_round(subnet_id: u32, subnet_epoch: u32) -> Weight {
         let db_weight = T::DbWeight::get();
-        let mut weight = db_weight.reads(1);
-
-        let tracked_liabilities =
-            match ConsensusRoundSettlementStatus::<T>::get(subnet_id, subnet_epoch) {
-                Some(true) => return weight,
-                Some(false) => true,
-                // Hand-built benchmark/test rounds predate the lifecycle marker. They still receive
-                // an exact-once fence, but no counters are decremented because election never raised
-                // them. Live elections always take the `Some(false)` branch.
-                None => false,
-            };
-
-        weight = weight.saturating_add(db_weight.reads(1));
-        let Some(round) = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch) else {
-            // Election and status are written together. If the large historical record is ever
-            // corrupted, retain the pending status and every count so all exits remain locked.
+        let weight = db_weight.reads(1);
+        if Self::is_consensus_round_settled(subnet_id, subnet_epoch) {
             return weight;
-        };
-
-        if tracked_liabilities && Self::round_has_node_stake_slash_liability(&round) {
-            let count = NodeStakePendingSlashLiabilityCount::<T>::get(
-                subnet_id,
-                round.validator_subnet_node_id,
-            );
-            weight = weight.saturating_add(db_weight.reads(1));
-            match count {
-                0 => {
-                    // Impossible from valid election state. Fail closed without permitting this
-                    // round to be economically processed a second time.
-                    NodeStakePendingSlashLiabilityCount::<T>::insert(
-                        subnet_id,
-                        round.validator_subnet_node_id,
-                        u32::MAX,
-                    );
-                    NodeStakeSlashLockUntil::<T>::insert(
-                        subnet_id,
-                        round.validator_subnet_node_id,
-                        u32::MAX,
-                    );
-                    weight = weight.saturating_add(db_weight.writes(2));
-                }
-                1 => {
-                    NodeStakePendingSlashLiabilityCount::<T>::remove(
-                        subnet_id,
-                        round.validator_subnet_node_id,
-                    );
-                    NodeStakeSlashLockUntil::<T>::remove(subnet_id, round.validator_subnet_node_id);
-                    weight = weight.saturating_add(db_weight.writes(2));
-                }
-                _ => {
-                    NodeStakePendingSlashLiabilityCount::<T>::insert(
-                        subnet_id,
-                        round.validator_subnet_node_id,
-                        count - 1,
-                    );
-                    weight = weight.saturating_add(db_weight.writes(1));
-                }
-            }
-        }
-
-        if tracked_liabilities && Self::round_has_validator_delegate_stake_slash_liability(&round) {
-            let count =
-                ValidatorDelegateStakePendingSlashLiabilityCount::<T>::get(round.validator_id);
-            weight = weight.saturating_add(db_weight.reads(1));
-            match count {
-                0 => {
-                    ValidatorDelegateStakePendingSlashLiabilityCount::<T>::insert(
-                        round.validator_id,
-                        u32::MAX,
-                    );
-                    ValidatorDelegateStakeSlashLockUntil::<T>::insert(round.validator_id, u32::MAX);
-                    weight = weight.saturating_add(db_weight.writes(2));
-                }
-                1 => {
-                    ValidatorDelegateStakePendingSlashLiabilityCount::<T>::remove(
-                        round.validator_id,
-                    );
-                    ValidatorDelegateStakeSlashLockUntil::<T>::remove(round.validator_id);
-                    weight = weight.saturating_add(db_weight.writes(2));
-                }
-                _ => {
-                    ValidatorDelegateStakePendingSlashLiabilityCount::<T>::insert(
-                        round.validator_id,
-                        count - 1,
-                    );
-                    weight = weight.saturating_add(db_weight.writes(1));
-                }
-            }
         }
 
         ConsensusRoundSettlementStatus::<T>::insert(subnet_id, subnet_epoch, true);
-        weight = weight.saturating_add(db_weight.writes(1));
-
-        weight = weight.saturating_add(db_weight.reads(1));
-        if PendingConsensusRoundSettlementEpoch::<T>::get(subnet_id) == Some(subnet_epoch) {
-            PendingConsensusRoundSettlementEpoch::<T>::remove(subnet_id);
-            weight = weight.saturating_add(db_weight.writes(1));
-        }
-        ConsensusRoundSettlementEmissionEpoch::<T>::remove(subnet_id, subnet_epoch);
         weight.saturating_add(db_weight.writes(1))
     }
 
@@ -174,7 +64,8 @@ impl<T: Config> Pallet<T> {
             && epoch >= previous_activation_epoch.saturating_add(activation_cooldown_epochs)
     }
 
-    pub fn consensus_policy_snapshot(subnet_id: u32, subnet_epoch: u32) -> ConsensusPolicySnapshot {
+    /// Capture current configuration for the round being elected. Existing rounds retain their policy.
+    pub fn consensus_policy_snapshot(subnet_id: u32) -> ConsensusPolicySnapshot {
         ConsensusPolicySnapshot {
             min_attestation_percentage: T::MinAttestationPercentage::get(),
             super_majority_attestation_ratio: T::SuperMajorityAttestationRatio::get(),
@@ -186,12 +77,7 @@ impl<T: Config> Pallet<T> {
             attestor_min_reward_factor: AttestorMinRewardFactor::<T>::get(),
             base_slash_percentage: BaseSlashPercentage::<T>::get(),
             max_slash_amount: MaxSlashAmount::<T>::get(),
-            validator_delegate_stake_slash_threshold:
-                ValidatorDelegateStakeSlashThreshold::<T>::get(),
-            base_validator_delegate_stake_slash_percentage:
-                BaseValidatorDelegateStakeSlashPercentage::<T>::get(),
-            max_validator_delegate_stake_slash_amount:
-                MaxValidatorDelegateStakeSlashAmount::<T>::get(),
+            strong_rejection_threshold: StrongRejectionThreshold::<T>::get(),
             validator_absent_subnet_reputation_factor:
                 ValidatorAbsentSubnetReputationFactor::<T>::get(),
             in_consensus_subnet_reputation_factor: InConsensusSubnetReputationFactor::<T>::get(),
@@ -200,37 +86,21 @@ impl<T: Config> Pallet<T> {
             min_subnet_nodes: MinSubnetNodes::<T>::get(),
             validator_identity_attestation_percentage:
                 ConsensusValidatorIdentityAttestationPercentage::<T>::get(),
-            min_subnet_node_reputation: Self::get_min_subnet_node_reputation_for_epoch(
-                subnet_id,
-                subnet_epoch,
-            ),
+            min_subnet_node_reputation: MinSubnetNodeReputation::<T>::get(subnet_id),
             min_weight_decrease_reputation_threshold:
-                Self::get_subnet_node_min_weight_decrease_reputation_threshold_for_epoch(
-                    subnet_id,
-                    subnet_epoch,
-                ),
+                SubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id),
             subnet_delegate_stake_rewards_percentage:
-                Self::get_subnet_delegate_stake_rewards_percentage_for_epoch(
-                    subnet_id,
-                    subnet_epoch,
-                ),
-            consensus_validator_node_count_decay:
-                Self::get_consensus_validator_node_count_decay_for_epoch(subnet_id, subnet_epoch),
-            consensus_validator_stake_weight_power:
-                Self::get_consensus_validator_stake_weight_power_for_epoch(subnet_id, subnet_epoch),
-            idle_classification_epochs: Self::get_idle_classification_epochs_for_epoch(
+                SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id),
+            consensus_validator_node_count_decay: ConsensusValidatorNodeCountDecay::<T>::get(
                 subnet_id,
-                subnet_epoch,
             ),
-            included_classification_epochs: Self::get_included_classification_epochs_for_epoch(
+            consensus_validator_stake_weight_power: ConsensusValidatorStakeWeightPower::<T>::get(
                 subnet_id,
-                subnet_epoch,
             ),
-            queue_immunity_epochs: Self::get_queue_immunity_epochs_for_epoch(
-                subnet_id,
-                subnet_epoch,
-            ),
-            reputation_factors: Self::get_reputation_factors_for_epoch(subnet_id, subnet_epoch),
+
+            probation_rounds: ProbationRounds::<T>::get(subnet_id),
+            queue_immunity_epochs: QueueImmunityEpochs::<T>::get(subnet_id),
+            reputation_factors: SubnetReputationFactorsConfig::<T>::get(subnet_id),
         }
     }
 
@@ -296,6 +166,31 @@ impl<T: Config> Pallet<T> {
         current_block < epoch_cutoff_block
     }
 
+    /// Assemble the opening cohort before publishing any new epoch state.
+    pub(crate) fn capture_overwatch_epoch_snapshot(
+        multiplier: u32,
+    ) -> Result<OverwatchEpochSnapshot<T>, DispatchError> {
+        let mut nodes = BoundedBTreeMap::new();
+        for (node_id, ()) in OverwatchNodes::<T>::iter() {
+            if Self::get_active_overwatch_validator_id(node_id).is_err() {
+                continue;
+            }
+            nodes
+                .try_insert(
+                    node_id,
+                    OverwatchNodeStakeSnapshot {
+                        stake: OverwatchNodeStakeBalance::<T>::get(node_id),
+                    },
+                )
+                .map_err(|_| Error::<T>::MaxOverwatchNodes)?;
+        }
+        Ok(OverwatchEpochSnapshot {
+            stake_weight_factor: OverwatchStakeWeightFactor::<T>::get(),
+            reward_budget: T::OverwatchEpochEmissions::get().saturating_mul(multiplier as u128),
+            nodes,
+        })
+    }
+
     /// Close the active Overwatch epoch once its snapshotted interval has elapsed.
     ///
     /// The closed epoch is settled on the following block. Configuration queued during this epoch
@@ -340,50 +235,47 @@ impl<T: Config> Pallet<T> {
         let completed_epoch = CurrentOverwatchEpoch::<T>::get();
         weight = weight.saturating_add(db_weight.reads(1));
 
-        // Assemble every close-time settlement input before changing any epoch state. If the
-        // bounded snapshot cannot be constructed, the active epoch and its reveal statistics stay
-        // untouched so rollover can be retried safely.
+        // A missing opening snapshot cannot be repaired from current balances: those balances
+        // may have changed after reveals. Leave the epoch untouched for explicit repair.
+        let Some(completed_snapshot) = OverwatchEpochSnapshots::<T>::get(completed_epoch) else {
+            return weight.saturating_add(db_weight.reads(1));
+        };
+        let Some(next_epoch) = completed_epoch.checked_add(1) else {
+            return weight.saturating_add(db_weight.reads(1));
+        };
+        // Do not overwrite a pre-existing opening snapshot on a corrupt/retried transition.
+        if OverwatchEpochSnapshots::<T>::contains_key(next_epoch) {
+            return weight.saturating_add(db_weight.reads(2));
+        }
         let reveal_stats = ActiveOverwatchRevealStats::<T>::get();
-        let stake_weight_factor = OverwatchStakeWeightFactor::<T>::get();
-        weight = weight.saturating_add(db_weight.reads(2));
-
-        let reward_budget = T::OverwatchEpochEmissions::get().saturating_mul(multiplier as u128);
-        let mut nodes = BoundedBTreeMap::<
-            u32,
-            OverwatchNodeSettlementSnapshot,
-            T::MaxOverwatchNodesUpperBound,
-        >::new();
-
-        for (overwatch_node_id, reveals) in OverwatchReveals::<T>::iter_prefix(completed_epoch) {
+        let next_multiplier = OverwatchEpochLengthMultiplier::<T>::get();
+        let next_cutoff = OverwatchCommitCutoffPercent::<T>::get();
+        weight = weight.saturating_add(db_weight.reads(6));
+        // The generated rollover weight covers the full bounded live-cohort scan.
+        weight = weight
+            .saturating_add(db_weight.reads(1 + 5 * T::MaxOverwatchNodesUpperBound::get() as u64));
+        let Ok(next_snapshot) = Self::capture_overwatch_epoch_snapshot(next_multiplier) else {
+            return weight;
+        };
+        // Capture completion while commitments still exist. Exact key equality prevents a
+        // partial reveal (or a different set of the same size) from qualifying for settlement.
+        let mut eligible_nodes = BoundedBTreeSet::<u32, T::MaxOverwatchNodesUpperBound>::new();
+        let mut committed_nodes = Vec::new();
+        for (node_id, commits) in OverwatchCommits::<T>::iter_prefix(completed_epoch) {
+            committed_nodes.push(node_id);
             weight = weight.saturating_add(db_weight.reads(1));
-            if reveals.is_empty() {
+            if commits.is_empty() || !completed_snapshot.nodes.contains_key(&node_id) {
                 continue;
             }
-            // Only the canonical active validator-to-node relationship at close time is eligible.
-            // Charge conservatively for the three ownership reads plus the stake read even when
-            // an inconsistent relationship fails before all of them are reached.
-            weight = weight.saturating_add(db_weight.reads(4));
-            if Self::get_active_overwatch_validator_id(overwatch_node_id).is_err() {
-                continue;
-            }
-            let stake = OverwatchNodeStakeBalance::<T>::get(overwatch_node_id);
-            if nodes
-                .try_insert(overwatch_node_id, OverwatchNodeSettlementSnapshot { stake })
-                .is_err()
-            {
+            let reveals = OverwatchReveals::<T>::get(completed_epoch, node_id);
+            weight = weight.saturating_add(db_weight.reads(1));
+            if commits.keys().eq(reveals.keys()) && eligible_nodes.try_insert(node_id).is_err() {
                 return weight;
             }
         }
 
-        let settlement_snapshot = OverwatchEpochSettlementSnapshot::<T> {
-            stake_weight_factor,
-            reward_budget,
-            nodes,
-        };
-
-        // Persist an explicit snapshot even when no canonical node revealed. Missing storage is
-        // reserved for an incomplete/corrupt close and must never be interpreted as an empty epoch.
-        OverwatchEpochSettlementSnapshots::<T>::insert(completed_epoch, settlement_snapshot);
+        OverwatchEpochSnapshots::<T>::insert(next_epoch, next_snapshot);
+        OverwatchEpochRevealEligibility::<T>::insert(completed_epoch, eligible_nodes);
         PendingOverwatchSettlement::<T>::put(PendingOverwatchSettlementData {
             epoch: completed_epoch,
             reveal_records: reveal_stats.records,
@@ -391,21 +283,15 @@ impl<T: Config> Pallet<T> {
 
         // Commits are ephemeral authentication material. Remove them only after the complete
         // pending settlement has been published so a failed close remains retryable.
-        let committed_nodes: Vec<u32> = OverwatchCommits::<T>::iter_prefix(completed_epoch)
-            .map(|(node_id, _)| node_id)
-            .collect();
-        weight = weight.saturating_add(db_weight.reads(committed_nodes.len() as u64));
         for node_id in committed_nodes {
             OverwatchCommits::<T>::remove(completed_epoch, node_id);
             weight = weight.saturating_add(db_weight.writes(1));
         }
         ActiveOverwatchRevealStats::<T>::kill();
-        CurrentOverwatchEpoch::<T>::put(completed_epoch.saturating_add(1));
+        CurrentOverwatchEpoch::<T>::put(next_epoch);
 
         // Snapshot the latest configuration for the epoch that begins now. From this point until
         // the next rollover, phase boundaries and the settlement budget use only these values.
-        let next_multiplier = OverwatchEpochLengthMultiplier::<T>::get();
-        let next_cutoff = OverwatchCommitCutoffPercent::<T>::get();
         ActiveOverwatchEpochLengthMultiplier::<T>::put(next_multiplier);
         ActiveOverwatchCommitCutoffPercent::<T>::put(next_cutoff);
 
@@ -413,11 +299,10 @@ impl<T: Config> Pallet<T> {
         // was paused, the alignment check above delays rollover to the next general boundary so
         // the new epoch still receives its full configured interval.
         OverwatchEpochStartBlock::<T>::put(current_block);
-        weight = weight.saturating_add(db_weight.reads(2));
-        weight = weight.saturating_add(db_weight.writes(7));
+        weight = weight.saturating_add(db_weight.writes(8));
 
         Self::deposit_event(Event::OverwatchEpochStarted {
-            epoch: completed_epoch.saturating_add(1),
+            epoch: next_epoch,
             start_block: current_block,
             epoch_length_multiplier: next_multiplier,
             commit_cutoff_percent: next_cutoff,
@@ -441,6 +326,32 @@ impl<T: Config> Pallet<T> {
 
     pub fn get_current_subnet_epoch_as_u32(subnet_id: u32) -> u32 {
         Self::get_subnet_epoch_with_block_as_u32(subnet_id, Self::get_current_block_as_u32())
+    }
+
+    /// Blocks elapsed while the network is running, excluding global pauses without rounding.
+    ///
+    /// Evaluate the current block, or a current round's slot block after checking the global
+    /// resume cutoff. The current cumulative pause total cannot reconstruct older pause history;
+    /// historical queries must use storage at their requested block.
+    pub fn running_block_at(block: u32) -> u32 {
+        let effective_block =
+            NetworkPauseStartBlock::<T>::get().map_or(block, |pause_start| block.min(pause_start));
+        effective_block.saturating_sub(TotalNetworkPausedBlocks::<T>::get())
+    }
+
+    /// Queued nodes use running time converted to subnet epochs. Admitted nodes and consensus
+    /// use ordinary subnet epochs. See `running_block_at` for the supported evaluation times.
+    pub(crate) fn queue_epoch_at(subnet_id: u32, block: u32) -> u32 {
+        Self::get_subnet_epoch_with_block_as_u32(subnet_id, Self::running_block_at(block))
+    }
+
+    /// Freeze queue age at the evaluated subnet slot. Admission and proposal-time immunity
+    /// must use this same boundary: the logical clock can cross an epoch between physical slots.
+    /// Proposal callers must reject rounds preceding global resume before using this helper.
+    pub(crate) fn queue_epoch_at_subnet_slot(subnet_id: u32, subnet_epoch: u32) -> u32 {
+        let slot = SubnetSlot::<T>::get(subnet_id).unwrap_or(0);
+        let block = slot.saturating_add(subnet_epoch.saturating_mul(T::EpochLength::get()));
+        Self::queue_epoch_at(subnet_id, block)
     }
 
     /// Return the phase-aware epoch for `subnet_id` at an explicit block.
@@ -609,11 +520,10 @@ impl<T: Config> Pallet<T> {
     /// This function iterates over all registered subnets and enforces several rules:
     ///
     /// - Subnets in the **registration period** are allowed to exist without reputation decrease.
-    /// - Subnets in the **enactment period** must meet minimum active node counts or get removed.
+    /// - Subnets in the **enactment period** must meet minimum admitted node counts or get removed.
     /// - Subnets **out of enactment period** but not activated are removed.
-    /// - Subnets in the **paused state** are penalized if they exceed allowed pause duration, potentially leading to removal.
     /// - Activated subnets are checked to ensure they meet minimum delegate stake requirements; otherwise they are removed.
-    /// - Activated subnets with insufficient active nodes decrease reputation.  
+    /// - Activated subnets with insufficient admitted nodes decrease reputation.
     /// - Subnets below the minimum reputation are removed.
     /// - If successful health removals still leave the network above its configured maximum, at
     ///   most one eligible subnet with the lowest delegate stake is removed for capacity.
@@ -642,8 +552,6 @@ impl<T: Config> Pallet<T> {
         let min_subnet_nodes = MinSubnetNodes::<T>::get();
         // Max subnets allowed in the network
         let max_subnets = MaxSubnets::<T>::get();
-        // Max epochs a subnet can be paused
-        let max_pause_epochs = MaxSubnetPauseEpochs::<T>::get();
         // Epoch interval for delegate stake removal
         let dstake_epoch_interval = DelegateStakeSubnetRemovalInterval::<T>::get();
         // Epoch of the previous subnet activation which will push back the removal interval
@@ -660,24 +568,15 @@ impl<T: Config> Pallet<T> {
         let initial_subnet_count: u32 = subnets.len() as u32;
         let mut current_subnet_count = initial_subnet_count;
 
-        // Capture the complete live-subnet delegation cohort before any removal. Every subnet in
-        // this pass is compared against the same balance/count snapshot and common requirement.
+        // Read the configured minimum once for this removal pass.
         // The explicit nonzero guard prevents corrupted interval storage from trapping the hook.
-        let delegate_stake_removal_snapshot =
-            (dstake_epoch_interval != 0 && epoch % dstake_epoch_interval == 0).then(|| {
-                let snapshot = Self::live_subnet_delegate_stake_snapshot(block, &subnets);
-                let minimum = Self::min_subnet_delegate_stake_balance_from_snapshot(&snapshot);
-                (snapshot, minimum)
-            });
+        let min_delegate_stake = (dstake_epoch_interval != 0 && epoch % dstake_epoch_interval == 0)
+            .then(MinSubnetDelegateStakeBalance::<T>::get);
 
-        // This snapshot controls only whether capacity candidates need to be collected. Whether a
+        // This snapshot controls only whether a capacity candidate needs to be tracked. Whether a
         // capacity eviction is still required is recalculated after all health removals.
         let initially_over_capacity = initial_subnet_count > max_subnets;
-        let mut subnet_delegate_stake: Vec<(u32, u128)> = Vec::new();
-
-        if initially_over_capacity {
-            subnet_delegate_stake.reserve(initial_subnet_count as usize);
-        }
+        let mut removal_candidate: Option<(u32, u128)> = None;
 
         for (subnet_id, data) in &subnets {
             // --- Registration logic
@@ -699,8 +598,8 @@ impl<T: Config> Pallet<T> {
                         // --- Enactment Period
                         // - Check min nodes
                         // We don't check delegate stake here because users can continue to stake in this phase
-                        let active_nodes = TotalActiveSubnetNodes::<T>::get(subnet_id);
-                        if active_nodes < min_subnet_nodes {
+                        let admitted_nodes = TotalAdmittedSubnetNodes::<T>::get(subnet_id);
+                        if admitted_nodes < min_subnet_nodes {
                             if Self::try_do_remove_subnet(
                                 weight_meter,
                                 *subnet_id,
@@ -727,67 +626,17 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
 
-            // --- Pause logic
-            if data.state == SubnetState::Paused {
-                // Maximum-pause enforcement is intentionally global: it runs at general slot
-                // zero and is based on the global epoch in which this pause episode began.
-                if let Some(pause) = data.pause {
-                    if pause.started_global_epoch.saturating_add(max_pause_epochs) < epoch {
-                        let new_subnet_reputation = Self::decrease_rep(
-                            SubnetReputation::<T>::get(subnet_id),
-                            MaxPauseEpochsSubnetReputationFactor::<T>::get(),
-                            None,
-                        );
-                        SubnetReputation::<T>::insert(subnet_id, new_subnet_reputation);
-
-                        if new_subnet_reputation < min_reputation {
-                            // --- Remove
-                            if Self::try_do_remove_subnet(
-                                weight_meter,
-                                *subnet_id,
-                                SubnetRemovalReason::PauseExpired,
-                            ) == SubnetRemovalOutcome::Removed
-                            {
-                                current_subnet_count = current_subnet_count.saturating_sub(1);
-                            }
-                            continue;
-                        }
-                    }
-                }
-
-                // Pausing exempts a subnet from operational health checks, but must not shield a
-                // low-stake subnet from the network-wide excess-capacity eviction cohort.
-                if initially_over_capacity && can_remove_excess_subnet {
-                    subnet_delegate_stake.push((
-                        *subnet_id,
-                        TotalSubnetDelegateStakeBalance::<T>::get(subnet_id),
-                    ));
-                }
+            let current_subnet_epoch = Self::get_subnet_epoch_with_block_as_u32(*subnet_id, block);
+            if !Self::_is_subnet_active_and_live(data, current_subnet_epoch) {
                 continue;
             }
 
-            // On funding-removal epochs the snapshot is also the canonical live cohort. On other
-            // epochs resolve liveness directly for the remaining operational health checks.
-            let is_live = delegate_stake_removal_snapshot
-                .as_ref()
-                .map(|(snapshot, _)| snapshot.balances.contains_key(subnet_id))
-                .unwrap_or_else(|| {
-                    let current_subnet_epoch =
-                        Self::get_subnet_epoch_with_block_as_u32(*subnet_id, block);
-                    Self::_is_subnet_active_and_live(data, current_subnet_epoch)
-                });
-            if !is_live {
-                continue;
-            }
+            let subnet_delegate_stake_balance =
+                TotalSubnetDelegateStakeBalance::<T>::get(subnet_id);
 
-            let subnet_delegate_stake_balance = delegate_stake_removal_snapshot
-                .as_ref()
-                .and_then(|(snapshot, _)| snapshot.balances.get(subnet_id).copied())
-                .unwrap_or_else(|| TotalSubnetDelegateStakeBalance::<T>::get(subnet_id));
-
-            // Remove if below the requirement captured for this removal pass.
-            if let Some((_, minimum)) = &delegate_stake_removal_snapshot {
-                if subnet_delegate_stake_balance < *minimum {
+            // Equality satisfies the minimum; underfunding is checked only on removal epochs.
+            if let Some(minimum) = min_delegate_stake {
+                if subnet_delegate_stake_balance < minimum {
                     if Self::try_do_remove_subnet(
                         weight_meter,
                         *subnet_id,
@@ -830,54 +679,41 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
 
-            // Store delegate stake for possible excess removal
+            // Keep the first minimum in iteration order, matching the former stable sort's ties.
             if initially_over_capacity && can_remove_excess_subnet {
-                subnet_delegate_stake.push((*subnet_id, subnet_delegate_stake_balance));
+                if removal_candidate
+                    .is_none_or(|(_, lowest_stake)| subnet_delegate_stake_balance < lowest_stake)
+                {
+                    removal_candidate = Some((*subnet_id, subnet_delegate_stake_balance));
+                }
             }
         }
 
         // --- Excess subnet removal
         // We allow max+1 subnets to exist in the economy and every `x` epochs remove one
         // based on the delegate stake balance
-        let still_over_capacity = current_subnet_count > max_subnets;
-        if still_over_capacity && !subnet_delegate_stake.is_empty() && can_remove_excess_subnet {
-            subnet_delegate_stake.sort_by_key(|&(_, value)| value);
-
-            let subnet_id = subnet_delegate_stake[0].0.clone();
-            let _ = Self::try_do_remove_subnet(
-                weight_meter,
-                subnet_id,
-                SubnetRemovalReason::MaxSubnets,
-            );
+        let still_over_capacity =
+            current_subnet_count >= max_subnets.saturating_add(SUBNET_ROTATION_ALLOWANCE);
+        if still_over_capacity && can_remove_excess_subnet {
+            if let Some((subnet_id, _)) = removal_candidate {
+                let _ = Self::try_do_remove_subnet(
+                    weight_meter,
+                    subnet_id,
+                    SubnetRemovalReason::MaxSubnets,
+                );
+            }
         }
     }
 
-    pub fn elect_validator(subnet_id: u32, subnet_epoch: u32, block: u32) {
+    pub fn elect_validator(subnet_id: u32, subnet_epoch: u32) {
         // Redundant
         // If validator already chosen, then return
         if SubnetElectedValidator::<T>::contains_key(subnet_id, subnet_epoch) {
             return;
         }
-        // At most one round per subnet may await settlement. This keeps retry selection O(1),
-        // prevents an unbounded liability backlog, and still permits one validator identity to
-        // hold overlapping liabilities across different subnets.
-        if PendingConsensusRoundSettlementEpoch::<T>::contains_key(subnet_id) {
-            return;
-        }
 
         let pending_ids = Self::pending_subnet_node_removal_ids(subnet_id);
-        let (physical_slot_list, emergency_active, expired_emergency) =
-            Self::resolve_consensus_validator_ids_with_pending(
-                subnet_id,
-                subnet_epoch,
-                &pending_ids,
-            );
-
-        // Runtime queries use the same resolver without mutating state. Election is a state-changing
-        // lifecycle point, so it also performs the cleanup once an emergency set has expired.
-        if expired_emergency {
-            Self::finish_emergency_validator_set(subnet_id);
-        }
+        let physical_slot_list = Self::resolve_consensus_validator_ids(subnet_id);
 
         if physical_slot_list.is_empty() {
             return;
@@ -886,27 +722,28 @@ impl<T: Config> Pallet<T> {
         // Pending removal is a logical quarantine. Keep the physical canonical list intact so a
         // single random draw retains its original domain, then scan circularly for the first
         // healthy candidate. Physical deletion remains exclusively in metered cleanup paths.
-        let eligible_subnet_node_ids: Vec<u32> = physical_slot_list
+        let mut eligible_subnet_node_ids: Vec<u32> = physical_slot_list
             .iter()
             .copied()
             .filter(|subnet_node_id| !pending_ids.contains(subnet_node_id))
             .collect();
 
-        let Some(eligible_validator_identity_ids) = eligible_subnet_node_ids
+        // An unattributable node is ineligible; it must not suppress healthy candidates.
+        let eligible_validator_identity_ids: BTreeMap<u32, u32> = eligible_subnet_node_ids
             .iter()
-            .map(|subnet_node_id| {
+            .filter_map(|subnet_node_id| {
                 SubnetNodeValidatorId::<T>::get(subnet_id, *subnet_node_id)
                     .map(|validator_id| (*subnet_node_id, validator_id))
             })
-            .collect::<Option<BTreeMap<_, _>>>()
-        else {
-            // Do not persist a partially attributable candidate set. A later lifecycle pass can
-            // elect once the node-to-validator index is internally consistent again.
+            .collect();
+        eligible_subnet_node_ids
+            .retain(|node_id| eligible_validator_identity_ids.contains_key(node_id));
+        if eligible_subnet_node_ids.is_empty() {
             return;
-        };
+        }
 
         let Some(idx) = Self::get_bounded_random_index(
-            (subnet_id, subnet_epoch, block),
+            (subnet_id, subnet_epoch),
             physical_slot_list.len() as u32,
         ) else {
             return;
@@ -915,101 +752,41 @@ impl<T: Config> Pallet<T> {
         let subnet_node_id = (0..physical_slot_list.len()).find_map(|offset| {
             let candidate_index = (idx as usize).saturating_add(offset) % physical_slot_list.len();
             let subnet_node_id = physical_slot_list[candidate_index];
-            (!pending_ids.contains(&subnet_node_id)).then_some(subnet_node_id)
+            eligible_validator_identity_ids
+                .contains_key(&subnet_node_id)
+                .then_some(subnet_node_id)
         });
 
         if let Some(node_id) = subnet_node_id {
-            let policy = Self::consensus_policy_snapshot(subnet_id, subnet_epoch);
+            let policy = Self::consensus_policy_snapshot(subnet_id);
             let Some(validator_id) = eligible_validator_identity_ids.get(&node_id).copied() else {
                 return;
             };
             let validator_node_stake_balance = NodeSubnetStake::<T>::get(node_id, subnet_id);
-            let validator_delegate_stake_balance =
-                ValidatorDelegateStakeBalance::<T>::get(validator_id);
-            let emergency = if emergency_active {
-                let Some(data) = EmergencySubnetNodeElectionData::<T>::get(subnet_id) else {
-                    return;
-                };
-                Some(Self::emergency_consensus_snapshot(
-                    &data,
-                    eligible_subnet_node_ids.clone(),
-                ))
-            } else {
-                None
-            };
-
             let elected_round = ElectedConsensusRound {
                 validator_subnet_node_id: node_id,
                 validator_id,
-                emergency,
                 eligible_subnet_node_ids,
                 eligible_validator_identity_ids,
                 validator_node_stake_balance,
                 policy,
-                validator_delegate_stake_balance,
             };
 
-            let next_node_liability_count =
-                if Self::round_has_node_stake_slash_liability(&elected_round) {
-                    let Some(next_count) =
-                        NodeStakePendingSlashLiabilityCount::<T>::get(subnet_id, node_id)
-                            .checked_add(1)
-                    else {
-                        // Never create an election whose slash exposure cannot be represented.
-                        return;
-                    };
-                    Some(next_count)
-                } else {
-                    None
-                };
-
-            let next_pool_liability_count =
-                if Self::round_has_validator_delegate_stake_slash_liability(&elected_round) {
-                    let Some(next_count) =
-                        ValidatorDelegateStakePendingSlashLiabilityCount::<T>::get(validator_id)
-                            .checked_add(1)
-                    else {
-                        return;
-                    };
-                    Some(next_count)
-                } else {
-                    None
-                };
-
-            SubnetElectedValidator::<T>::insert(subnet_id, subnet_epoch, &elected_round);
-            ConsensusRoundSettlementStatus::<T>::insert(subnet_id, subnet_epoch, false);
-            PendingConsensusRoundSettlementEpoch::<T>::insert(subnet_id, subnet_epoch);
-            ConsensusRoundSettlementEmissionEpoch::<T>::insert(
+            let attestor_weights = Self::snapshot_consensus_attestor_weights(
                 subnet_id,
-                subnet_epoch,
-                Self::get_current_epoch_with_block_as_u32(block).saturating_add(1),
+                &elected_round.policy,
+                &elected_round.eligible_validator_identity_ids,
             );
 
-            let settlement_block = block.saturating_add(T::EpochLength::get());
-
-            // Direct node principal remains available until its round is settled. The snapshot
-            // fixes the amount exposed by this election; the lock prevents the owner from making
-            // that snapshot uncollectable before settlement.
-            if let Some(next_count) = next_node_liability_count {
-                NodeStakePendingSlashLiabilityCount::<T>::insert(subnet_id, node_id, next_count);
-                NodeStakeSlashLockUntil::<T>::mutate(subnet_id, node_id, |lock_until| {
-                    *lock_until = (*lock_until).max(settlement_block);
-                });
-            }
-
-            // An enabled round locks pool principal through its settlement block. Taking the
-            // maximum preserves every outstanding liability when one identity has overlapping
-            // rounds. Share-minting deposits are also rejected while this lock is active so a
-            // newcomer cannot inherit a historical slash.
-            if let Some(next_count) = next_pool_liability_count {
-                ValidatorDelegateStakePendingSlashLiabilityCount::<T>::insert(
-                    validator_id,
-                    next_count,
-                );
-                ValidatorDelegateStakeSlashLockUntil::<T>::mutate(validator_id, |lock_until| {
-                    *lock_until = (*lock_until).max(settlement_block);
-                });
-            }
+            SubnetElectedValidator::<T>::insert(subnet_id, subnet_epoch, &elected_round);
+            SubnetConsensusAttestorWeights::<T>::insert(subnet_id, subnet_epoch, attestor_weights);
+            ConsensusRoundSettlementStatus::<T>::insert(subnet_id, subnet_epoch, false);
+            Self::deposit_event(Event::ConsensusValidatorElected {
+                subnet_id,
+                subnet_epoch,
+                subnet_node_id: node_id,
+                validator_id,
+            });
         }
     }
 }

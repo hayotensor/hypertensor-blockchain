@@ -17,15 +17,10 @@ use crate::*;
 use frame_support::pallet_prelude::Pays;
 use frame_support::pallet_prelude::Weight;
 use frame_support::pallet_prelude::{DispatchError, DispatchResultWithPostInfo};
-use frame_support::storage::{with_transaction, TransactionOutcome};
 use sp_runtime::ArithmeticError;
 
 const MIN_VALIDATOR_REWARD_MULTIPLIER: f64 = 0.0;
 const MAX_REWARD_MULTIPLIER: f64 = 1.0;
-const NO_SNAPSHOTTED_VALIDATOR_DELEGATE_STAKE: u128 = 0;
-const DISABLED_VALIDATOR_DELEGATE_SLASH_THRESHOLD: u128 = 0;
-const DISABLED_VALIDATOR_DELEGATE_SLASH_PERCENTAGE: u128 = 0;
-const DISABLED_VALIDATOR_DELEGATE_SLASH_MAXIMUM: u128 = 0;
 
 impl<T: Config> Pallet<T> {
     pub(crate) fn canonicalize_consensus_data_entries(
@@ -72,7 +67,8 @@ impl<T: Config> Pallet<T> {
                 !pending_ids.contains(&entry.subnet_node_id)
                     && SubnetNodesData::<T>::try_get(subnet_id, entry.subnet_node_id)
                         .map(|subnet_node| {
-                            subnet_node.has_classification(&SubnetNodeClass::Included, subnet_epoch)
+                            subnet_node
+                                .has_classification(&SubnetNodeClass::Probation, subnet_epoch)
                         })
                         .unwrap_or(false)
             })
@@ -87,55 +83,30 @@ impl<T: Config> Pallet<T> {
         validator_ids
     }
 
+    /// Calculate final voting weights from the inputs selected by election.
     pub(crate) fn snapshot_consensus_attestor_weights(
         subnet_id: u32,
-        subnet_epoch: u32,
-        validator_ids: &[u32],
-    ) -> Result<ConsensusAttestorWeightSnapshot, Error<T>> {
-        let elected_round = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch);
-        let policy = match elected_round.as_ref() {
-            Some(round) => round.policy,
-            None => {
-                #[cfg(test)]
-                {
-                    Self::consensus_policy_snapshot(subnet_id, subnet_epoch)
-                }
-                #[cfg(not(test))]
-                {
-                    return Err(Error::<T>::NoElectedValidator);
-                }
-            }
-        };
+        policy: &ConsensusPolicySnapshot,
+        validator_identity_ids: &BTreeMap<u32, u32>,
+    ) -> ConsensusAttestorWeightSnapshot {
         let mut validator_nodes: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-
-        for subnet_node_id in validator_ids {
-            let validator_id = if let Some(round) = elected_round.as_ref() {
-                round
-                    .eligible_validator_identity_ids
-                    .get(subnet_node_id)
-                    .copied()
-                    .ok_or(Error::<T>::InvalidSubnetNodeId)?
-            } else {
-                #[cfg(test)]
-                {
-                    SubnetNodeValidatorId::<T>::get(subnet_id, *subnet_node_id)
-                        .ok_or(Error::<T>::InvalidSubnetNodeId)?
-                }
-                #[cfg(not(test))]
-                {
-                    return Err(Error::<T>::NoElectedValidator);
-                }
-            };
+        for (subnet_node_id, validator_id) in validator_identity_ids {
             validator_nodes
-                .entry(validator_id)
+                .entry(*validator_id)
                 .or_default()
                 .push(*subnet_node_id);
         }
 
         let mut weights = BTreeMap::new();
-        let mut total_weight = 0u128;
+        // A snapshot can contain several u128 balances. Accumulate them at full width rather
+        // than rejecting an election when their sum cannot be stored directly as a u128.
+        // Node IDs are u32, so even the entire key space sums to less than 2^160.
+        let mut total_weight = U256::zero();
         let node_count_decay = policy.consensus_validator_node_count_decay;
         let percentage_factor = Self::percentage_factor_as_u128();
+        let penalty_exponent = Self::get_percent_as_f64(
+            percentage_factor.saturating_sub(node_count_decay.min(percentage_factor)),
+        );
 
         for (validator_id, subnet_node_ids) in validator_nodes {
             let validator_delegate_stake = ValidatorDelegateStakeBalance::<T>::get(validator_id);
@@ -146,22 +117,23 @@ impl<T: Config> Pallet<T> {
                 .map(|subnet_nodes| subnet_nodes.len() as u128)
                 .unwrap_or(snapshotted_node_count)
                 .max(snapshotted_node_count);
+            // Compute only for the first positive allocation, then reuse across this validator's nodes.
+            let mut decay_divisor = None;
 
             for subnet_node_id in subnet_node_ids {
                 let allocation = validator_node_weights
                     .get(&(subnet_id, subnet_node_id))
                     .copied()
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                    .min(percentage_factor);
                 let allocated_weight = Self::percent_mul(validator_delegate_stake, allocation);
 
                 let node_weight = if allocated_weight > 0
                     && node_count > 1
                     && node_count_decay < percentage_factor
                 {
-                    let penalty_exponent = Self::get_percent_as_f64(
-                        percentage_factor.saturating_sub(node_count_decay.min(percentage_factor)),
-                    );
-                    let divisor = Self::pow(node_count as f64, penalty_exponent);
+                    let divisor = *decay_divisor
+                        .get_or_insert_with(|| Self::pow(node_count as f64, penalty_exponent));
 
                     if divisor.is_finite() && divisor > 0.0 {
                         let decayed_weight = allocated_weight as f64 / divisor;
@@ -177,9 +149,7 @@ impl<T: Config> Pallet<T> {
                     allocated_weight
                 };
 
-                total_weight = total_weight
-                    .checked_add(node_weight)
-                    .ok_or(Error::<T>::AttestorWeightOverflow)?;
+                total_weight += U256::from(node_weight);
                 weights.insert(subnet_node_id, node_weight);
             }
         }
@@ -188,16 +158,35 @@ impl<T: Config> Pallet<T> {
             .consensus_validator_stake_weight_power
             .min(percentage_factor);
 
-        // Preserve the existing integer weights exactly when stake-weight diminishing is disabled.
-        if stake_weight_power == percentage_factor || total_weight == 0 {
-            return Ok(ConsensusAttestorWeightSnapshot {
+        // Preserve representable raw weights exactly. If the aggregate exceeds u128, rescale
+        // every weight by the same fraction using a full-width product. Rounding down ensures
+        // that the stored sum fits and remains exactly the sum of the stored node weights.
+        if stake_weight_power == percentage_factor || total_weight.is_zero() {
+            let maximum = U256::from(u128::MAX);
+            let total_weight = if total_weight > maximum {
+                let mut normalized_total = 0u128;
+                for node_weight in weights.values_mut() {
+                    *node_weight = (U256::from(*node_weight) * maximum / total_weight).as_u128();
+                    normalized_total += *node_weight;
+                }
+                normalized_total
+            } else {
+                total_weight.as_u128()
+            };
+            return ConsensusAttestorWeightSnapshot {
                 weights,
                 total_weight,
-            });
+            };
         }
 
         let exponent = Self::get_percent_as_f64(stake_weight_power);
-        let raw_total_weight = total_weight as f64;
+        let raw_total_weight = if total_weight <= U256::from(u128::MAX) {
+            total_weight.as_u128() as f64
+        } else {
+            // Diminishing power can use raw totals wider than u128. At most 2^32 finite
+            // u128 inputs also have a finite, positive f64 sum.
+            weights.values().map(|weight| *weight as f64).sum()
+        };
         let mut powered_total_weight = 0u128;
 
         for node_weight in weights.values_mut() {
@@ -210,16 +199,42 @@ impl<T: Config> Pallet<T> {
                 Self::get_f64_as_percentage(Self::pow(normalized_weight, exponent))
                     .min(percentage_factor);
 
-            powered_total_weight = powered_total_weight
-                .checked_add(powered_weight)
-                .ok_or(Error::<T>::AttestorWeightOverflow)?;
+            // Each transformed weight is at most Q18 and there are at most 2^32 node IDs,
+            // so their aggregate fits in u128 without a fallible arithmetic branch.
+            powered_total_weight += powered_weight;
             *node_weight = powered_weight;
         }
 
-        Ok(ConsensusAttestorWeightSnapshot {
+        ConsensusAttestorWeightSnapshot {
             weights,
             total_weight: powered_total_weight,
-        })
+        }
+    }
+
+    /// Validate the complete election snapshot without consulting mutable stake or membership.
+    pub(crate) fn validate_consensus_attestor_weight_snapshot(
+        round: &ElectedConsensusRound,
+        snapshot: &ConsensusAttestorWeightSnapshot,
+    ) -> Result<(), Error<T>> {
+        let invalid = || Error::<T>::InvalidConsensusAttestorWeightSnapshot;
+        ensure!(
+            snapshot.weights.len() == round.eligible_subnet_node_ids.len()
+                && snapshot.weights.len() == round.eligible_validator_identity_ids.len(),
+            invalid()
+        );
+        let mut seen = BTreeSet::new();
+        let mut total = 0u128;
+        for node_id in &round.eligible_subnet_node_ids {
+            ensure!(
+                seen.insert(*node_id)
+                    && round.eligible_validator_identity_ids.contains_key(node_id),
+                invalid()
+            );
+            let weight = snapshot.weights.get(node_id).ok_or_else(invalid)?;
+            total = total.checked_add(*weight).ok_or_else(invalid)?;
+        }
+        ensure!(total == snapshot.total_weight, invalid());
+        Ok(())
     }
 
     /// Proposes attestation and submits consensus data for a subnet epoch.
@@ -235,7 +250,7 @@ impl<T: Config> Pallet<T> {
     /// * `hotkey` - The hotkey of the elected validator submitting the consensus data.
     /// * `data` - A vector of consensus data containing scores for each peer in the subnet.
     ///   Duplicates based on `subnet_node_id` are collapsed to the lowest submitted score,
-    ///   and only peers with `Included` classification are retained.
+    ///   and only Probation and Active peers are retained.
     /// * `prioritize_queue_node_id` - Optional node ID from the registration queue to move
     ///   to the front of the queue. The node must exist in the queue or this parameter is ignored.
     /// * `remove_queue_node_id` - Optional node ID from the registration queue to remove.
@@ -256,9 +271,10 @@ impl<T: Config> Pallet<T> {
     /// 2. Verifies the caller is the elected validator for this epoch
     /// 3. Ensures consensus has not already been submitted for this epoch
     /// 4. Qualifies the consensus data by:
-    ///    - Filtering out non-Included peers
+    ///    - Filtering out Queued peers
     ///    - Collapsing duplicate subnet node IDs to the lowest submitted score
     ///    - Validating scores don't overflow when summed
+    ///    - Rejecting any node whose normalized Q18 score exceeds the network cap
     /// 5. Validates queue operations (prioritize/remove) if specified
     /// 6. Stores the consensus submission with the proposer's automatic attestation
     ///
@@ -268,6 +284,7 @@ impl<T: Config> Pallet<T> {
     /// * `InvalidValidator` - The caller's hotkey doesn't match the elected validator
     /// * `SubnetRewardsAlreadySubmitted` - Consensus has already been submitted for this epoch
     /// * `ScoreOverflow` - The sum of all scores would overflow u128
+    /// * `MaxSubnetNodeConsensusWeightExceeded` - A normalized node score exceeds the cap
     ///
     /// # Returns
     ///
@@ -296,6 +313,10 @@ impl<T: Config> Pallet<T> {
         // --- Ensure validator was elected
         let elected_round = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch)
             .ok_or(Error::<T>::NoElectedValidator)?;
+        ensure!(
+            !Self::consensus_round_precedes_network_resume(subnet_id, subnet_epoch),
+            Error::<T>::ConsensusRoundCancelled
+        );
         let validator_subnet_node_id = elected_round.validator_subnet_node_id;
         let policy = elected_round.policy;
 
@@ -311,7 +332,7 @@ impl<T: Config> Pallet<T> {
         // cleanup. It must not create a proposal or receive the fee waiver for normal consensus
         // work.
         if pending_ids.contains(&validator_subnet_node_id) {
-            let _ = Self::finalize_pending_subnet_node_removal(subnet_id, validator_subnet_node_id);
+            let _ = Self::finalize_pending_subnet_node_removal(subnet_id, validator_subnet_node_id)?;
             return Ok(Pays::Yes.into());
         }
 
@@ -338,14 +359,24 @@ impl<T: Config> Pallet<T> {
         // --- Qualify the data
         //
 
-        // Remove queue classified entries, collapse duplicate node IDs to the lowest score,
+        // Remove Queued entries, collapse duplicate node IDs to the lowest score,
         // and ensure the canonical score sum does not overflow.
-        let (data, _) = Self::canonicalize_consensus_data_for_submission(
+        let (data, weight_sum) = Self::canonicalize_consensus_data_for_submission(
             subnet_id,
             subnet_epoch,
             data,
             &pending_ids,
         )?;
+
+        // Check the final score vector: discarded or duplicate entries must not dilute a
+        // node's weight. The largest score also has the largest normalized weight, so one
+        // Q18 division suffices. percent_div uses U256 intermediates and rounds down, just
+        // like reward normalization; empty and all-zero vectors have zero weight.
+        let max_score = data.iter().map(|entry| entry.score).max().unwrap_or(0);
+        ensure!(
+            Self::percent_div(max_score, weight_sum) <= MaxSubnetNodeConsensusWeight::<T>::get(),
+            Error::<T>::MaxSubnetNodeConsensusWeightExceeded
+        );
 
         let block: u32 = Self::get_current_block_as_u32();
         let attests: BTreeMap<u32, AttestEntry<T>> = BTreeMap::from([(
@@ -358,16 +389,13 @@ impl<T: Config> Pallet<T> {
             },
         )]);
 
-        // --- Get all (activated) Idle + consensus-eligible nodes
-        // We get this here instead of in the rewards distribution to handle block weight more efficiently
-        // during block steps (on_initialize). As well, we get this here to define the point of which
-        // nodes are eligible for rewards. If a node were to remove itself after attesting, and is here
-        // when the validator submit their data, this will enable the node to still get rewarded for contributing
-        // to the subnet's consensus even if they leave -- versus calling this in the rewards distribution
-        // where the node would have already been removed even if they contributed to the subnet's consensus.
-        let subnet_nodes: Vec<ConsensusSubnetNode> = Self::get_active_classified_subnet_nodes(
+        // Snapshot admitted Probation and Active nodes for scoring and historical settlement.
+        // Capturing membership here avoids a live node scan during on_initialize. The historical
+        // classification determines settlement: Probation can progress but earns no node rewards;
+        // Active can receive rewards for its contribution even if it leaves before settlement.
+        let subnet_nodes: Vec<ConsensusSubnetNode> = Self::get_admitted_classified_subnet_nodes(
             subnet_id,
-            &SubnetNodeClass::Idle,
+            &SubnetNodeClass::Probation,
             subnet_epoch,
         )
         .iter()
@@ -382,7 +410,7 @@ impl<T: Config> Pallet<T> {
         //
         // The elected round is the immutable source of membership and validator identity. Proposal
         // may only subtract nodes that are currently quarantined; it must not re-resolve a live
-        // regular or emergency set and silently change the round being attested.
+        // candidate set and silently change the round being attested.
         let validator_ids: Vec<u32> = elected_round
             .eligible_subnet_node_ids
             .iter()
@@ -400,14 +428,11 @@ impl<T: Config> Pallet<T> {
                     .ok_or(Error::<T>::InvalidSubnetNodeId)
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let emergency_snapshot = elected_round.emergency.as_ref().map(|snapshot| {
-            let mut filtered_snapshot = snapshot.clone();
-            filtered_snapshot
-                .subnet_node_ids
-                .retain(|subnet_node_id| validator_identity_ids.contains_key(subnet_node_id));
-            filtered_snapshot
-        });
-
+        let eligible_validator_identity_count = validator_identity_ids
+            .values()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .len() as u32;
         // Quarantined registrations are logically absent from the queue. Ignore stale requests
         // naming them even if an inconsistent queue copy still contains the physical record.
         if prioritize_queue_node_id
@@ -423,19 +448,23 @@ impl<T: Config> Pallet<T> {
             remove_queue_node_id = None;
         }
 
-        if emergency_snapshot.is_some()
-            && (prioritize_queue_node_id.is_some() || remove_queue_node_id.is_some())
-        {
-            return Err(Error::<T>::EmergencyQueueMutationNotAllowed.into());
-        }
-
+        // Voting power is fixed before the election block's extrinsics. Quarantine only
+        // subtracts proposal members; it never recalculates the remaining nodes' weights.
         let attestor_weight_snapshot =
-            Self::snapshot_consensus_attestor_weights(subnet_id, subnet_epoch, &validator_ids)?;
+            SubnetConsensusAttestorWeights::<T>::get(subnet_id, subnet_epoch)
+                .ok_or(Error::<T>::InvalidConsensusAttestorWeightSnapshot)?;
+        Self::validate_consensus_attestor_weight_snapshot(
+            &elected_round,
+            &attestor_weight_snapshot,
+        )?;
 
         // Check if validator sent through queue priority or removal node IDs
         if prioritize_queue_node_id.is_some() || remove_queue_node_id.is_some() {
             let queue = SubnetNodeQueue::<T>::get(subnet_id);
             let immunity_epochs = policy.queue_immunity_epochs;
+            // The resume guard above guarantees no completed pause has occurred since this
+            // election. Pin immunity to its slot so it cannot expire ahead of queue admission.
+            let queue_epoch = Self::queue_epoch_at_subnet_slot(subnet_id, subnet_epoch);
 
             let mut prioritize_exists = prioritize_queue_node_id.is_none();
             let mut remove_allowed = remove_queue_node_id.is_none(); // Rename for clarity
@@ -454,7 +483,7 @@ impl<T: Config> Pallet<T> {
                         remove_allowed = Self::has_epoch_period_elapsed(
                             node.classification.start_epoch,
                             immunity_epochs,
-                            subnet_epoch,
+                            queue_epoch,
                         );
                     }
                 }
@@ -497,7 +526,8 @@ impl<T: Config> Pallet<T> {
             remove_queue_node_id: remove_queue_node_id,
             data: data,
             args: None,
-            emergency: emergency_snapshot,
+            weight_sum,
+            eligible_validator_identity_count,
         };
 
         // --- Store the data
@@ -516,11 +546,6 @@ impl<T: Config> Pallet<T> {
                 attest_data,
             );
         }
-        SubnetConsensusAttestorWeights::<T>::insert(
-            subnet_id,
-            subnet_epoch,
-            attestor_weight_snapshot,
-        );
 
         Self::deposit_event(Event::ValidatorSubmission {
             subnet_id: subnet_id,
@@ -544,13 +569,13 @@ impl<T: Config> Pallet<T> {
 
         // Pending nodes can authenticate this call only to complete their own removal. They do not
         // attest, write opaque attestation data, emit an attestation event, or receive a fee waiver.
-        if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id) {
+        if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id)? {
             return Ok(Pays::Yes.into());
         }
 
         // --- Ensure node classified to attest
         ensure!(
-            subnet_node.has_classification(&SubnetNodeClass::Validator, subnet_epoch),
+            subnet_node.has_classification(&SubnetNodeClass::Active, subnet_epoch),
             Error::<T>::InvalidSubnetNodeClassification
         );
 
@@ -567,6 +592,10 @@ impl<T: Config> Pallet<T> {
         let policy = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch)
             .ok_or(Error::<T>::NoElectedValidator)?
             .policy;
+        ensure!(
+            !Self::consensus_round_precedes_network_resume(subnet_id, subnet_epoch),
+            Error::<T>::ConsensusRoundCancelled
+        );
 
         let block: u32 = Self::get_current_block_as_u32();
 
@@ -580,7 +609,7 @@ impl<T: Config> Pallet<T> {
                     .ok_or(Error::<T>::InvalidSubnetConsensusSubmission)?;
 
                 // Ensure they are in the validator list and are eligible to attest
-                // Only validator classified nodes can attest
+                // Only Active nodes can attest
                 //
                 // See `do_propose_attestation` for the logic of how the validator set is determined as the
                 // official point of truth.
@@ -690,7 +719,11 @@ impl<T: Config> Pallet<T> {
             MAX_REWARD_MULTIPLIER,
             policy.attestor_reward_exponent as f64,
         ))
-        .clamp(0, Self::percentage_factor_as_u128())
+        // Float conversion must not put an attestation below the exact integer fallback.
+        .clamp(
+            policy.attestor_min_reward_factor,
+            Self::percentage_factor_as_u128(),
+        )
     }
 
     /// Return the validators reward that submitted data on the previous epoch
@@ -726,7 +759,7 @@ impl<T: Config> Pallet<T> {
     /// * `min_attestation_percentage` - The selected consensus-failure threshold
     /// * `validator_non_consensus_reputation_factor`: Resolved subnet node factor for this epoch
     /// * `identity_reputation_shortfall`: Precomputed distinct-identity rejection severity
-    pub fn slash_validator(
+    pub fn slash_subnet_node(
         subnet_id: u32,
         subnet_node_id: u32,
         attestation_percentage: u128,
@@ -735,7 +768,7 @@ impl<T: Config> Pallet<T> {
         validator_non_consensus_reputation_factor: u128,
         identity_reputation_shortfall: Option<u128>,
     ) -> Weight {
-        Self::slash_validator_with_policy(
+        Self::slash_subnet_node_with_policy(
             subnet_id,
             subnet_node_id,
             attestation_percentage,
@@ -748,7 +781,7 @@ impl<T: Config> Pallet<T> {
         )
     }
 
-    pub fn slash_validator_with_policy(
+    pub fn slash_subnet_node_with_policy(
         subnet_id: u32,
         subnet_node_id: u32,
         attestation_percentage: u128,
@@ -759,12 +792,10 @@ impl<T: Config> Pallet<T> {
         base_slash_percentage: u128,
         max_slash_amount: u128,
     ) -> Weight {
-        // This compatibility helper has no historical round object. Snapshot the live position at
-        // invocation so it retains the same semantics while the round-aware path uses election
-        // state supplied by its caller.
+        // Direct calls use current node principal; round settlement supplies its election snapshot.
         let snapshotted_validator_node_stake_balance =
             NodeSubnetStake::<T>::get(subnet_node_id, subnet_id);
-        Self::slash_validator_for_round_with_policy(
+        Self::slash_subnet_node_for_round_with_policy(
             subnet_id,
             subnet_node_id,
             attestation_percentage,
@@ -775,21 +806,15 @@ impl<T: Config> Pallet<T> {
             base_slash_percentage,
             max_slash_amount,
             snapshotted_validator_node_stake_balance,
-            attestation_percentage,
-            NO_SNAPSHOTTED_VALIDATOR_DELEGATE_STAKE,
-            DISABLED_VALIDATOR_DELEGATE_SLASH_THRESHOLD,
-            DISABLED_VALIDATOR_DELEGATE_SLASH_PERCENTAGE,
-            DISABLED_VALIDATOR_DELEGATE_SLASH_MAXIMUM,
         )
-        .0
     }
 
     /// Apply snapshotted economic policy and reputation penalties to a submitted round.
     /// Direct node-stake severity uses the selected consensus-failure ratio against election-time
-    /// principal, while delegate-pool severity always uses the stake-weighted attestation ratio.
+    /// principal. Each node's direct stake is independent of its validator identity's other nodes.
     /// Proposer node reputation uses only the caller-provided distinct-identity support and
     /// strong-rejection shortfall.
-    pub fn slash_validator_for_round_with_policy(
+    pub fn slash_subnet_node_for_round_with_policy(
         subnet_id: u32,
         subnet_node_id: u32,
         attestation_percentage: u128,
@@ -800,12 +825,7 @@ impl<T: Config> Pallet<T> {
         base_slash_percentage: u128,
         max_slash_amount: u128,
         snapshotted_validator_node_stake_balance: u128,
-        stake_attestation_percentage: u128,
-        snapshotted_validator_delegate_stake_balance: u128,
-        validator_delegate_stake_slash_threshold: u128,
-        base_validator_delegate_stake_slash_percentage: u128,
-        max_validator_delegate_stake_slash_amount: u128,
-    ) -> (Weight, bool) {
+    ) -> Weight {
         let mut weight = Weight::zero();
         let db_weight = T::DbWeight::get();
 
@@ -817,8 +837,8 @@ impl<T: Config> Pallet<T> {
             });
         let economic_consensus_failed = attestation_percentage < min_attestation_percentage;
 
-        let validator_exists = if economic_consensus_failed {
-            let (slash_result, slash_weight) = Self::apply_validator_economic_slashes(
+        if economic_consensus_failed {
+            let (_, slash_weight) = Self::apply_subnet_node_slash(
                 subnet_id,
                 subnet_node_id,
                 attestation_percentage,
@@ -826,22 +846,10 @@ impl<T: Config> Pallet<T> {
                 base_slash_percentage,
                 max_slash_amount,
                 snapshotted_validator_node_stake_balance,
-                stake_attestation_percentage,
-                snapshotted_validator_delegate_stake_balance,
-                validator_delegate_stake_slash_threshold,
-                base_validator_delegate_stake_slash_percentage,
-                max_validator_delegate_stake_slash_amount,
             );
             weight = weight.saturating_add(slash_weight);
-            let Ok((validator_id, _, _)) = slash_result else {
-                // No reputation or quarantine side effect may be retained while this economic
-                // settlement remains pending. A later retry must observe the same round inputs.
-                return (weight, false);
-            };
-            validator_id.is_some()
-        } else if proposer_node_reputation_shortfall.is_some() {
-            // Preserve the canonical validator-node relationship check that gates quarantine in
-            // the economic-failure branch.
+        }
+        let validator_exists = if proposer_node_reputation_shortfall.is_some() {
             weight = weight.saturating_add(db_weight.reads(1));
             SubnetNodeValidatorId::<T>::contains_key(subnet_id, subnet_node_id)
         } else {
@@ -851,23 +859,24 @@ impl<T: Config> Pallet<T> {
         let reputation = if let Some(identity_shortfall) = proposer_node_reputation_shortfall {
             weight = weight.saturating_add(db_weight.reads(1));
             SubnetNodeReputation::<T>::get(subnet_id, subnet_node_id).map(|rep| {
-                let new_reputation = Self::decrease_and_return_node_reputation(
-                    subnet_id,
-                    subnet_node_id,
+                let new_reputation = Self::decrease_rep(
                     rep,
                     validator_non_consensus_reputation_factor,
                     Some(identity_shortfall),
                 );
-                // try_mutate_exists, plus the NodeReputationUpdate event's System event storage
-                // accesses. The explicit `get` read is metered above even when no entry exists.
-                weight = weight.saturating_add(db_weight.reads_writes(5, 3));
+                weight = weight.saturating_add(Self::persist_node_reputation_change(
+                    subnet_id,
+                    subnet_node_id,
+                    rep,
+                    new_reputation,
+                ));
                 new_reputation
             })
         } else {
             None
         };
 
-        // Quarantine a validator-class subnet node below the minimum reputation. Physical
+        // Quarantine an Active-class subnet node below the minimum reputation. Physical
         // deletion is reserved for an assigned subnet slot with spare hook weight or an
         // authenticated node-specific call.
         // Callers that need the proposer to receive a subsequent attestor-role decrease pass a
@@ -875,234 +884,69 @@ impl<T: Config> Pallet<T> {
         if let (true, Some(reputation)) = (validator_exists, reputation) {
             if reputation < min_subnet_node_reputation {
                 let (pending_weight, _) =
-                    Self::persist_pending_active_node_removal(subnet_id, subnet_node_id);
+                    Self::persist_pending_admitted_node_removal(subnet_id, subnet_node_id);
                 weight = weight.saturating_add(pending_weight);
             }
         }
 
-        (weight, true)
+        weight
     }
 
-    /// Apply only economic losses. Missing proposals call this directly so their existing
-    /// absence-reputation penalties are not duplicated by the submitted-round path above.
-    pub(crate) fn apply_validator_economic_slashes(
+    /// Slash only this subnet node's direct stake using its election-time principal.
+    /// A failed deduction rolls back and queues only the financial penalty. Reserved direct
+    /// stake remains available to that retry while consensus and reputation processing continue.
+    pub(crate) fn apply_subnet_node_slash(
         subnet_id: u32,
         subnet_node_id: u32,
-        node_attestation_percentage: u128,
-        node_slash_threshold: u128,
+        attestation_percentage: u128,
+        slash_threshold: u128,
         base_slash_percentage: u128,
         max_slash_amount: u128,
-        snapshotted_validator_node_stake_balance: u128,
-        stake_attestation_percentage: u128,
-        snapshotted_validator_delegate_stake_balance: u128,
-        validator_delegate_stake_slash_threshold: u128,
-        base_validator_delegate_stake_slash_percentage: u128,
-        max_validator_delegate_stake_slash_amount: u128,
-    ) -> (Result<(Option<u32>, u128, u128), DispatchError>, Weight) {
-        let mut weight = Weight::zero();
+        snapshotted_node_stake_balance: u128,
+    ) -> (u128, Weight) {
         let db_weight = T::DbWeight::get();
-
-        // A round owns one combined economic decision. Keep the direct-node and shared-pool
-        // mutations in the same storage transaction so a later pool-accounting failure cannot
-        // retain the node loss and then apply it again when the still-pending round retries.
-        let slash_result = with_transaction::<(Option<u32>, u128, u128), DispatchError, _>(|| {
-            let result = (|| -> Result<(Option<u32>, u128, u128), DispatchError> {
-                let node_stake_amount = if node_attestation_percentage < node_slash_threshold {
-                    let attestation_delta = Self::percentage_factor_as_u128().saturating_sub(
-                        Self::percent_div(node_attestation_percentage, node_slash_threshold)
-                            .min(Self::percentage_factor_as_u128()),
-                    );
-                    let account_subnet_stake = NodeSubnetStake::<T>::get(subnet_node_id, subnet_id);
-                    weight = weight.saturating_add(db_weight.reads(1));
-                    let amount = Self::get_slash_amount_with_policy(
-                        snapshotted_validator_node_stake_balance,
-                        attestation_delta,
-                        base_slash_percentage,
-                        max_slash_amount,
-                    )
-                    // A prior overlapping slash may have reduced the live position. Never
-                    // collect more than remains, but reject an inconsistent aggregate.
-                    .min(account_subnet_stake);
-
-                    if amount > 0 {
-                        weight = weight.saturating_add(db_weight.reads(3));
-                        Self::decrease_node_stake(subnet_node_id, subnet_id, amount)?;
-                        weight = weight.saturating_add(db_weight.writes(3));
-                    }
-                    amount
-                } else {
-                    0
-                };
-
-                // Resolve the identity before reputation processing can remove the node.
-                let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id);
-                weight = weight.saturating_add(db_weight.reads(1));
-
-                // A live election snapshots both this retained mapping and the validator pool's
-                // exposed principal. If slash policy was enabled for a non-empty snapshot, losing
-                // the mapping makes it impossible to identify the pool that owns the liability.
-                // Fail closed rather than committing only the direct-node loss and releasing the
-                // round's identity-wide lock.
-                let validator_pool_mapping_required = snapshotted_validator_delegate_stake_balance
-                    > 0
-                    && validator_delegate_stake_slash_threshold > 0
-                    && base_validator_delegate_stake_slash_percentage > 0
-                    && max_validator_delegate_stake_slash_amount > 0
-                    && stake_attestation_percentage < validator_delegate_stake_slash_threshold;
-                if validator_pool_mapping_required && validator_id.is_none() {
-                    return Err(Error::<T>::InvalidValidator.into());
-                }
-
-                let validator_delegate_stake_amount = if let Some(validator_id) = validator_id {
-                    if base_validator_delegate_stake_slash_percentage > 0
-                        && max_validator_delegate_stake_slash_amount > 0
-                        && stake_attestation_percentage < validator_delegate_stake_slash_threshold
-                    {
-                        let current_pool_balance =
-                            ValidatorDelegateStakeBalance::<T>::get(validator_id);
-                        let current_pool_shares =
-                            ValidatorDelegateStakeShares::<T>::get(validator_id);
-                        let current_circulating_shares =
-                            ValidatorDelegateStakeCirculatingShares::<T>::get(validator_id);
-                        let total_validator_delegate_stake =
-                            TotalValidatorDelegateStakeBalance::<T>::get();
-                        weight = weight.saturating_add(db_weight.reads(4));
-                        let amount = Self::get_validator_delegate_stake_slash_amount(
-                            snapshotted_validator_delegate_stake_balance,
-                            current_pool_balance,
-                            stake_attestation_percentage,
-                            validator_delegate_stake_slash_threshold,
-                            base_validator_delegate_stake_slash_percentage,
-                            max_validator_delegate_stake_slash_amount,
-                        );
-
-                        // An active slash decision must prove the pool shape even when its
-                        // proportional loss rounds to zero or an overlapping round already reduced
-                        // it to the valid empty state. Otherwise malformed shares could be blessed
-                        // as settled simply because this particular loss had sub-unit precision.
-                        Self::validate_delegate_pool_accounting(
-                            current_pool_shares,
-                            current_pool_balance,
-                            current_circulating_shares,
-                        )?;
-
-                        if amount > 0 {
-                            let next_pool_balance = current_pool_balance
-                                .checked_sub(amount)
-                                .ok_or(ArithmeticError::Underflow)?;
-                            let next_total = total_validator_delegate_stake
-                                .checked_sub(amount)
-                                .ok_or(ArithmeticError::Underflow)?;
-
-                            if next_pool_balance == 0 {
-                                let old_generation =
-                                    ValidatorDelegatePoolGeneration::<T>::get(validator_id);
-                                weight = weight.saturating_add(db_weight.reads(1));
-                                let new_generation = old_generation
-                                    .checked_add(1)
-                                    .ok_or(ArithmeticError::Overflow)?;
-                                ValidatorDelegateStakeBalance::<T>::remove(validator_id);
-                                ValidatorDelegateStakeShares::<T>::remove(validator_id);
-                                ValidatorDelegateStakeCirculatingShares::<T>::remove(validator_id);
-                                ValidatorDelegatePoolGeneration::<T>::insert(
-                                    validator_id,
-                                    new_generation,
-                                );
-                                TotalValidatorDelegateStakeBalance::<T>::put(next_total);
-                                weight = weight.saturating_add(db_weight.writes(5));
-                                Self::deposit_event(Event::ValidatorDelegatePoolReset {
-                                    validator_id,
-                                    old_generation,
-                                    new_generation,
-                                    invalidated_shares: current_circulating_shares,
-                                });
-                                // System::Number | System::ExecutionPhase | System::EventCount |
-                                // System::Events
-                                weight = weight.saturating_add(db_weight.reads_writes(4, 2));
-                            } else {
-                                ValidatorDelegateStakeBalance::<T>::insert(
-                                    validator_id,
-                                    next_pool_balance,
-                                );
-                                TotalValidatorDelegateStakeBalance::<T>::put(next_total);
-                                weight = weight.saturating_add(db_weight.writes(2));
-                            }
-                        }
-                        amount
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                };
-
-                if let Some(validator_id) = validator_id {
-                    // Every successful economic decision produces one combined audit event,
-                    // including launch-safe rounds whose delegate-pool loss is zero.
-                    Self::deposit_event(Event::ValidatorSlashApplied {
-                        subnet_id,
-                        validator_id,
-                        subnet_node_id,
-                        attestation_percentage: stake_attestation_percentage,
-                        node_stake_amount,
-                        validator_delegate_stake_amount,
-                    });
-                    // System::Number | System::ExecutionPhase | System::EventCount | System::Events
-                    weight = weight.saturating_add(db_weight.reads_writes(4, 2));
-                }
-
-                Ok((
-                    validator_id,
-                    node_stake_amount,
-                    validator_delegate_stake_amount,
-                ))
-            })();
-
-            match result {
-                Ok(result) => TransactionOutcome::Commit(Ok(result)),
-                Err(error) => TransactionOutcome::Rollback(Err(error)),
-            }
-        });
-
-        (slash_result, weight)
-    }
-
-    /// Calculate the proportional validator-pool loss for one elected round.
-    pub fn get_validator_delegate_stake_slash_amount(
-        snapshotted_pool_balance: u128,
-        current_pool_balance: u128,
-        attestation_percentage: u128,
-        validator_delegate_stake_slash_threshold: u128,
-        base_validator_delegate_stake_slash_percentage: u128,
-        max_validator_delegate_stake_slash_amount: u128,
-    ) -> u128 {
-        if snapshotted_pool_balance == 0
-            || current_pool_balance == 0
-            || validator_delegate_stake_slash_threshold == 0
-            || base_validator_delegate_stake_slash_percentage == 0
-            || max_validator_delegate_stake_slash_amount == 0
-            || attestation_percentage >= validator_delegate_stake_slash_threshold
-        {
-            return 0;
-        }
-
-        let delegate_shortfall = Self::percentage_factor_as_u128().saturating_sub(
-            Self::percent_div(
-                attestation_percentage,
-                validator_delegate_stake_slash_threshold,
+        let mut weight =
+            T::WeightInfo::pending_node_slash_lock_read().saturating_add(db_weight.reads(1));
+        let current_stake = NodeSubnetStake::<T>::get(subnet_node_id, subnet_id);
+        let available = current_stake.saturating_sub(Self::pending_node_slash_locked_amount(
+            subnet_id,
+            subnet_node_id,
+        ));
+        let amount = if attestation_percentage < slash_threshold {
+            let shortfall = Self::percentage_factor_as_u128().saturating_sub(
+                Self::percent_div(attestation_percentage, slash_threshold)
+                    .min(Self::percentage_factor_as_u128()),
+            );
+            Self::get_slash_amount_with_policy(
+                snapshotted_node_stake_balance,
+                shortfall,
+                base_slash_percentage,
+                max_slash_amount,
             )
-            .min(Self::percentage_factor_as_u128()),
-        );
-        let base_pool_slash = Self::percent_mul(
-            snapshotted_pool_balance,
-            base_validator_delegate_stake_slash_percentage,
-        );
-        let proportional_pool_slash = Self::percent_mul(base_pool_slash, delegate_shortfall);
-
-        proportional_pool_slash
-            .min(snapshotted_pool_balance)
-            .min(current_pool_balance)
-            .min(max_validator_delegate_stake_slash_amount)
+            .min(available)
+        } else {
+            0
+        };
+        weight = weight.saturating_add(db_weight.reads_writes(7, 5));
+        let operation = ConsensusOperation::NodeSlash {
+            subnet_id,
+            subnet_node_id,
+            amount,
+            attestation_percentage,
+        };
+        if let Err(error) = Self::try_apply_consensus_operation(&operation) {
+            Self::deposit_event(Event::SubnetNodeSlashFailed {
+                subnet_id,
+                subnet_node_id,
+                error,
+            });
+            let mut retry_weight = WeightMeter::new();
+            Self::defer_consensus_operation(&mut retry_weight, subnet_id, operation);
+            weight = weight.saturating_add(retry_weight.consumed());
+            (0, weight)
+        } else {
+            (amount, weight)
+        }
     }
 
     pub fn get_slash_amount(account_subnet_stake: u128, attestation_delta: u128) -> u128 {

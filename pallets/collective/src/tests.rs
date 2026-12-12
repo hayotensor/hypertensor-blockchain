@@ -41,7 +41,9 @@ frame_support::construct_runtime!(
         CollectiveMajority: pallet_collective::<Instance2>,
         DefaultCollective: pallet_collective,
         Democracy: mock_democracy,
-        InsecureRandomnessCollectiveFlip: pallet_insecure_randomness_collective_flip,
+        Timestamp: pallet_timestamp,
+        Babe: pallet_babe,
+        BabeRandomness: pallet_randomness,
         Network: pallet_network,
     }
 );
@@ -115,7 +117,26 @@ impl pallet_balances::Config for Test {
     type RuntimeHoldReason = RuntimeHoldReason;
 }
 
-impl pallet_insecure_randomness_collective_flip::Config for Test {}
+impl pallet_timestamp::Config for Test {
+    type Moment = u64;
+    type OnTimestampSet = Babe;
+    type MinimumPeriod = ConstU64<{ SLOT_DURATION / 2 }>;
+    type WeightInfo = ();
+}
+
+impl pallet_babe::Config for Test {
+    type EpochDuration = ConstU64<20>;
+    type ExpectedBlockTime = ConstU64<MILLISECS_PER_BLOCK>;
+    type EpochChangeTrigger = pallet_babe::SameAuthoritiesForever;
+    type DisabledValidators = ();
+    type WeightInfo = ();
+    type MaxAuthorities = ConstU32<32>;
+    type MaxNominators = ConstU32<256>;
+    type KeyOwnerProof = sp_session::MembershipProof;
+    type EquivocationReportSystem = ();
+}
+
+impl pallet_randomness::Config for Test {}
 
 parameter_types! {
     pub const EpochLength: u32 = EPOCH_LENGTH; // Testnet 600 blocks per erpoch / 69 mins per epoch, Local 10
@@ -138,7 +159,6 @@ parameter_types! {
     pub const NetworkMaxRegisteredNodesUpperBound: u32 = 64;
     pub const NetworkMaxUnbondingsUpperBound: u32 = 256;
     pub const NetworkMaxSwapCallsPerBlockUpperBound: u32 = 1_000;
-    pub const NetworkMaxEmergencySubnetNodesUpperBound: u32 = 64;
     pub const DesignatedEpochSlots: u32 = pallet_network::NETWORK_DESIGNATED_EPOCH_SLOTS;
     pub const NetworkMaxVectorLength: u32 = 1024;
     pub const NetworkMaxUrlLength: u32 = 1024;
@@ -157,10 +177,11 @@ impl pallet_network::Config for Test {
     type SuperMajorityCollectiveOrigin =
         pallet_collective::EnsureProportionAtLeast<AccountId, Instance1, 4, 5>;
     type EpochLength = EpochLength;
+    type ConsensusOperationRetryPeriod = ConstU64<100_800>;
     type EpochsPerYear = EpochsPerYear;
     type InitialTxRateLimit = ConstU32<0>;
-    type InitialMinSubnetDelegateStakeBalance = ConstU128<100_000_000_000_000_000_000>;
-    type Randomness = InsecureRandomnessCollectiveFlip;
+    type Economics = TestEconomics;
+    type Randomness = BabeRandomness;
     type PalletId = NetworkPalletId;
     type TreasuryAccount = ();
     type OverwatchEpochEmissions = OverwatchEpochEmissions;
@@ -179,7 +200,6 @@ impl pallet_network::Config for Test {
     type MaxRegisteredNodesUpperBound = NetworkMaxRegisteredNodesUpperBound;
     type MaxUnbondingsUpperBound = NetworkMaxUnbondingsUpperBound;
     type MaxSwapCallsPerBlockUpperBound = NetworkMaxSwapCallsPerBlockUpperBound;
-    type MaxEmergencySubnetNodesUpperBound = NetworkMaxEmergencySubnetNodesUpperBound;
     type DesignatedEpochSlots = DesignatedEpochSlots;
     type MaxVectorLength = NetworkMaxVectorLength;
     type MaxUrlLength = NetworkMaxUrlLength;
@@ -274,6 +294,7 @@ impl ExtBuilder {
             system: frame_system::GenesisConfig::default(),
             balances: pallet_balances::GenesisConfig {
                 balances: vec![(1, 100), (2, 200)],
+                ..Default::default()
             },
             collective: pallet_collective::GenesisConfig {
                 members: self.collective_members,
@@ -284,6 +305,7 @@ impl ExtBuilder {
                 phantom: Default::default(),
             },
             default_collective: Default::default(),
+            babe: Default::default(),
             network: Default::default(),
         }
         .build_storage()
@@ -1865,77 +1887,6 @@ fn proposal_network_pallet_vote_1_3() {
 }
 
 #[test]
-fn proposal_network_pallet_vote_4_5() {
-    ExtBuilder::default().build_and_execute(|| {
-        let value = pallet_network::MinSubnetDelegateStakeFactor::<Test>::get();
-        let proposal =
-            RuntimeCall::Network(pallet_network::Call::set_min_subnet_delegate_stake_factor {
-                value: 1000000000,
-            });
-        let proposal_len: u32 = proposal.using_encoded(|p| p.len() as u32);
-        let proposal_weight = proposal.get_dispatch_info().call_weight;
-        let hash = BlakeTwo256::hash_of(&proposal);
-        assert_ok!(Collective::propose(
-            RuntimeOrigin::signed(1),
-            2,
-            Box::new(proposal.clone()),
-            proposal_len
-        ));
-        // vote 4/5s
-        assert_ok!(Collective::vote(RuntimeOrigin::signed(1), hash, 0, true));
-        assert_ok!(Collective::vote(RuntimeOrigin::signed(2), hash, 0, true));
-        assert_ok!(Collective::vote(RuntimeOrigin::signed(3), hash, 0, true));
-
-        System::set_block_number(4);
-        assert_ok!(Collective::close(
-            RuntimeOrigin::signed(4),
-            hash,
-            0,
-            proposal_weight,
-            proposal_len
-        ));
-        let value_call = pallet_network::MinSubnetDelegateStakeFactor::<Test>::get();
-        assert_ne!(value, value_call);
-    })
-}
-
-#[test]
-fn proposal_network_pallet_vote_1_5() {
-    ExtBuilder::default().build_and_execute(|| {
-        let value = pallet_network::MinSubnetDelegateStakeFactor::<Test>::get();
-        let proposal =
-            RuntimeCall::Network(pallet_network::Call::set_min_subnet_delegate_stake_factor {
-                value: 1000000000,
-            });
-        let proposal_len: u32 = proposal.using_encoded(|p| p.len() as u32);
-        let proposal_weight = proposal.get_dispatch_info().call_weight;
-        let hash = BlakeTwo256::hash_of(&proposal);
-        assert_ok!(Collective::propose(
-            RuntimeOrigin::signed(1),
-            2,
-            Box::new(proposal.clone()),
-            proposal_len
-        ));
-        // vote 1/5s
-        assert_ok!(Collective::vote(RuntimeOrigin::signed(1), hash, 0, true));
-        // assert_ok!(Collective::vote(RuntimeOrigin::signed(2), hash, 0, false));
-        // assert_ok!(Collective::vote(RuntimeOrigin::signed(3), hash, 0, false));
-
-        System::set_block_number(4);
-        assert_ok!(Collective::close(
-            RuntimeOrigin::signed(4),
-            hash,
-            0,
-            proposal_weight,
-            proposal_len
-        ));
-        // no change should not work
-        let value_call = pallet_network::MinSubnetDelegateStakeFactor::<Test>::get();
-        assert_eq!(value, value_call);
-    })
-}
-
-#[test]
 fn proposal_network_min_subnet_delegate_stake_balance_vote_4_5() {
     ExtBuilder::default().build_and_execute(|| {
         let previous = pallet_network::MinSubnetDelegateStakeBalance::<Test>::get();
@@ -2008,7 +1959,7 @@ fn proposal_network_min_subnet_delegate_stake_balance_vote_1_5() {
 #[test]
 fn test_network_pause() {
     ExtBuilder::default().build_and_execute(|| {
-        let value = pallet_network::TxPause::<Test>::get();
+        let value = pallet_network::NetworkPaused::<Test>::get();
         let proposal = RuntimeCall::Network(pallet_network::Call::pause {});
         let proposal_len: u32 = proposal.using_encoded(|p| p.len() as u32);
         let proposal_weight = proposal.get_dispatch_info().call_weight;
@@ -2032,7 +1983,7 @@ fn test_network_pause() {
             proposal_weight,
             proposal_len
         ));
-        let value_call = pallet_network::TxPause::<Test>::get();
+        let value_call = pallet_network::NetworkPaused::<Test>::get();
         assert_eq!(true, value_call);
     })
 }
@@ -2067,3 +2018,23 @@ fn test_network_pause() {
 // 		assert_eq!(something_call, None);
 // 	})
 // }
+
+parameter_types! {
+    pub const TestEconomics: pallet_network::NetworkEconomics = pallet_network::NetworkEconomics {
+        initial_annual_emissions: 100_000 * 1_000_000_000_000_000_000,
+        terminal_annual_emissions: 75_000 * 1_000_000_000_000_000_000,
+        annual_retention_percent: 90,
+        foundation_share_percent: 5,
+        subnet_min_stake: 100 * 1_000_000_000_000_000_000,
+        max_stake: 1000 * 1_000_000_000_000_000_000,
+        max_subnet_min_stake: 250 * 1_000_000_000_000_000_000,
+        min_subnet_delegate_stake: 100 * 1_000_000_000_000_000_000,
+        overwatch_min_stake: 100 * 1_000_000_000_000_000_000,
+        base_validator_reward: 1_000_000_000_000_000_000,
+        max_slash: 1_000_000_000_000_000_000,
+        base_node_burn: 10_000_000_000_000,
+        validator_registration_burn: 1_000_000_000_000_000_000,
+        initial_registration_cost: 1_000_000_000_000_000_000,
+        min_registration_cost: 100_000_000_000_000_000,
+    };
+}

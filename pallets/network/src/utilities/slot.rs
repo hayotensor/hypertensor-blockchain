@@ -89,7 +89,7 @@ impl<T: Config> Pallet<T> {
             .clamp(0, Self::percentage_factor_as_u128())
     }
 
-    /// Converts raw Overwatch stakes into normalized Q18 reward coefficients.
+    /// Converts one subnet's revealer stakes into normalized Q18 aggregation coefficients.
     ///
     /// The common maximum-stake scale cancels during the final normalization, while keeping every
     /// fractional-power input in `[0, 1]`. Consequently, no powered value can exceed the Q18
@@ -150,7 +150,7 @@ impl<T: Config> Pallet<T> {
         });
     }
 
-    /// Derive the raw subnet signal and unnormalized node scores from complete close-time inputs.
+    /// Derive the subnet signal and node scores from opening stakes and accepted reveals.
     /// The same function is used by finalization, removal recomputation, and cache repair.
     pub(crate) fn derive_overwatch_signal(
         inputs: &LatestFinalizedOverwatchSignalInput<T>,
@@ -168,16 +168,6 @@ impl<T: Config> Pallet<T> {
             return Err(());
         }
 
-        let mut node_stake_weights: BTreeMap<u32, u128> = inputs
-            .nodes
-            .iter()
-            .map(|(node_id, input)| (*node_id, input.stake))
-            .collect();
-        Self::normalize_overwatch_stake_weights(
-            &mut node_stake_weights,
-            inputs.stake_weight_factor,
-        );
-
         let mut subnet_reveals: BTreeMap<u32, BTreeMap<u32, u128>> = BTreeMap::new();
         for (node_id, input) in inputs.nodes.iter() {
             for (subnet_id, raw_weight) in input.reveals.iter() {
@@ -192,6 +182,17 @@ impl<T: Config> Pallet<T> {
             BoundedBTreeMap::<u32, u128, T::MaxPhysicalSubnetsUpperBound>::new();
         let mut node_scores = BTreeMap::<u32, u128>::new();
         for (subnet_id, node_weights) in subnet_reveals {
+            // Only this subnet's revealers determine its average. Normalize their raw
+            // opening stakes here so even the precision scale is independent of
+            // nodes that assessed other subnets only.
+            let mut node_stake_weights: BTreeMap<u32, u128> = node_weights
+                .keys()
+                .map(|node_id| (*node_id, inputs.nodes[node_id].stake))
+                .collect();
+            Self::normalize_overwatch_stake_weights(
+                &mut node_stake_weights,
+                inputs.stake_weight_factor,
+            );
             let total_adjusted = node_weights
                 .iter()
                 .filter_map(|(node_id, subnet_weight)| {
@@ -207,12 +208,13 @@ impl<T: Config> Pallet<T> {
 
             for (node_id, subnet_weight) in node_weights {
                 let deviation = subnet_weight.abs_diff(total_adjusted);
+                // Reward agreement equally at every rating level, including unanimous zero.
+                // The aggregate's magnitude affects subnet emissions, not evaluator rewards.
                 let closeness_score = percentage_factor.saturating_sub(deviation);
-                let node_final_score = Self::percent_mul(closeness_score, total_adjusted);
                 node_scores
                     .entry(node_id)
-                    .and_modify(|score| *score = score.saturating_add(node_final_score))
-                    .or_insert(node_final_score);
+                    .and_modify(|score| *score = score.saturating_add(closeness_score))
+                    .or_insert(closeness_score);
             }
         }
 
@@ -222,8 +224,8 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// Finalize the pending epoch from fixed close-time economics and the remaining participant
-    /// stake and raw reveal rows after any approved removals.
+    /// Finalize from opening economics and accepted reveals, including voluntary departures.
+    /// Only governance disqualification may purge participant inputs.
     pub fn calculate_overwatch_rewards() -> Weight {
         let mut weight = Weight::zero();
         let db_weight = T::DbWeight::get();
@@ -233,10 +235,15 @@ impl<T: Config> Pallet<T> {
         };
         weight = weight.saturating_add(db_weight.reads(1));
 
-        // A missing snapshot is an incomplete close, not an empty round. Leave every input in
+        // A missing opening snapshot cannot be treated as an empty round. Leave every input in
         // place so finalization can be retried after repair.
-        let Some(settlement_snapshot) =
-            OverwatchEpochSettlementSnapshots::<T>::get(settlement.epoch)
+        let Some(settlement_snapshot) = OverwatchEpochSnapshots::<T>::get(settlement.epoch) else {
+            return weight.saturating_add(db_weight.reads(1));
+        };
+        weight = weight.saturating_add(db_weight.reads(1));
+
+        // Missing completion evidence must not be inferred from the remaining reveal rows.
+        let Some(eligible_nodes) = OverwatchEpochRevealEligibility::<T>::get(settlement.epoch)
         else {
             return weight.saturating_add(db_weight.reads(1));
         };
@@ -254,10 +261,13 @@ impl<T: Config> Pallet<T> {
             T::MaxOverwatchNodesUpperBound,
         >::new();
         let mut reveal_row_nodes = Vec::<u32>::new();
-        for (node_id, reveals) in OverwatchReveals::<T>::iter_prefix(settlement.epoch) {
+        for (node_id, mut reveals) in OverwatchReveals::<T>::iter_prefix(settlement.epoch) {
             reveal_row_nodes.push(node_id);
             weight = weight.saturating_add(db_weight.reads(1));
-            if reveals.is_empty() {
+            // Reveals for subnets removed mid-round are not finalized (and can exceed the bound).
+            weight = weight.saturating_add(db_weight.reads(reveals.len() as u64));
+            reveals.retain(|subnet_id, _| SubnetsData::<T>::contains_key(subnet_id));
+            if reveals.is_empty() || !eligible_nodes.contains(&node_id) {
                 continue;
             }
             let Some(snapshot) = settlement_snapshot.nodes.get(&node_id) else {
@@ -341,8 +351,9 @@ impl<T: Config> Pallet<T> {
         LatestOverwatchSignalRevision::<T>::put(revision);
         LastFinalizedOverwatchEpoch::<T>::put(settlement.epoch);
         PendingOverwatchSettlement::<T>::kill();
-        OverwatchEpochSettlementSnapshots::<T>::remove(settlement.epoch);
-        weight = weight.saturating_add(db_weight.writes(6));
+        OverwatchEpochSnapshots::<T>::remove(settlement.epoch);
+        OverwatchEpochRevealEligibility::<T>::remove(settlement.epoch);
+        weight = weight.saturating_add(db_weight.writes(7));
 
         // Reveals remain available until every score, reward, historical output, and effective
         // cache write has succeeded. They are then consumed as ephemeral round material.
@@ -364,51 +375,202 @@ impl<T: Config> Pallet<T> {
         weight
     }
 
+    /// Charge the lifecycle read even when settlement has no proposal and never reads this key.
+    /// Metadata bounds cover the three vectors, repository URL, and fixed/SCALE fields. The
+    /// trie margin is conservative until a dedicated lifecycle selector is benchmarked.
+    pub(crate) fn subnet_lifecycle_read_weight() -> Weight {
+        let proof =
+            3 * T::MaxVectorLength::get() as u64 + T::MaxUrlLength::get() as u64 + 1_024 + 4_096;
+        T::DbWeight::get()
+            .reads(1)
+            .saturating_add(Weight::from_parts(0, proof))
+    }
+
+    /// Complete bounded admission for settlement, recovery, and election.
+    ///
+    /// Settlement uses the bounded historical and physical queue sizes. Election reserves every
+    /// admitted node because settlement can promote Probation candidates, but cannot admit new
+    /// nodes. Optional maintenance never borrows from this envelope.
+    pub(crate) fn subnet_slot_mandatory_weight(
+        historical_items: u32,
+        queued_nodes: u32,
+        admitted_nodes: u32,
+    ) -> Weight {
+        Self::subnet_slot_weight_reservation(historical_items, queued_nodes, admitted_nodes).0
+    }
+
+    /// Return the complete admission and the part attributable solely to reward-failure
+    /// persistence. Taking the branch maximum before subtraction keeps rejected/cancelled
+    /// settlement, slash reservations and every non-queue proof covered after a refund.
+    fn subnet_slot_weight_reservation(
+        historical_items: u32,
+        queued_nodes: u32,
+        admitted_nodes: u32,
+    ) -> (Weight, Weight) {
+        let historical_items = historical_items.min(T::MaxSubnetNodesUpperBound::get());
+        let h = historical_items.max(Self::MIN_CONSENSUS_VALIDATOR_IDENTITIES);
+        let q = queued_nodes
+            .min(T::MaxRegisteredNodesUpperBound::get())
+            .max(1);
+        let e = admitted_nodes
+            .min(T::MaxSubnetNodesUpperBound::get())
+            .max(Self::MIN_CONSENSUS_VALIDATOR_IDENTITIES);
+        let minimum_identity_attestors = Self::min_identity_attestors_for_ratio(
+            Self::MIN_CONSENSUS_VALIDATOR_IDENTITIES,
+            T::SuperMajorityAttestationRatio::get(),
+        );
+        let max_non_attestors = h.saturating_sub(minimum_identity_attestors);
+        let non_attestor_reputation = if max_non_attestors == 0 {
+            Weight::zero()
+        } else {
+            T::WeightInfo::emission_step_accepted_non_attestor_reputation(max_non_attestors)
+        };
+        let accepted = T::WeightInfo::emission_step(h)
+            .saturating_add(
+                T::WeightInfo::emission_step_accepted_queue_mutations(q).max(
+                    T::WeightInfo::emission_step_accepted_queue_mutations_front(q),
+                ),
+            )
+            .saturating_add(T::WeightInfo::emission_step_accepted_below_min_weight_reputation(h))
+            .saturating_add(
+                T::WeightInfo::consensus_node_reward_snapshot().saturating_mul(u64::from(h)),
+            )
+            .saturating_add(non_attestor_reputation);
+        let pending_slash = T::WeightInfo::pending_node_slash_lock_read()
+            .saturating_add(T::WeightInfo::pending_node_slash_reservation_update())
+            .saturating_add(T::WeightInfo::pending_consensus_operation_enqueue());
+        let rejected = T::WeightInfo::emission_step_rejected(h).saturating_add(pending_slash);
+        let cancelled = T::WeightInfo::emission_step_cancelled();
+        let (settlement_branch, refundable) = if historical_items == 0 {
+            (
+                T::WeightInfo::emission_step_missing()
+                    .saturating_add(pending_slash)
+                    .max(cancelled),
+                Weight::zero(),
+            )
+        } else {
+            let without_enqueue = accepted.max(rejected).max(cancelled);
+            let with_enqueue = accepted
+                .saturating_add(Self::consensus_operations_enqueue_weight(
+                    h.saturating_add(3),
+                ))
+                .max(rejected)
+                .max(cancelled);
+            (with_enqueue, with_enqueue.saturating_sub(without_enqueue))
+        };
+        let settlement = settlement_branch
+            .saturating_add(T::WeightInfo::subnet_existence_check().saturating_mul(2))
+            .saturating_add(T::WeightInfo::consensus_settlement_recovery())
+            .saturating_add(T::DbWeight::get().reads_writes(3, 3))
+            .saturating_add(Self::pending_subnet_node_removal_proof_weight());
+        (
+            settlement
+                .saturating_add(T::WeightInfo::elect_validator(e))
+                .saturating_add(Self::subnet_lifecycle_read_weight()),
+            refundable,
+        )
+    }
+
+    /// Maximum hook work required to reach and finish an assigned subnet's mandatory step.
+    /// Keep the runtime integrity contract identical to the actual admission path.
+    pub(crate) fn mandatory_subnet_hook_weight() -> Weight {
+        T::WeightInfo::on_initialize_base()
+            .saturating_add(T::WeightInfo::advance_overwatch_epoch_noop())
+            .saturating_add(T::WeightInfo::emission_slot_selector())
+            .saturating_add(T::WeightInfo::emission_step_selectors())
+            .saturating_add(
+                Self::subnet_slot_mandatory_weight(
+                    T::MaxSubnetNodesUpperBound::get(),
+                    T::MaxRegisteredNodesUpperBound::get(),
+                    T::MaxSubnetNodesUpperBound::get(),
+                )
+                .max(Self::subnet_slot_mandatory_weight(
+                    0,
+                    0,
+                    T::MaxSubnetNodesUpperBound::get(),
+                )),
+            )
+    }
+
+    /// The caller pays the generated fixed selector envelope before these bounded reads.
+    fn select_subnet_slot_mandatory_weight(subnet_id: u32, subnet_epoch: u32) -> (Weight, Weight) {
+        let historical_items = subnet_epoch
+            .checked_sub(1)
+            .map(|epoch| SubnetConsensusSubmissionMaxItems::<T>::get(subnet_id, epoch))
+            .unwrap_or(0);
+        let admitted_nodes = TotalAdmittedSubnetNodes::<T>::get(subnet_id);
+        let queued_nodes = TotalSubnetNodes::<T>::get(subnet_id).saturating_sub(admitted_nodes);
+        Self::subnet_slot_weight_reservation(historical_items, queued_nodes, admitted_nodes)
+    }
+
+    /// Run the subnet selected by the current reverse slot assignment after one admission.
+    /// At its assigned block the subnet epoch equals the general epoch by the schedule invariant.
+    pub(crate) fn run_assigned_subnet_slot(
+        weight_meter: &mut WeightMeter,
+        current_subnet_epoch: u32,
+        subnet_id: u32,
+    ) -> Option<Weight> {
+        let selectors = T::WeightInfo::emission_step_selectors();
+        if !weight_meter.can_consume(selectors) {
+            return None;
+        }
+        weight_meter.consume(selectors);
+        let (mandatory, refundable) =
+            Self::select_subnet_slot_mandatory_weight(subnet_id, current_subnet_epoch);
+        if !weight_meter.can_consume(mandatory) {
+            return None;
+        }
+        weight_meter.consume(mandatory);
+        let enqueue_weight = Self::emission_step_prepaid(weight_meter, current_subnet_epoch, subnet_id);
+        Some(refundable.saturating_sub(enqueue_weight))
+    }
+
     /// - Generates emissions variables to distribute emissions: `precheck_subnet_consensus_submission`
-    /// - Distributes emissions: `distribute_rewards`
+    /// - Distributes emissions: `distribute_rewards_for_round`
     /// - Elects validator: `elect_validator`
     /// - Drains pending physical removals with the remaining subnet-slot weight
-    /// - Handles registration queue (i.e., activates nodes from the queue): `handle_registration_queue`
+    /// - Handles registration queue (i.e., admits Queued nodes as Probation): `handle_registration_queue`
     /// - Updates burn rate EMA: `update_burn_rate_for_epoch`
     pub fn emission_step(
         weight_meter: &mut WeightMeter,
-        block: u32,
-        current_epoch: u32,
         current_subnet_epoch: u32,
         subnet_id: u32,
-    ) {
-        Self::emission_settlement_step(
-            weight_meter,
-            block,
-            current_epoch,
-            current_subnet_epoch,
-            subnet_id,
-        );
-        Self::emission_operational_step(weight_meter, block, current_subnet_epoch, subnet_id);
+    ) -> Weight {
+        Self::run_assigned_subnet_slot(weight_meter, current_subnet_epoch, subnet_id)
+            .unwrap_or_else(Weight::zero)
+    }
+
+    /// The complete bounded settlement and election work was charged by the caller. Internal
+    /// settlement accounting is diagnostic; only optional maintenance consumes the outer meter.
+    fn emission_step_prepaid(
+        weight_meter: &mut WeightMeter,
+        current_subnet_epoch: u32,
+        subnet_id: u32,
+    ) -> Weight {
+        let enqueue_weight =
+            Self::emission_settlement_step(&mut WeightMeter::new(), current_subnet_epoch, subnet_id);
+        Self::emission_operational_step_prepaid(weight_meter, current_subnet_epoch, subnet_id);
+        enqueue_weight
     }
 
     /// Settle the prior subnet epoch under a reward-core envelope that is independent from
     /// election, physical cleanup, registration, and burn maintenance.
     pub fn emission_settlement_step(
         weight_meter: &mut WeightMeter,
-        _block: u32,
-        current_epoch: u32,
         current_subnet_epoch: u32,
         subnet_id: u32,
-    ) {
+    ) -> Weight {
         let db_weight = T::DbWeight::get();
 
-        // We know the subnet exists because to call this function `SlotAssignment` must exist
-        // for the given subnet_id called in `on_initialize` on this block step.
+        let existence = T::WeightInfo::subnet_existence_check();
+        if weight_meter.try_consume(existence).is_err() || !Self::subnet_exists(subnet_id) {
+            return Weight::zero();
+        }
 
-        // A skipped prior round remains the settlement target on later assigned slots. Live
-        // election permits only one pending round per subnet, so selection is O(1); hand-built
-        // benchmark state falls back to the immediately previous epoch.
-        weight_meter.consume(db_weight.reads(1));
-        let settlement_subnet_epoch = PendingConsensusRoundSettlementEpoch::<T>::get(subnet_id)
-            .or_else(|| current_subnet_epoch.checked_sub(1));
-        let Some(settlement_subnet_epoch) = settlement_subnet_epoch else {
-            return;
+        // Each slot processes only its preceding epoch. Old unfinished rounds never become a
+        // retry backlog and cannot hold up election of the current round.
+        let Some(settlement_subnet_epoch) = current_subnet_epoch.checked_sub(1) else {
+            return Weight::zero();
         };
 
         let historical_items =
@@ -419,36 +581,35 @@ impl<T: Config> Pallet<T> {
             T::WeightInfo::precheck_subnet_consensus_submission_missing()
         } else {
             T::WeightInfo::precheck_subnet_consensus_submission(historical_items)
-        };
+        }
+        .max(T::WeightInfo::precheck_subnet_consensus_submission_cancelled())
+        .saturating_add(T::WeightInfo::consensus_settlement_recovery());
 
         if !weight_meter.can_consume(precheck_weight) {
-            return;
+            return Weight::zero();
         }
 
         // Missing proposals can be economically settled even when the emission allocation was
         // omitted. Submitted rounds use the same definitive-zero rule below once the earlier
         // global allocation slot has passed.
-        let (consensus_submission_data, _) = Self::precheck_subnet_consensus_submission(
-            subnet_id,
-            settlement_subnet_epoch,
-            current_epoch,
-        );
+        let (consensus_submission_data, _) =
+            Self::precheck_subnet_consensus_submission(subnet_id, settlement_subnet_epoch);
         weight_meter.consume(precheck_weight);
         let Some(mut consensus_submission_data) = consensus_submission_data else {
-            return;
+            // Every admitted old round must terminate. This also covers future precheck exits
+            // without turning unusable evidence into an absence penalty.
+            // Cancellation is covered by the recovery envelope reserved in precheck_weight.
+            Self::cancel_consensus_round(subnet_id, settlement_subnet_epoch);
+            return Weight::zero();
         };
 
         weight_meter.consume(db_weight.reads(1));
-        let settlement_emission_epoch =
-            ConsensusRoundSettlementEmissionEpoch::<T>::get(subnet_id, settlement_subnet_epoch)
-                .unwrap_or(current_epoch);
-        weight_meter.consume(db_weight.reads(1));
         // The global allocation slot precedes every subnet settlement slot. Consequently, by the
         // time this code runs, either a missing epoch record or an omitted subnet key definitively
-        // means zero allocation; neither is a reason to retain liabilities forever. Explicit empty
+        // means zero allocation; settlement still finishes normally. Explicit empty
         // records are still written by `handle_subnet_emission_weights` to make this state visible.
         let (subnets_emissions, subnet_weight, has_reward_allocation) =
-            match FinalSubnetEmissionWeights::<T>::try_get(settlement_emission_epoch) {
+            match FinalSubnetEmissionWeights::<T>::try_get(current_subnet_epoch) {
                 Ok(subnet_emission_weights) => {
                     match subnet_emission_weights.subnet_weights.get(&subnet_id) {
                         Some(weight) => {
@@ -464,22 +625,17 @@ impl<T: Config> Pallet<T> {
         if !has_reward_allocation {
             // The proposer base reward is a separate stake credit and is not derived from
             // `RewardsData`. Preserve the historical no-allocation semantics by suppressing that
-            // credit too; quorum, slash, reputation, and liability finalization still run.
+            // credit too; quorum, slash, reputation, and finalization still run.
             consensus_submission_data.policy.base_validator_reward = 0;
         }
 
-        let Some((rewards_data, rewards_block_weight)) = Self::calculate_rewards_with_policy(
+        let (rewards_data, rewards_block_weight) = Self::calculate_rewards_with_policy(
             subnets_emissions,
             subnet_weight,
             &consensus_submission_data.policy,
-        ) else {
-            // Election snapshots are immutable. If a migration or corrupt state supplied an
-            // impossible reward percentage, retain the pending round and every slash liability
-            // without issuing any component of its reward budget.
-            return;
-        };
+        );
         weight_meter.consume(rewards_block_weight);
-        Self::distribute_rewards_for_round(
+        let enqueue_weight = Self::distribute_rewards_for_round(
             weight_meter,
             subnet_id,
             current_subnet_epoch,
@@ -487,13 +643,41 @@ impl<T: Config> Pallet<T> {
             consensus_submission_data,
             rewards_data,
         );
+        // If reward preparation could not complete, give this round a terminal cancellation.
+        // Its work was reserved in precheck_weight. Election is independent of this outcome.
+        Self::cancel_consensus_round(subnet_id, settlement_subnet_epoch);
+        enqueue_weight
     }
 
-    /// Run independently admitted subnet operations after reward settlement. Election sees the
-    /// quarantine markers first; physical cleanup then spends only genuinely remaining weight.
+    /// Direct operational entry point for callers that have not prepaid the complete subnet slot.
     pub fn emission_operational_step(
         weight_meter: &mut WeightMeter,
-        block: u32,
+        current_subnet_epoch: u32,
+        subnet_id: u32,
+    ) {
+        let selector = T::DbWeight::get()
+            .reads(1)
+            .saturating_add(Weight::from_parts(0, 4_096));
+        if !weight_meter.can_consume(selector) {
+            return;
+        }
+        weight_meter.consume(selector);
+        let admitted_nodes = TotalAdmittedSubnetNodes::<T>::get(subnet_id)
+            .min(T::MaxSubnetNodesUpperBound::get())
+            .max(Self::MIN_CONSENSUS_VALIDATOR_IDENTITIES);
+        let mandatory = Self::subnet_lifecycle_read_weight()
+            .saturating_add(T::WeightInfo::elect_validator(admitted_nodes));
+        if !weight_meter.can_consume(mandatory) {
+            return;
+        }
+        weight_meter.consume(mandatory);
+        Self::emission_operational_step_prepaid(weight_meter, current_subnet_epoch, subnet_id);
+    }
+
+    /// Election has already been admitted together with settlement. Its execution cannot be
+    /// skipped by a second weight check; cleanup and maintenance use only the unreserved balance.
+    fn emission_operational_step_prepaid(
+        weight_meter: &mut WeightMeter,
         current_subnet_epoch: u32,
         subnet_id: u32,
     ) {
@@ -501,35 +685,11 @@ impl<T: Config> Pallet<T> {
         // Operational subnet-epoch work must not depend on a reward allocation. Queue and
         // burn maintenance run while Active so the preparation epoch is useful, whereas a
         // validator election additionally requires the consensus eligibility epoch to be reached.
-        let subnet_read_weight = db_weight.reads(1);
-        if !weight_meter.can_consume(subnet_read_weight) {
-            return;
-        }
-        weight_meter.consume(subnet_read_weight);
         if let Ok(subnet) = SubnetsData::<T>::try_get(subnet_id) {
             if subnet.state == SubnetState::Active
                 && Self::_is_subnet_active_and_live(&subnet, current_subnet_epoch)
             {
-                // Read the regular candidate cardinality before mutating election state. The
-                // selector uses the configured emergency maximum rather than decoding the
-                // variable-sized emergency vector before weight has been reserved.
-                let cardinality_read_weight = db_weight.reads(1);
-                if weight_meter.can_consume(cardinality_read_weight) {
-                    weight_meter.consume(cardinality_read_weight);
-                    let candidate_count = Self::elect_validator_weight_component(subnet_id);
-                    let max_emergency = T::MaxEmergencySubnetNodesUpperBound::get();
-                    let election_weight = T::WeightInfo::elect_validator(candidate_count)
-                        .max(T::WeightInfo::elect_validator_emergency(max_emergency))
-                        .max(T::WeightInfo::elect_validator_expired(
-                            candidate_count,
-                            max_emergency,
-                        ));
-
-                    if weight_meter.can_consume(election_weight) {
-                        weight_meter.consume(election_weight);
-                        Self::elect_validator(subnet_id, current_subnet_epoch, block);
-                    }
-                }
+                Self::elect_validator(subnet_id, current_subnet_epoch);
             }
 
             // Drain quarantined physical state only after the conditional election. This preserves
@@ -538,8 +698,8 @@ impl<T: Config> Pallet<T> {
 
             if subnet.state == SubnetState::Active {
                 // Registration and burn maintenance are the final slot priority. Select one
-                // complete generated envelope from the physical registered-node count. Pending
-                // registered nodes remain physical but are absent from the queue, so this is a
+                // complete generated envelope from the physical queued-node count. Pending
+                // queued nodes remain physical but are absent from the queue, so this is a
                 // conservative queue bound.
                 let maintenance_selector_weight = db_weight.reads(2);
                 if !weight_meter.can_consume(maintenance_selector_weight) {
@@ -547,17 +707,18 @@ impl<T: Config> Pallet<T> {
                 }
                 weight_meter.consume(maintenance_selector_weight);
 
-                let registered_nodes = TotalSubnetNodes::<T>::get(subnet_id)
-                    .saturating_sub(TotalActiveSubnetNodes::<T>::get(subnet_id))
+                let queued_nodes = TotalSubnetNodes::<T>::get(subnet_id)
+                    .saturating_sub(TotalAdmittedSubnetNodes::<T>::get(subnet_id))
                     .clamp(1, T::MaxRegisteredNodesUpperBound::get());
-                let maintenance_weight = T::WeightInfo::emission_step_queue(registered_nodes)
-                    // Queue activation now checks the bounded pending set once per candidate.
+                let maintenance_weight = T::WeightInfo::emission_step_queue(queued_nodes)
+                    .saturating_add(T::WeightInfo::subnet_existence_check())
+                    // Queue admission checks the bounded pending set once per candidate.
                     // Compose that new scan until the queue benchmark is regenerated.
                     .saturating_add(
-                        T::WeightInfo::pending_registered_removal_scan(
+                        T::WeightInfo::pending_queued_removal_scan(
                             T::MaxRegisteredNodesUpperBound::get(),
                         )
-                        .saturating_mul(registered_nodes.into()),
+                        .saturating_mul(queued_nodes.into()),
                     );
 
                 if weight_meter.can_consume(maintenance_weight) {
@@ -577,31 +738,38 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Attempt deterministic physical cleanup of every persisted quarantine marker. Active nodes
-    /// are considered first, then registered nodes. A marker remains durable whenever its complete
+    /// Attempt deterministic physical cleanup of every persisted quarantine marker. Admitted nodes
+    /// are considered first, then queued nodes. A marker remains durable whenever its complete
     /// selector/removal/write path does not fit, so the next assigned subnet slot can retry it.
     pub fn cleanup_pending_node_removals(weight_meter: &mut WeightMeter, subnet_id: u32) {
-        Self::cleanup_pending_active_node_removals(weight_meter, subnet_id);
-        Self::cleanup_pending_registered_node_removals(weight_meter, subnet_id);
+        if weight_meter
+            .try_consume(T::WeightInfo::subnet_existence_check())
+            .is_err()
+            || !Self::subnet_exists(subnet_id)
+        {
+            return;
+        }
+        Self::cleanup_pending_admitted_node_removals(weight_meter, subnet_id);
+        Self::cleanup_pending_queued_node_removals(weight_meter, subnet_id);
     }
 
-    fn cleanup_pending_active_node_removals(weight_meter: &mut WeightMeter, subnet_id: u32) {
+    fn cleanup_pending_admitted_node_removals(weight_meter: &mut WeightMeter, subnet_id: u32) {
         let db_weight = T::DbWeight::get();
         // The cardinality is encoded inside the set itself, so admit the generated maximum scan
         // before decoding it. Per-node physical branches below remain independently metered.
         let pending_read_weight =
-            T::WeightInfo::pending_active_removal_scan(T::MaxSubnetNodesUpperBound::get());
+            T::WeightInfo::pending_admitted_removal_scan(T::MaxSubnetNodesUpperBound::get());
         if !weight_meter.can_consume(pending_read_weight) {
             return;
         }
         weight_meter.consume(pending_read_weight);
 
-        let pending = PendingActiveNodeRemovals::<T>::get(subnet_id);
+        let pending = PendingAdmittedNodeRemovals::<T>::get(subnet_id);
         if pending.is_empty() {
             return;
         }
 
-        // Select the generated active-removal model from the compact physical election counter.
+        // Select the generated admitted-removal model from the compact physical election counter.
         let election_count_read_weight = db_weight.reads(1);
         if !weight_meter.can_consume(election_count_read_weight) {
             return;
@@ -633,7 +801,7 @@ impl<T: Config> Pallet<T> {
                 T::MaxValidatorNodesUpperBound::get()
             };
             let removal_weight =
-                Self::active_subnet_node_removal_weight(validator_nodes, electable_nodes_count)
+                Self::admitted_subnet_node_removal_weight(validator_nodes, electable_nodes_count)
                     .saturating_add(marker_clear_weight);
             if !weight_meter.can_consume(removal_weight) {
                 // Branch cost varies with validator ownership. Keep the deterministic scan going
@@ -642,33 +810,34 @@ impl<T: Config> Pallet<T> {
             }
 
             weight_meter.consume(removal_weight);
-            Self::remove_active_subnet_node(subnet_id, subnet_node_id);
+            // Failed validation preserves quarantine; later affordable nodes can still progress.
+            let _ = Self::remove_admitted_subnet_node(subnet_id, subnet_node_id);
         }
     }
 
-    fn cleanup_pending_registered_node_removals(weight_meter: &mut WeightMeter, subnet_id: u32) {
+    fn cleanup_pending_queued_node_removals(weight_meter: &mut WeightMeter, subnet_id: u32) {
         let db_weight = T::DbWeight::get();
         let pending_read_weight =
-            T::WeightInfo::pending_registered_removal_scan(T::MaxRegisteredNodesUpperBound::get());
+            T::WeightInfo::pending_queued_removal_scan(T::MaxRegisteredNodesUpperBound::get());
         if !weight_meter.can_consume(pending_read_weight) {
             return;
         }
         weight_meter.consume(pending_read_weight);
 
-        let pending = PendingRegisteredNodeRemovals::<T>::get(subnet_id);
+        let pending = PendingQueuedNodeRemovals::<T>::get(subnet_id);
         if pending.is_empty() {
             return;
         }
 
-        // The queue no longer contains quarantined registered nodes. Use compact physical counts
+        // The queue no longer contains quarantined queued nodes. Use compact physical counts
         // as a conservative upper bound for the generated queue/removal component.
-        let registered_count_read_weight = db_weight.reads(2);
-        if !weight_meter.can_consume(registered_count_read_weight) {
+        let queued_count_read_weight = db_weight.reads(2);
+        if !weight_meter.can_consume(queued_count_read_weight) {
             return;
         }
-        weight_meter.consume(registered_count_read_weight);
-        let registered_nodes_count = TotalSubnetNodes::<T>::get(subnet_id)
-            .saturating_sub(TotalActiveSubnetNodes::<T>::get(subnet_id))
+        weight_meter.consume(queued_count_read_weight);
+        let queued_nodes_count = TotalSubnetNodes::<T>::get(subnet_id)
+            .saturating_sub(TotalAdmittedSubnetNodes::<T>::get(subnet_id))
             .clamp(1, T::MaxRegisteredNodesUpperBound::get());
 
         let validator_selector_weight = T::WeightInfo::subnet_node_validator_id_selector();
@@ -690,17 +859,16 @@ impl<T: Config> Pallet<T> {
             } else {
                 T::MaxValidatorNodesUpperBound::get()
             };
-            let removal_weight = T::WeightInfo::remove_registered_subnet_node(
-                validator_nodes,
-                registered_nodes_count,
-            )
-            .saturating_add(marker_clear_weight);
+            let removal_weight =
+                T::WeightInfo::remove_queued_subnet_node(validator_nodes, queued_nodes_count)
+                    .saturating_add(Self::node_metadata_cleanup_queue_weight())
+                    .saturating_add(marker_clear_weight);
             if !weight_meter.can_consume(removal_weight) {
                 continue;
             }
 
             weight_meter.consume(removal_weight);
-            Self::remove_registered_subnet_node(subnet_id, subnet_node_id);
+            Self::remove_queued_subnet_node(subnet_id, subnet_node_id);
         }
     }
 
@@ -710,11 +878,18 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         current_subnet_epoch: u32,
     ) {
+        if weight_meter
+            .try_consume(T::WeightInfo::subnet_existence_check())
+            .is_err()
+            || !Self::subnet_exists(subnet_id)
+        {
+            return;
+        }
         let db_weight = T::DbWeight::get();
 
-        // Initial weight check - need at least 7 reads to proceed. Resolving the pending queue
-        // duration reads both its live and pending storage values.
-        if !weight_meter.can_consume(db_weight.reads(7)) {
+        // Seven existing reads plus four queue-clock reads (including both slot lookups).
+        // Resolving the pending queue duration reads its live and pending storage values.
+        if !weight_meter.can_consume(db_weight.reads(11)) {
             return;
         }
 
@@ -730,15 +905,15 @@ impl<T: Config> Pallet<T> {
         let subnet_node_queue_epochs =
             Self::get_subnet_node_queue_epochs_for_epoch(subnet_id, current_subnet_epoch);
         let max_nodes = MaxSubnetNodes::<T>::get();
-        let total_active_nodes = TotalActiveSubnetNodes::<T>::get(subnet_id);
+        let total_admitted_nodes = TotalAdmittedSubnetNodes::<T>::get(subnet_id);
         let churn_limit = ChurnLimit::<T>::get(subnet_id);
 
         // Consume weight for the 5 storage reads above
         weight_meter.consume(db_weight.reads(5));
 
         // Calculate how many nodes to process
-        let take = if max_nodes.saturating_sub(total_active_nodes) < churn_limit {
-            max_nodes.saturating_sub(total_active_nodes)
+        let take = if max_nodes.saturating_sub(total_admitted_nodes) < churn_limit {
+            max_nodes.saturating_sub(total_admitted_nodes)
         } else {
             churn_limit
         };
@@ -748,7 +923,7 @@ impl<T: Config> Pallet<T> {
             return;
         }
 
-        // Get all of the nodes in the queue (Registered classified nodes)
+        // Get all of the nodes in the queue (Queued nodes)
         let mut queue = SubnetNodeQueue::<T>::get(subnet_id);
         weight_meter.consume(db_weight.reads(1));
 
@@ -756,44 +931,45 @@ impl<T: Config> Pallet<T> {
             return;
         }
 
-        let mut activated_nodes = 0;
+        let queue_epoch = Self::queue_epoch_at_subnet_slot(subnet_id, current_subnet_epoch);
+        weight_meter.consume(db_weight.reads(4));
+
+        let mut admitted_nodes = 0;
         let nodes_to_process: Vec<_> = queue.iter().take(take as usize).collect();
 
         for subnet_node in nodes_to_process {
-            // Check if node is eligible for activation first (early exit)
+            // Check if node is eligible for admission first (early exit)
             if !Self::has_epoch_period_elapsed(
                 subnet_node.classification.start_epoch,
                 subnet_node_queue_epochs,
-                current_subnet_epoch,
+                queue_epoch,
             ) {
                 // Nodes are ordered by epoch, so we can break early if the first node
-                // is not ready yet to be activated from the queue
+                // is not ready yet to be admitted from the queue
                 break;
             }
 
             // The generated `emission_step_queue(q)` model covers bounded CPU/vector work. This
             // internal meter only needs to reserve the storage work that the helper consumes and
             // the one final queue write.
-            let storage_write_weight = if activated_nodes == 0 {
-                db_weight.writes(1) // Only count the storage write once
-            } else {
-                Weight::zero()
-            };
+            // Keep the final queue write available on every iteration. It is consumed only
+            // once below; a successful earlier admission has not spent that reservation yet.
+            let storage_write_weight = db_weight.writes(1);
 
             let pending_lookup_weight = db_weight
                 .reads(1)
                 .saturating_add(Self::pending_subnet_node_removal_proof_weight());
             let total_weight_needed = storage_write_weight
                 .saturating_add(pending_lookup_weight)
-                .saturating_add(db_weight.reads_writes(4, 4)); // Account for do_activate_subnet_node weight consumption
+                .saturating_add(db_weight.reads_writes(4, 4)); // Account for do_admit_subnet_node weight consumption
 
-            // Check if we can consume the complete operation (activation + cleanup + db updates)
+            // Check if we can consume the complete operation (admission + cleanup + db updates)
             if !weight_meter.can_consume(total_weight_needed) {
                 break;
             }
 
-            // Attempt activation
-            let can_consume = Self::do_activate_subnet_node(
+            // Attempt admission
+            let can_consume = Self::do_admit_subnet_node(
                 weight_meter,
                 subnet_id,
                 SubnetState::Active, // We know the subnet is active if `handle_registration_queue` is called
@@ -803,15 +979,15 @@ impl<T: Config> Pallet<T> {
             );
 
             if !can_consume {
-                break; // Stop if activation failed due to weight constraints or other reasons
+                break; // Stop if admission failed due to weight constraints or other reasons
             }
 
-            activated_nodes += 1;
+            admitted_nodes += 1;
         }
 
         // Cleanup: We've pre-calculated that we can afford this
-        if activated_nodes > 0 {
-            queue.drain(0..activated_nodes);
+        if admitted_nodes > 0 {
+            queue.drain(0..admitted_nodes);
 
             // Consume the storage write weight we reserved
             weight_meter.consume(db_weight.writes(1));
@@ -829,8 +1005,8 @@ impl<T: Config> Pallet<T> {
 
         // Store weights and handle foundation. Even an all-zero/all-ineligible epoch gets an
         // explicit empty record so settlement can distinguish "finalized with no allocation"
-        // from "finalization has not run yet" and release pending slash liabilities.
-        if !subnet_weights.is_empty() {
+        // from "finalization has not run yet" when inspecting the historical allocation.
+        let data = if !subnet_weights.is_empty() {
             let (subnets_emissions, foundation_emissions_as_u128) =
                 Self::get_epoch_emissions(epoch);
 
@@ -843,16 +1019,20 @@ impl<T: Config> Pallet<T> {
                 weight = weight.saturating_add(T::WeightInfo::add_balance_to_treasury());
             }
 
-            let data = DistributionData {
+            DistributionData {
                 subnets_emissions,
                 subnet_weights,
-            };
-            FinalSubnetEmissionWeights::<T>::insert(epoch, data);
-            weight = weight.saturating_add(T::DbWeight::get().writes(1));
+            }
         } else {
-            FinalSubnetEmissionWeights::<T>::insert(epoch, DistributionData::default());
-            weight = weight.saturating_add(T::DbWeight::get().writes(1));
-        }
+            DistributionData::default()
+        };
+        FinalSubnetEmissionWeights::<T>::insert(epoch, &data);
+        weight = weight.saturating_add(T::DbWeight::get().writes(1));
+        Self::deposit_event(Event::SubnetEmissionWeightsFinalized {
+            epoch,
+            subnets_emissions: data.subnets_emissions,
+            subnet_count: data.subnet_weights.len() as u32,
+        });
 
         weight
     }
@@ -906,8 +1086,10 @@ impl<T: Config> Pallet<T> {
         let allocation_block = epoch
             .saturating_mul(T::EpochLength::get())
             .saturating_add(NETWORK_SUBNET_EMISSION_SLOT);
-        let mut eligible_subnet_totals: BTreeMap<u32, (u128, u32)> = BTreeMap::new();
-        let mut total_delegate_stake = 0u128;
+        let alpha = SubnetDelegateStakeSmoothingAlpha::<T>::get();
+        weight = weight.saturating_add(db_weight.reads(1));
+        let mut eligible_subnet_totals: BTreeMap<u32, (U256, u32)> = BTreeMap::new();
+        let mut total_delegate_stake = U256::zero();
         let mut total_electable_nodes = 0u32;
         let mut eligibility_reads = 0u64;
         for subnet_id in subnet_ids.iter() {
@@ -916,18 +1098,28 @@ impl<T: Config> Pallet<T> {
             // SubnetSlot
             eligibility_reads = eligibility_reads.saturating_add(1);
 
-            // Lifecycle changes after an election must not erase that historical round. An exact
-            // election is the allocation authority: newly activated/preparing subnets still have
-            // no exact election, while a subnet paused after electing remains eligible to settle.
+            // An exact election is the allocation authority: newly activated/preparing subnets
+            // have no exact election, and node lifecycle changes must preserve historical rounds.
             // SubnetElectedValidator. The immutable round already excludes quarantined candidates,
             // so its eligible-node cardinality is the reward-allocation authority. The live
             // physical counter intentionally remains reserved for election/removal weight selection.
             eligibility_reads = eligibility_reads.saturating_add(1);
             if let Some(round) = SubnetElectedValidator::<T>::get(subnet_id, current_subnet_epoch) {
-                let delegate_stake = TotalSubnetDelegateStakeBalance::<T>::get(subnet_id);
+                let balance = TotalSubnetDelegateStakeBalance::<T>::get(subnet_id);
+                let ema = Self::read_subnet_delegate_stake_ema(
+                    *subnet_id,
+                    balance,
+                    allocation_block,
+                    alpha,
+                );
+                SubnetDelegateStakeEmas::<T>::insert(subnet_id, ema);
+                weight = weight.saturating_add(db_weight.writes(1));
+                let delegate_stake = ema.balance;
                 let electable_nodes = round.eligible_subnet_node_ids.len() as u32;
-                eligibility_reads = eligibility_reads.saturating_add(1);
-                total_delegate_stake = total_delegate_stake.saturating_add(delegate_stake);
+                eligibility_reads = eligibility_reads.saturating_add(2);
+                // A u128 balance scaled by Q18, summed over at most u32::MAX subnet IDs,
+                // fits in U256. Keep fractional balances until after normalization.
+                total_delegate_stake += delegate_stake;
                 total_electable_nodes = total_electable_nodes.saturating_add(electable_nodes);
                 eligible_subnet_totals.insert(*subnet_id, (delegate_stake, electable_nodes));
             }
@@ -940,12 +1132,12 @@ impl<T: Config> Pallet<T> {
         let reward_eligible_subnets: BTreeSet<u32> =
             eligible_subnet_totals.keys().copied().collect();
 
-        let (inflow_weights, inflow_weight_calc_weight) = Self::get_net_flow_weights_for_eligible(
+        let (net_flow_weights, net_flow_calc_weight) = Self::get_net_flow_weights_for_eligible(
             subnet_ids.clone(),
             epoch,
             &reward_eligible_subnets,
         );
-        weight = weight.saturating_add(inflow_weight_calc_weight);
+        weight = weight.saturating_add(net_flow_calc_weight);
 
         for subnet_id in subnet_ids {
             total_subnet_reads += 1;
@@ -958,10 +1150,14 @@ impl<T: Config> Pallet<T> {
             };
 
             // - Get delegate stake weight in f64
-            let subnet_dstake_weight: f64 = if total_delegate_stake == 0 {
+            let subnet_dstake_weight: f64 = if total_delegate_stake.is_zero() {
                 0.0
             } else {
-                (total_subnet_delegate_stake as f64 / total_delegate_stake as f64).clamp(0.0, 1.0)
+                let share = (total_subnet_delegate_stake
+                    * U256::from(Self::percentage_factor_as_u128())
+                    / total_delegate_stake)
+                    .as_u128();
+                Self::get_percent_as_f64(share)
             };
 
             // - Get node count weight in f64
@@ -984,13 +1180,13 @@ impl<T: Config> Pallet<T> {
                 None => Self::get_percent_as_f64(default_overwatch_weight),
             };
 
-            // - Get combined weight (stake + node count + inflow) * overwatchers weight
+            // - Get combined weight (stake + node count + net flow) * Overwatch weight
 
-            let subnet_inflow_weight =
-                Self::get_percent_as_f64(inflow_weights.get(&subnet_id).cloned().unwrap_or(0));
+            let subnet_net_flow_weight =
+                Self::get_percent_as_f64(net_flow_weights.get(&subnet_id).cloned().unwrap_or(0));
             let subnet_weight = ((subnet_dstake_weight * delegate_stake_factor
                 + subnet_nodes_weight * node_count_factor
-                + subnet_inflow_weight * net_flow_factor)
+                + subnet_net_flow_weight * net_flow_factor)
                 * overwatch_subnet_weight)
                 .clamp(0.0, 1.0);
 
@@ -1039,119 +1235,142 @@ impl<T: Config> Pallet<T> {
         (subnet_weights_normalized, weight)
     }
 
-    pub fn get_net_flow_weights(
-        subnet_ids: Vec<u32>,
-        _epoch: u32,
-    ) -> (BTreeMap<u32, u128>, Weight) {
-        let mut lifecycle_reads = 0u64;
-        let eligible_subnets: BTreeSet<u32> = subnet_ids
+    /// Completed-epoch signed net-flow EMA shares over the same elected cohort as emission allocation.
+    pub fn get_net_flow_weights(subnet_ids: Vec<u32>, epoch: u32) -> (BTreeMap<u32, u128>, Weight) {
+        let Some(allocation_block) = epoch
+            .checked_mul(T::EpochLength::get())
+            .and_then(|block| block.checked_add(NETWORK_SUBNET_EMISSION_SLOT))
+        else {
+            return (BTreeMap::new(), Weight::zero());
+        };
+        let mut reads = 0u64;
+        let eligible_subnets = subnet_ids
             .iter()
             .filter_map(|subnet_id| {
-                let data = SubnetsData::<T>::get(subnet_id)?;
-                let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(*subnet_id);
-                // SubnetsData | SubnetSlot
-                lifecycle_reads = lifecycle_reads.saturating_add(2);
-                Self::_is_subnet_active_and_live(&data, current_subnet_epoch).then_some(*subnet_id)
+                let subnet_epoch =
+                    Self::get_subnet_epoch_with_block_as_u32(*subnet_id, allocation_block);
+                reads += 2;
+                SubnetElectedValidator::<T>::contains_key(subnet_id, subnet_epoch)
+                    .then_some(*subnet_id)
             })
             .collect();
-
         let (weights, weight) =
-            Self::get_net_flow_weights_for_eligible(subnet_ids, _epoch, &eligible_subnets);
+            Self::get_net_flow_weights_for_eligible(subnet_ids, epoch, &eligible_subnets);
         (
             weights,
-            weight.saturating_add(T::DbWeight::get().reads(lifecycle_reads)),
+            weight.saturating_add(T::DbWeight::get().reads(reads)),
         )
     }
 
     fn get_net_flow_weights_for_eligible(
         subnet_ids: Vec<u32>,
-        _epoch: u32,
+        epoch: u32,
         eligible_subnets: &BTreeSet<u32>,
     ) -> (BTreeMap<u32, u128>, Weight) {
-        let mut weight = Weight::zero();
         let db_weight = T::DbWeight::get();
-
-        let mut inflows: BTreeMap<u32, i128> = BTreeMap::new();
-
+        let mut weight = db_weight.reads(2);
+        let alpha = SubnetNetFlowSmoothingAlpha::<T>::get();
+        let k = SubnetNetFlowK::<T>::get();
+        let mut scores = BTreeMap::new();
         for subnet_id in subnet_ids {
-            // Take/remove the netflow to restart calculation and return the net flow
-            let net_flow = SubnetNetFlow::<T>::take(subnet_id);
+            let checkpoint = Self::read_subnet_net_flow(subnet_id, epoch, alpha);
+            SubnetNetFlows::<T>::insert(subnet_id, checkpoint);
             weight = weight.saturating_add(db_weight.reads_writes(1, 1));
-
-            // Raw flow is reset for every subnet, but only the reward-eligible cohort
-            // participates in this epoch's relative normalization and smoothing.
-            if !eligible_subnets.contains(&subnet_id) {
-                SubnetNetFlowSmoothedWeight::<T>::remove(subnet_id);
-                weight = weight.saturating_add(db_weight.writes(1));
-                continue;
+            if eligible_subnets.contains(&subnet_id) {
+                scores.insert(subnet_id, checkpoint.ema);
             }
-
-            inflows.insert(subnet_id, net_flow);
         }
+        (Self::normalize_subnet_net_flows(scores, k), weight)
+    }
 
-        let min = inflows.values().cloned().min().unwrap_or(0);
-
-        let mut shifted: BTreeMap<u32, u128> = BTreeMap::new();
-        for (subnet_id, value) in inflows.iter() {
-            let shifted_value = value.saturating_sub(min);
-            shifted.insert(
-                *subnet_id,
-                if shifted_value <= 0 {
-                    0
-                } else {
-                    shifted_value as u128
-                },
-            );
+    /// Give an unusable or globally cancelled round a terminal outcome without inventing a
+    /// consensus decision. Retain its allocation. Missing allocation is zero; invalid percentages
+    /// cannot exceed the epoch budget. Cancellation has no effect on later elections.
+    fn cancel_consensus_round(subnet_id: u32, subnet_epoch: u32) -> Weight {
+        let db_weight = T::DbWeight::get();
+        let mut weight = db_weight.reads(1);
+        if ConsensusRoundSettlementStatus::<T>::get(subnet_id, subnet_epoch) != Some(false) {
+            return weight;
         }
-
-        let sum: u128 = shifted
-            .values()
-            .fold(0u128, |acc, value| acc.saturating_add(*value));
-
-        let mut current_inflow_weights: BTreeMap<u32, u128> = BTreeMap::new();
-        for (subnet_id, value) in shifted.iter() {
-            let inflow_weight = if sum == 0 {
-                0
-            } else {
-                Self::percent_div(*value, sum)
-            };
-            current_inflow_weights.insert(*subnet_id, inflow_weight);
-        }
-
-        let smoothing_alpha = SubnetNetFlowSmoothingAlpha::<T>::get();
-        let inverse_alpha = Self::percentage_factor_as_u128().saturating_sub(smoothing_alpha);
+        // Elections occur at slot + epoch * EpochLength; their allocation is epoch + 1.
+        let emission_epoch = subnet_epoch.saturating_add(1);
+        let allocation = FinalSubnetEmissionWeights::<T>::get(emission_epoch);
         weight = weight.saturating_add(db_weight.reads(1));
-
-        let mut smoothed_inflow_weights: BTreeMap<u32, u128> = BTreeMap::new();
-        for subnet_id in inflows.keys() {
-            let current_weight = current_inflow_weights.get(subnet_id).copied().unwrap_or(0);
-            let previous_weight = SubnetNetFlowSmoothedWeight::<T>::get(subnet_id);
+        let subnet_weight = allocation
+            .subnet_weights
+            .get(&subnet_id)
+            .copied()
+            .unwrap_or(0)
+            .min(Self::percentage_factor_as_u128());
+        let reward = Self::percent_mul(allocation.subnets_emissions, subnet_weight);
+        let next_capacitor = if reward == 0 {
+            None
+        } else {
             weight = weight.saturating_add(db_weight.reads(1));
+            Some(SubnetRewardCapacitor::<T>::get(subnet_id).saturating_add(reward))
+        };
 
-            let smoothed_weight = Self::percent_mul(current_weight, smoothing_alpha)
-                .saturating_add(Self::percent_mul(previous_weight, inverse_alpha))
-                .min(Self::percentage_factor_as_u128());
-
-            if smoothed_weight == 0 {
-                SubnetNetFlowSmoothedWeight::<T>::remove(subnet_id);
-            } else {
-                SubnetNetFlowSmoothedWeight::<T>::insert(subnet_id, smoothed_weight);
-            }
+        weight = weight.saturating_add(Self::finalize_consensus_round(subnet_id, subnet_epoch));
+        if let Some(balance) = next_capacitor {
+            SubnetRewardCapacitor::<T>::insert(subnet_id, balance);
             weight = weight.saturating_add(db_weight.writes(1));
-
-            smoothed_inflow_weights.insert(*subnet_id, smoothed_weight);
         }
-
-        (smoothed_inflow_weights, weight)
+        Self::deposit_event(Event::ConsensusRoundCancelled {
+            subnet_id,
+            subnet_epoch,
+        });
+        weight
     }
 
     pub fn precheck_subnet_consensus_submission(
         subnet_id: u32,
         prev_subnet_epoch: u32,
-        _current_epoch: u32,
     ) -> (Option<ConsensusSubmissionData<T>>, Weight) {
         let mut weight = Weight::zero();
         let db_weight = T::DbWeight::get();
+
+        weight = weight.saturating_add(db_weight.reads(1));
+        if Self::is_consensus_round_settled(subnet_id, prev_subnet_epoch) {
+            return (None, weight);
+        }
+        weight = weight.saturating_add(db_weight.reads(2));
+        if Self::consensus_round_precedes_network_resume(subnet_id, prev_subnet_epoch) {
+            return (
+                None,
+                weight.saturating_add(Self::cancel_consensus_round(subnet_id, prev_subnet_epoch)),
+            );
+        }
+
+        // Unusable historical evidence cancels the round without assigning an absence penalty.
+        // The per-round status still prevents duplicate cancellation credits.
+        let Some(round) = SubnetElectedValidator::<T>::get(subnet_id, prev_subnet_epoch) else {
+            return (
+                None,
+                weight
+                    .saturating_add(db_weight.reads(1))
+                    .saturating_add(Self::cancel_consensus_round(subnet_id, prev_subnet_epoch)),
+            );
+        };
+        weight = weight.saturating_add(db_weight.reads(1));
+
+        weight = weight.saturating_add(db_weight.reads(1));
+        let Some(attestor_weight_snapshot) =
+            SubnetConsensusAttestorWeights::<T>::get(subnet_id, prev_subnet_epoch)
+        else {
+            return (
+                None,
+                weight.saturating_add(Self::cancel_consensus_round(subnet_id, prev_subnet_epoch)),
+            );
+        };
+
+        if Self::validate_consensus_attestor_weight_snapshot(&round, &attestor_weight_snapshot)
+            .is_err()
+        {
+            return (
+                None,
+                weight.saturating_add(Self::cancel_consensus_round(subnet_id, prev_subnet_epoch)),
+            );
+        }
 
         // SubnetConsensusSubmission
         weight = weight.saturating_add(db_weight.reads(1));
@@ -1160,156 +1379,146 @@ impl<T: Config> Pallet<T> {
         {
             Ok(submission) => submission,
             Err(()) => {
-                // Check if a validator was elected
-                // - Make sure they did their job and submitted consensus data
-                // - If not, penalize the subnet and validator
+                // Missing proposals retain the allocation belonging to this exact round,
+                // without borrowing another round's allocation.
+                let emission_epoch = prev_subnet_epoch.saturating_add(1);
+                let allocation = FinalSubnetEmissionWeights::<T>::get(emission_epoch);
                 weight = weight.saturating_add(db_weight.reads(1));
-                if let Some(round) = SubnetElectedValidator::<T>::get(subnet_id, prev_subnet_epoch)
-                {
+                let subnet_weight = allocation
+                    .subnet_weights
+                    .get(&subnet_id)
+                    .copied()
+                    .unwrap_or(0)
+                    .min(Self::percentage_factor_as_u128());
+                let reward = Self::percent_mul(allocation.subnets_emissions, subnet_weight);
+                let next_capacitor = if reward > 0 {
                     weight = weight.saturating_add(db_weight.reads(1));
-                    if Self::is_consensus_round_settled(subnet_id, prev_subnet_epoch) {
-                        return (None, weight);
-                    }
+                    Some(SubnetRewardCapacitor::<T>::get(subnet_id).saturating_add(reward))
+                } else {
+                    None
+                };
 
-                    let validator_subnet_node_id = round.validator_subnet_node_id;
+                let validator_subnet_node_id = round.validator_subnet_node_id;
 
-                    // Apply economic losses while leaving reputation loss to the existing
-                    // absence-specific node and subnet penalties below.
-                    let (slash_result, slash_weight) = Self::apply_validator_economic_slashes(
+                // Apply economic losses while leaving reputation loss to the existing
+                // absence-specific node and subnet penalties below.
+                let (_, slash_weight) = Self::apply_subnet_node_slash(
+                    subnet_id,
+                    validator_subnet_node_id,
+                    0,
+                    round.policy.min_attestation_percentage,
+                    round.policy.base_slash_percentage,
+                    round.policy.max_slash_amount,
+                    round.validator_node_stake_balance,
+                );
+                weight = weight.saturating_add(slash_weight);
+                if let Some(balance) = next_capacitor {
+                    SubnetRewardCapacitor::<T>::insert(subnet_id, balance);
+                    weight = weight.saturating_add(db_weight.writes(1));
+                }
+                weight = weight
+                    .saturating_add(Self::finalize_consensus_round(subnet_id, prev_subnet_epoch));
+
+                //
+                // Update subnet rep
+                //
+                Self::decrease_subnet_reputation(
+                    subnet_id,
+                    round.policy.validator_absent_subnet_reputation_factor,
+                    None,
+                );
+                weight = weight.saturating_add(db_weight.reads_writes(1, 1));
+
+                // The elected validator cannot remove self if elected so we don't check if they exist
+
+                //
+                // Update node rep
+                //
+                let mut newly_pending_admitted_removals = BoundedVec::default();
+                let reputation_factors = round.policy.reputation_factors;
+                weight = weight.saturating_add(db_weight.reads(1));
+                if let Some(rep) =
+                    SubnetNodeReputation::<T>::get(subnet_id, validator_subnet_node_id)
+                {
+                    let new_reputation =
+                        Self::decrease_rep(rep, reputation_factors.validator_absent_decrease, None);
+                    weight = weight.saturating_add(Self::persist_node_reputation_change(
                         subnet_id,
                         validator_subnet_node_id,
-                        0,
-                        round.policy.min_attestation_percentage,
-                        round.policy.base_slash_percentage,
-                        round.policy.max_slash_amount,
-                        round.validator_node_stake_balance,
-                        0,
-                        round.validator_delegate_stake_balance,
-                        round.policy.validator_delegate_stake_slash_threshold,
-                        round.policy.base_validator_delegate_stake_slash_percentage,
-                        round.policy.max_validator_delegate_stake_slash_amount,
-                    );
-                    weight = weight.saturating_add(slash_weight);
-                    if slash_result.is_err() {
-                        // Keep the immutable round, pending marker, and both liability locks for
-                        // an exact retry. Absence reputation must not be charged until its
-                        // economic settlement commits successfully.
-                        return (None, weight);
-                    }
-                    weight = weight.saturating_add(Self::finalize_consensus_round_slash_liability(
-                        subnet_id,
-                        prev_subnet_epoch,
+                        rep,
+                        new_reputation,
                     ));
 
-                    //
-                    // Update subnet rep
-                    //
-                    Self::decrease_subnet_reputation(
-                        subnet_id,
-                        round.policy.validator_absent_subnet_reputation_factor,
-                        None,
-                    );
-                    weight = weight.saturating_add(db_weight.reads_writes(1, 1));
-
-                    // The elected validator cannot remove self if elected so we don't check if they exist
-
-                    //
-                    // Update node rep
-                    //
-                    let mut newly_pending_active_removals = BoundedVec::default();
-                    let reputation_factors = round.policy.reputation_factors;
-                    if let Some(rep) =
-                        SubnetNodeReputation::<T>::get(subnet_id, validator_subnet_node_id)
-                    {
-                        let new_reputation = Self::decrease_and_return_node_reputation(
-                            subnet_id,
-                            validator_subnet_node_id,
-                            rep,
-                            reputation_factors.validator_absent_decrease,
-                            None,
-                        );
-
-                        let min_node_reputation = round
-                            .emergency
-                            .as_ref()
-                            .map(|snapshot| snapshot.min_subnet_node_reputation)
-                            .unwrap_or(round.policy.min_subnet_node_reputation);
-                        if new_reputation < min_node_reputation {
-                            let (pending_weight, inserted) =
-                                Self::persist_pending_active_node_removal(
-                                    subnet_id,
-                                    validator_subnet_node_id,
-                                );
-                            weight = weight.saturating_add(pending_weight);
-                            if inserted {
-                                newly_pending_active_removals
-                                    .try_push(validator_subnet_node_id)
-                                    .expect("one missing proposer fits the active-removal event");
-                            }
+                    let min_node_reputation = round.policy.min_subnet_node_reputation;
+                    if new_reputation < min_node_reputation {
+                        let (pending_weight, inserted) =
+                            Self::persist_pending_admitted_node_removal(
+                                subnet_id,
+                                validator_subnet_node_id,
+                            );
+                        weight = weight.saturating_add(pending_weight);
+                        if inserted {
+                            // The removal marker is already durable. Event capacity must not
+                            // abort a settled round or prevent the next election.
+                            let _ = newly_pending_admitted_removals
+                                .try_push(validator_subnet_node_id);
                         }
                     }
+                }
 
-                    weight = weight.saturating_add(db_weight.reads_writes(1, 1));
-                    if !newly_pending_active_removals.is_empty() {
-                        Self::deposit_event(Event::SubnetNodesPendingRemoval {
-                            subnet_id,
-                            active_subnet_node_ids: newly_pending_active_removals,
-                            registered_subnet_node_ids: BoundedVec::default(),
-                        });
-                    }
+                if !newly_pending_admitted_removals.is_empty() {
+                    Self::deposit_event(Event::SubnetNodesPendingRemoval {
+                        subnet_id,
+                        admitted_subnet_node_ids: newly_pending_admitted_removals,
+                        queued_subnet_node_ids: BoundedVec::default(),
+                    });
                 }
 
                 return (None, weight);
             }
         };
 
-        let Some(round) = SubnetElectedValidator::<T>::get(subnet_id, prev_subnet_epoch) else {
-            return (None, weight.saturating_add(db_weight.reads(1)));
-        };
-        weight = weight.saturating_add(db_weight.reads(1));
-
-        weight = weight.saturating_add(db_weight.reads(1));
-        if Self::is_consensus_round_settled(subnet_id, prev_subnet_epoch) {
-            return (None, weight);
+        // Proposal-time quarantine subtracts eligible members. Wide sums preserve the exact
+        // ratio without narrowing intermediate arithmetic; malformed membership cancels the round.
+        let mut eligible_ids = BTreeSet::new();
+        let mut eligible_weight = U256::zero();
+        for node_id in &submission.validator_ids {
+            if !eligible_ids.insert(*node_id) {
+                return (
+                    None,
+                    weight
+                        .saturating_add(Self::cancel_consensus_round(subnet_id, prev_subnet_epoch)),
+                );
+            }
+            let Some(node_weight) = attestor_weight_snapshot.weights.get(node_id) else {
+                return (
+                    None,
+                    weight
+                        .saturating_add(Self::cancel_consensus_round(subnet_id, prev_subnet_epoch)),
+                );
+            };
+            eligible_weight += U256::from(*node_weight);
         }
-
-        weight = weight.saturating_add(db_weight.reads(1));
-        let Some(attestor_weight_snapshot) =
-            SubnetConsensusAttestorWeights::<T>::get(subnet_id, prev_subnet_epoch)
-        else {
-            return (None, weight);
-        };
-
-        let attestation_ratio = if attestor_weight_snapshot.total_weight > 0 {
-            let attested_weight =
-                match submission
-                    .attests
-                    .keys()
-                    .try_fold(0u128, |acc, subnet_node_id| {
-                        acc.checked_add(
-                            attestor_weight_snapshot
-                                .weights
-                                .get(subnet_node_id)
-                                .copied()
-                                .unwrap_or(0),
-                        )
-                    }) {
-                    Some(weight) => weight,
-                    None => return (None, weight),
-                };
-
-            Self::percent_div(attested_weight, attestor_weight_snapshot.total_weight)
-                .clamp(0, Self::percentage_factor_as_u128())
+        let mut attested_weight = U256::zero();
+        for node_id in submission.attests.keys() {
+            if !eligible_ids.contains(node_id) {
+                return (
+                    None,
+                    weight
+                        .saturating_add(Self::cancel_consensus_round(subnet_id, prev_subnet_epoch)),
+                );
+            }
+            attested_weight += U256::from(attestor_weight_snapshot.weights[node_id]);
+        }
+        let attestation_ratio = if !eligible_weight.is_zero() {
+            (attested_weight * U256::from(Self::percentage_factor_as_u128()) / eligible_weight)
+                .as_u128()
         } else {
             0
         };
 
-        let eligible_validator_identities: BTreeSet<u32> = submission
-            .validator_identity_ids
-            .values()
-            .copied()
-            .collect();
-        let eligible_validator_identity_count = eligible_validator_identities.len() as u32;
+        // Proposal membership is immutable. Only the actual attesting set grows afterward.
+        let eligible_validator_identity_count = submission.eligible_validator_identity_count;
         let attesting_validator_identities: BTreeSet<u32> = submission
             .attests
             .keys()
@@ -1331,16 +1540,15 @@ impl<T: Config> Pallet<T> {
             0
         };
 
-        let (data, weight_sum) = match Self::canonicalize_consensus_data_entries(submission.data) {
-            Ok(canonical_data) => canonical_data,
-            Err(_) => return (None, weight),
-        };
+        // Proposal creation already sorted/deduplicated these scores and checked their sum.
+        // No runtime operation changes them afterward; retain the original reward denominator.
+        let data = submission.data;
+        let weight_sum = submission.weight_sum;
 
         let consensus_data = ConsensusSubmissionData::<T> {
             policy: round.policy,
             validator_subnet_node_id: submission.validator_id,
             validator_node_stake_balance: round.validator_node_stake_balance,
-            validator_delegate_stake_balance: round.validator_delegate_stake_balance,
             validator_epoch_progress: submission.validator_epoch_progress,
             validator_reward_factor: submission.validator_reward_factor,
             attestation_ratio,
@@ -1354,144 +1562,58 @@ impl<T: Config> Pallet<T> {
             subnet_nodes: submission.subnet_nodes,
             prioritize_queue_node_id: submission.prioritize_queue_node_id,
             remove_queue_node_id: submission.remove_queue_node_id,
-            emergency: submission.emergency,
         };
 
         (Some(consensus_data), weight)
     }
 
-    /// Calculate the subnets rewards and how they are distributed throughout the subnet
-    ///
-    /// # Arguments
-    ///
-    /// * `subnet_id` - The id of the subnet to calculate rewards for
-    /// * `overall_rewards` - The total rewards for all subnets this epoch
-    /// * `emission_weight` - The weight of the subnet
-    ///
-    /// # Returns
-    ///
-    /// * `RewardsData` - The rewards data for the subnet
-    /// * `Weight` - The weight of the subnet
-    ///
-    pub fn calculate_rewards(
-        subnet_id: u32,
-        overall_rewards: u128,
-        emission_weight: u128,
-    ) -> (RewardsData, Weight) {
-        let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        Self::calculate_rewards_for_epoch(
-            subnet_id,
-            overall_rewards,
-            emission_weight,
-            current_subnet_epoch,
-        )
-    }
-
-    pub fn calculate_rewards_for_epoch(
-        subnet_id: u32,
-        overall_rewards: u128,
-        emission_weight: u128,
-        current_subnet_epoch: u32,
-    ) -> (RewardsData, Weight) {
-        let mut weight = Weight::zero();
-        let db_weight = T::DbWeight::get();
-
-        // --- Get owner rewards
-        let subnet_owner_percentage = SubnetOwnerPercentage::<T>::get();
-        weight = weight.saturating_add(db_weight.reads(1));
-
-        // --- Get delegators rewards
-        let mut delegate_stake_rewards_percentage =
-            SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id);
-        weight = weight.saturating_add(db_weight.reads(1));
-        let mut pending_update = None;
-        let evaluated_subnet_epoch = current_subnet_epoch.saturating_sub(1);
-        if let Some(pending) = PendingSubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id) {
-            weight = weight.saturating_add(db_weight.reads(1));
-            if pending.effective_subnet_epoch <= evaluated_subnet_epoch {
-                delegate_stake_rewards_percentage = pending.value;
-                pending_update = Some(pending);
-            }
-        } else {
-            weight = weight.saturating_add(db_weight.reads(1));
-        }
-
-        // Validate the complete split before activating a pending value. A malformed current or
-        // pending rate therefore cannot be persisted by this accounting path, and its allocation
-        // is zero rather than a partially over-budget `RewardsData` value.
-        let Some(rewards_data) = Self::checked_subnet_reward_split(
-            overall_rewards,
-            emission_weight,
-            subnet_owner_percentage,
-            delegate_stake_rewards_percentage,
-        ) else {
-            return (RewardsData::default(), weight);
-        };
-
-        if let Some(pending) = pending_update {
-            SubnetDelegateStakeRewardsPercentage::<T>::insert(subnet_id, pending.value);
-            PendingSubnetDelegateStakeRewardsPercentage::<T>::remove(subnet_id);
-            weight = weight.saturating_add(db_weight.writes(2));
-            Self::deposit_event(Event::SubnetDelegateStakeRewardsPercentageUpdate {
-                subnet_id,
-                owner: pending.owner,
-                value: pending.value,
-            });
-        }
-
-        (rewards_data, weight)
-    }
-
-    /// Calculate one subnet's complete reward split, rejecting every malformed percentage and
-    /// proving that the resulting liabilities exactly partition (and never exceed) its budget.
-    fn checked_subnet_reward_split(
+    /// Calculate one subnet's complete reward split for any input, capping percentages at 100%.
+    /// Storage writes must still validate percentages; clamping here prevents malformed reward
+    /// inputs from blocking settlement and leaves every valid split unchanged.
+    fn subnet_reward_split(
         overall_rewards: u128,
         emission_weight: u128,
         subnet_owner_percentage: u128,
         subnet_delegate_stake_rewards_percentage: u128,
-    ) -> Option<RewardsData> {
+    ) -> RewardsData {
         let percentage_factor = Self::percentage_factor_as_u128();
-        if emission_weight > percentage_factor
-            || subnet_owner_percentage > percentage_factor
-            || subnet_delegate_stake_rewards_percentage > percentage_factor
-        {
-            return None;
-        }
+        let emission_weight = emission_weight.min(percentage_factor);
+        let subnet_owner_percentage = subnet_owner_percentage.min(percentage_factor);
+        let subnet_delegate_stake_rewards_percentage =
+            subnet_delegate_stake_rewards_percentage.min(percentage_factor);
 
+        // percent_mul uses U256 intermediates and rounds down. With percentages at most 100%,
+        // each component is bounded by its input, even for u128::MAX, so subtraction is exact.
+        // Giving nodes the remainder makes owner + delegates + nodes equal the subnet budget.
         let overall_subnet_reward = Self::percent_mul(overall_rewards, emission_weight);
         let subnet_owner_reward = Self::percent_mul(overall_subnet_reward, subnet_owner_percentage);
-        let subnet_rewards = overall_subnet_reward.checked_sub(subnet_owner_reward)?;
+        let subnet_rewards = overall_subnet_reward - subnet_owner_reward;
         let delegate_stake_rewards =
             Self::percent_mul(subnet_rewards, subnet_delegate_stake_rewards_percentage);
-        let subnet_node_rewards = subnet_rewards.checked_sub(delegate_stake_rewards)?;
+        let subnet_node_rewards = subnet_rewards - delegate_stake_rewards;
 
-        let combined_allocation = subnet_owner_reward
-            .checked_add(delegate_stake_rewards)?
-            .checked_add(subnet_node_rewards)?;
-        if combined_allocation != overall_subnet_reward {
-            return None;
-        }
-
-        Some(RewardsData {
+        RewardsData {
             overall_subnet_reward,
             subnet_owner_reward,
             subnet_rewards,
             delegate_stake_rewards,
             subnet_node_rewards,
-        })
+        }
     }
 
     pub fn calculate_rewards_with_policy(
         overall_rewards: u128,
         emission_weight: u128,
         policy: &ConsensusPolicySnapshot,
-    ) -> Option<(RewardsData, Weight)> {
-        Self::checked_subnet_reward_split(
-            overall_rewards,
-            emission_weight,
-            policy.subnet_owner_percentage,
-            policy.subnet_delegate_stake_rewards_percentage,
+    ) -> (RewardsData, Weight) {
+        (
+            Self::subnet_reward_split(
+                overall_rewards,
+                emission_weight,
+                policy.subnet_owner_percentage,
+                policy.subnet_delegate_stake_rewards_percentage,
+            ),
+            Weight::zero(),
         )
-        .map(|rewards_data| (rewards_data, Weight::zero()))
     }
 }

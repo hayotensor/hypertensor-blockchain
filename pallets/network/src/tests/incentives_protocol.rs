@@ -4,27 +4,22 @@ use crate::{
     AccountSubnetDelegateStakeShares, AccountValidatorDelegateStakeShares, BaseValidatorReward,
     ColdkeyValidatorId, ConsensusSubmissionData, ConsensusValidatorIdentityAttestationPercentage,
     ConsensusValidatorNodeCountDecay, ConsensusValidatorStakeWeightPower, DelegateAccountStake,
-    DelegateStakeSubnetRemovalInterval, EmergencySubnetNodeElectionData,
-    EmergencySubnetValidatorData, Error, FinalSubnetEmissionWeights, IdleClassificationEpochs,
-    IncludedClassificationEpochs, MaxSubnetNodes, MaxSubnets, MinSubnetMinStake,
-    MinSubnetNodeReputation, MinSubnetNodes, MinSubnetReputation, NodeSubnetStake, PeerInfo,
-    PendingActiveNodeRemovals, PendingConsensusValidatorNodeCountDecay,
-    PendingConsensusValidatorStakeWeightPower, PendingOwnerU128Update, QueueImmunityEpochs,
-    RegisteredSubnetNodesData, RewardsData, SubnetConsensusAttestorWeights,
-    SubnetConsensusSubmission, SubnetData, SubnetElectedValidator, SubnetName, SubnetNode,
-    SubnetNodeClass, SubnetNodeClassification, SubnetNodeConsecutiveIncludedEpochs,
-    SubnetNodeConsensusData, SubnetNodeElectionSlots, SubnetNodeIdleConsecutiveEpochs,
-    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeQueue, SubnetNodeQueueEpochs,
-    SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData, SubnetOwner,
-    SubnetPauseCooldownEpochs, SubnetPauseData, SubnetRemovalReason, SubnetReputation,
-    SubnetReputationFactorSchedules, SubnetState, SubnetsData, TotalActiveSubnets,
-    TotalDelegateStake, TotalSubnetDelegateStakeBalance, TotalSubnetDelegateStakeCirculatingShares,
-    TotalSubnetDelegateStakeShares, TotalSubnetNodeUids, TotalSubnetNodes, TotalSubnetUids,
-    TotalValidatorDelegateStakeBalance, TotalValidatorNodes, ValidatorAbsentSubnetReputationFactor,
-    ValidatorColdkey, ValidatorDelegateStakeBalance, ValidatorDelegateStakeCirculatingShares,
-    ValidatorDelegateStakeShares, ValidatorNodeDelegateStakeWeightUpdateInterval,
-    ValidatorNodeDelegateStakeWeights, ValidatorSubnetNodes, ValidatorsData,
-    NETWORK_EPOCH_PRELIMINARIES_SLOT,
+    DelegateStakeSubnetRemovalInterval, Error, FinalSubnetEmissionWeights, MaxSubnetNodes,
+    MaxSubnets, MinSubnetMinStake, MinSubnetNodeReputation, MinSubnetNodes, MinSubnetReputation,
+    NodeSubnetStake, PeerInfo, PendingAdmittedNodeRemovals, ProbationRounds, QueueImmunityEpochs,
+    QueuedSubnetNodesData, RewardsData, SubnetConsensusAttestorWeights, SubnetConsensusSubmission,
+    SubnetData, SubnetElectedValidator, SubnetName, SubnetNode, SubnetNodeClass,
+    SubnetNodeClassification, SubnetNodeConsensusData, SubnetNodeElectionSlots,
+    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeProbationProgress, SubnetNodeQueue,
+    SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData,
+    SubnetOwner, SubnetRemovalReason, SubnetReputation, SubnetReputationFactorsConfig, SubnetState,
+    SubnetsData, TotalActiveSubnets, TotalDelegateStake, TotalSubnetDelegateStakeBalance,
+    TotalSubnetDelegateStakeCirculatingShares, TotalSubnetDelegateStakeShares, TotalSubnetNodeUids,
+    TotalSubnetNodes, TotalSubnetUids, TotalValidatorDelegateStakeBalance, TotalValidatorNodes,
+    ValidatorAbsentSubnetReputationFactor, ValidatorColdkey, ValidatorDelegateStakeBalance,
+    ValidatorDelegateStakeCirculatingShares, ValidatorDelegateStakeShares,
+    ValidatorNodeDelegateStakeWeightUpdateInterval, ValidatorNodeDelegateStakeWeights,
+    ValidatorSubnetNodes, ValidatorsData, NETWORK_EPOCH_PRELIMINARIES_SLOT,
 };
 use crate::{AttestEntry, ConsensusPolicySnapshot, Event, SubnetReputationFactors};
 use frame_support::dispatch::{DispatchResultWithPostInfo, Pays};
@@ -62,7 +57,7 @@ fn canonical_expected_consensus_data_for_submission(
     for entry in data {
         let included = SubnetNodesData::<Test>::try_get(subnet_id, entry.subnet_node_id)
             .map(|subnet_node| {
-                subnet_node.has_classification(&SubnetNodeClass::Included, subnet_epoch)
+                subnet_node.has_classification(&SubnetNodeClass::Probation, subnet_epoch)
             })
             .unwrap_or(false);
 
@@ -76,31 +71,6 @@ fn canonical_expected_consensus_data_for_submission(
                 })
                 .or_insert(entry.score);
         }
-    }
-
-    lowest_scores
-        .into_iter()
-        .map(|(subnet_node_id, score)| SubnetNodeConsensusData {
-            subnet_node_id,
-            score,
-        })
-        .collect()
-}
-
-fn canonical_expected_stored_consensus_data(
-    data: &[SubnetNodeConsensusData],
-) -> Vec<SubnetNodeConsensusData> {
-    let mut lowest_scores = BTreeMap::new();
-
-    for entry in data {
-        lowest_scores
-            .entry(entry.subnet_node_id)
-            .and_modify(|score| {
-                if entry.score < *score {
-                    *score = entry.score;
-                }
-            })
-            .or_insert(entry.score);
     }
 
     lowest_scores
@@ -132,13 +102,27 @@ fn build_elected_subnet_for_consensus(
     subnet_name: Vec<u8>,
     node_count: u32,
 ) -> (u32, u32, u32, AccountId, Vec<SubnetNodeConsensusData>) {
-    build_elected_subnet_for_consensus_with_setup(subnet_name, node_count, |_| {})
+    build_elected_subnet_for_consensus_with_setup(subnet_name, node_count, |subnet_id| {
+        set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+    })
 }
 
 fn build_elected_subnet_for_consensus_with_setup(
     subnet_name: Vec<u8>,
     node_count: u32,
     configure_before_election: impl FnOnce(u32),
+) -> (u32, u32, u32, AccountId, Vec<SubnetNodeConsensusData>) {
+    build_elected_subnet_for_consensus_with_candidate_setup(
+        subnet_name,
+        node_count,
+        |subnet_id, _| configure_before_election(subnet_id),
+    )
+}
+
+fn build_elected_subnet_for_consensus_with_candidate_setup(
+    subnet_name: Vec<u8>,
+    node_count: u32,
+    configure_before_election: impl FnOnce(u32, u32),
 ) -> (u32, u32, u32, AccountId, Vec<SubnetNodeConsensusData>) {
     increase_epochs(50);
 
@@ -158,15 +142,22 @@ fn build_elected_subnet_for_consensus_with_setup(
 
     let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
     let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
-    configure_before_election(subnet_id);
-
     let epoch = System::block_number() / EpochLength::get();
     set_block_to_subnet_slot_epoch(epoch, subnet_id);
 
     let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-    Network::elect_validator(subnet_id, subnet_epoch, System::block_number());
+    // The draw is pure and stable within this block. Role-specific fixture setup must happen
+    // before election writes any snapshot, not by rewriting an already-elected round.
+    let candidates = Network::resolve_consensus_validator_ids(subnet_id);
+    let index =
+        Network::get_bounded_random_index((subnet_id, subnet_epoch), candidates.len() as u32)
+            .unwrap();
+    let expected_proposer = candidates[index as usize];
+    configure_before_election(subnet_id, expected_proposer);
+    Network::elect_validator(subnet_id, subnet_epoch);
 
     let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch).unwrap();
+    assert_eq!(elected_node_id, expected_proposer);
     let hotkey = Network::get_subnet_node_associated_hotkey(subnet_id, elected_node_id).unwrap();
     let consensus_data = get_subnet_node_consensus_data(
         subnet_id_key_offset,
@@ -184,6 +175,26 @@ fn build_elected_subnet_for_consensus_with_setup(
     )
 }
 
+fn calculate_fixture_attestor_weights(
+    subnet_id: u32,
+    subnet_epoch: u32,
+    node_ids: &[u32],
+) -> Result<crate::ConsensusAttestorWeightSnapshot, Error<Test>> {
+    let identities = node_ids
+        .iter()
+        .map(|id| {
+            SubnetNodeValidatorId::<Test>::get(subnet_id, id)
+                .map(|validator_id| (*id, validator_id))
+                .ok_or(Error::<Test>::InvalidSubnetNodeId)
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    Ok(Network::snapshot_consensus_attestor_weights(
+        subnet_id,
+        &Network::consensus_policy_snapshot(subnet_id),
+        &identities,
+    ))
+}
+
 fn set_validator_delegate_weight_for_subnet_node(
     subnet_id: u32,
     subnet_node_id: u32,
@@ -193,7 +204,7 @@ fn set_validator_delegate_weight_for_subnet_node(
     ValidatorDelegateStakeBalance::<Test>::insert(validator_id, weight);
 }
 
-fn set_equal_validator_delegate_weights_for_elected_round(subnet_id: u32, node_count: u32) {
+fn set_equal_validator_delegate_weights_before_election(subnet_id: u32, node_count: u32) {
     for subnet_node_id in 1..=node_count {
         set_validator_delegate_weight_for_subnet_node(subnet_id, subnet_node_id, 1);
     }
@@ -250,40 +261,6 @@ fn set_subnet_node_validator(subnet_id: u32, subnet_node_id: u32, validator_id: 
     });
 }
 
-fn set_elected_round_validator_identity(
-    subnet_id: u32,
-    subnet_epoch: u32,
-    subnet_node_id: u32,
-    validator_id: u32,
-) {
-    SubnetElectedValidator::<Test>::mutate(subnet_id, subnet_epoch, |maybe_round| {
-        maybe_round
-            .as_mut()
-            .expect("elected round must exist")
-            .eligible_validator_identity_ids
-            .insert(subnet_node_id, validator_id);
-    });
-}
-
-fn install_active_emergency_validator_set(subnet_id: u32, subnet_node_ids: Vec<u32>) {
-    let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-    EmergencySubnetNodeElectionData::<Test>::insert(
-        subnet_id,
-        EmergencySubnetValidatorData {
-            subnet_node_ids,
-            target_emergency_validators_epochs: 1,
-            max_emergency_validators_epoch: subnet_epoch.saturating_add(1),
-            total_epochs: 0,
-            activated: true,
-            started_subnet_epoch: subnet_epoch,
-            reputation_factors: Network::get_reputation_factors_for_epoch(subnet_id, subnet_epoch),
-            min_subnet_node_reputation: MinSubnetNodeReputation::<Test>::get(subnet_id),
-            min_weight_decrease_reputation_threshold:
-                SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id),
-        },
-    );
-}
-
 fn setup_validator_owned_nodes(
     validator_id: u32,
     coldkey_n: u32,
@@ -309,7 +286,6 @@ fn setup_validator_owned_nodes(
                     consensus_mechanism: Default::default(),
                     state: SubnetState::Active,
                     consensus_eligible_from_subnet_epoch: Some(0),
-                    pause: None,
                 },
             );
         }
@@ -401,11 +377,7 @@ fn propose_and_precheck_identity_gate_round_with_setup(
     attest_subnet_nodes(subnet_id, additional_attestors);
     configure_after_attestation();
 
-    let (submission, _) = Network::precheck_subnet_consensus_submission(
-        subnet_id,
-        subnet_epoch,
-        Network::get_current_epoch_as_u32(),
-    );
+    let (submission, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
     submission.expect("submitted identity-gate round must precheck")
 }
 
@@ -428,33 +400,33 @@ fn distribute_identity_gate_round_with_rewards(
     submission: ConsensusSubmissionData<Test>,
     rewards_data: RewardsData,
 ) {
-    Network::distribute_rewards(
+    Network::distribute_rewards_for_round(
         &mut WeightMeter::new(),
         subnet_id,
         subnet_epoch.saturating_add(1),
+        subnet_epoch.saturating_add(1).saturating_sub(1),
         submission,
         rewards_data,
     );
 }
 
 fn configure_identity_derived_reputation_test_policy(subnet_id: u32) {
-    SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-        schedule.current.included_increase = test_percent(1, 10);
-        schedule.current.absent_decrease = test_percent(1, 10);
-        schedule.current.below_min_weight_decrease = test_percent(1, 10);
-        schedule.pending = None;
+    SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+        schedule.included_increase = test_percent(1, 10);
+        schedule.absent_decrease = test_percent(1, 10);
+        schedule.below_min_weight_decrease = test_percent(1, 10);
     });
     SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::insert(subnet_id, test_percent(1, 10));
-    IncludedClassificationEpochs::<Test>::insert(subnet_id, 5);
+    ProbationRounds::<Test>::insert(subnet_id, 5);
 }
 
-fn force_subnet_node_to_included(subnet_id: u32, subnet_node_id: u32) {
+fn force_subnet_node_to_probation(subnet_id: u32, subnet_node_id: u32) {
     SubnetNodesData::<Test>::mutate(subnet_id, subnet_node_id, |subnet_node| {
-        subnet_node.classification.node_class = SubnetNodeClass::Included;
+        subnet_node.classification.node_class = SubnetNodeClass::Probation;
     });
 }
 
-fn force_submitted_subnet_nodes_to_included(
+fn force_submitted_subnet_nodes_to_probation(
     subnet_id: u32,
     subnet_epoch: u32,
     subnet_node_ids: &[u32],
@@ -465,30 +437,13 @@ fn force_submitted_subnet_nodes_to_included(
             .expect("proposal must exist before its classification snapshot is adjusted");
         for subnet_node in &mut submission.subnet_nodes {
             if subnet_node_ids.contains(&subnet_node.id) {
-                subnet_node.classification.node_class = SubnetNodeClass::Included;
+                subnet_node.classification.node_class = SubnetNodeClass::Probation;
             }
         }
     });
     for subnet_node_id in subnet_node_ids {
-        force_subnet_node_to_included(subnet_id, *subnet_node_id);
+        force_subnet_node_to_probation(subnet_id, *subnet_node_id);
     }
-}
-
-fn force_submitted_subnet_node_to_idle(subnet_id: u32, subnet_epoch: u32, subnet_node_id: u32) {
-    SubnetConsensusSubmission::<Test>::mutate(subnet_id, subnet_epoch, |maybe_submission| {
-        let submission = maybe_submission
-            .as_mut()
-            .expect("proposal must exist before its classification snapshot is adjusted");
-        let subnet_node = submission
-            .subnet_nodes
-            .iter_mut()
-            .find(|subnet_node| subnet_node.id == subnet_node_id)
-            .expect("idle test node must exist in the submitted node snapshot");
-        subnet_node.classification.node_class = SubnetNodeClass::Idle;
-    });
-    SubnetNodesData::<Test>::mutate(subnet_id, subnet_node_id, |subnet_node| {
-        subnet_node.classification.node_class = SubnetNodeClass::Idle;
-    });
 }
 
 #[test]
@@ -615,7 +570,7 @@ fn test_propose_attestation() {
         let blockchain_epoch = Network::get_current_epoch_as_u32();
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_data_vec = get_subnet_node_consensus_data(
             subnet_id_key_offset,
@@ -677,15 +632,18 @@ fn test_propose_attestation() {
             log::error!("node: {:?}", node);
             let subnet_node = SubnetNodesData::<Test>::get(subnet_id, node.id);
             assert!(
-                subnet_node.has_classification(&SubnetNodeClass::Included, subnet_epoch),
+                subnet_node.has_classification(&SubnetNodeClass::Probation, subnet_epoch),
                 "Err: classification {:?}",
                 subnet_node.classification
             );
             assert_ne!(
                 subnet_node.classification.node_class,
-                SubnetNodeClass::Registered
+                SubnetNodeClass::Queued
             );
-            assert_ne!(subnet_node.classification.node_class, SubnetNodeClass::Idle);
+            assert_ne!(
+                subnet_node.classification.node_class,
+                SubnetNodeClass::Probation
+            );
         }
 
         assert_err!(
@@ -800,9 +758,6 @@ fn test_propose_attestation_canonicalizes_duplicate_scores_to_lowest_score() {
         expected_validator_ids.sort_unstable();
         expected_validator_ids.dedup();
         SubnetNodeElectionSlots::<Test>::insert(subnet_id, election_slots);
-        for subnet_node_id in &expected_validator_ids {
-            set_validator_delegate_weight_for_subnet_node(subnet_id, *subnet_node_id, 1);
-        }
 
         let expected_data = canonical_expected_consensus_data_for_submission(
             subnet_id,
@@ -829,6 +784,19 @@ fn test_propose_attestation_canonicalizes_duplicate_scores_to_lowest_score() {
         let submission = SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap();
 
         assert_eq!(submission.data, expected_data);
+        assert_eq!(
+            submission.weight_sum,
+            checked_consensus_score_sum(&expected_data).unwrap()
+        );
+        assert_eq!(
+            submission.eligible_validator_identity_count,
+            submission
+                .validator_identity_ids
+                .values()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .len() as u32
+        );
         assert_unique_sorted_consensus_data(&submission.data);
         assert_eq!(submission.validator_ids, expected_validator_ids);
 
@@ -892,130 +860,239 @@ fn test_propose_attestation_duplicate_overflow_uses_lower_score_before_sum() {
             .score;
 
         assert_eq!(submission.data, expected_data);
+        assert_eq!(
+            submission.weight_sum,
+            checked_consensus_score_sum(&expected_data).unwrap()
+        );
+        assert_eq!(
+            submission.eligible_validator_identity_count,
+            submission
+                .validator_identity_ids
+                .values()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .len() as u32
+        );
         assert_eq!(stored_score, lower_score);
     });
 }
 
 #[test]
-fn test_precheck_canonicalizes_duplicate_stored_scores_without_mutating_storage() {
+fn test_proposal_summaries_survive_votes_and_live_mutations() {
     new_test_ext().execute_with(|| {
-        let node_count = MaxSubnetNodes::<Test>::get().min(12).max(3);
-        let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
+        let n = 6;
+        let (subnet, epoch, proposer, hotkey, data) =
+            build_elected_subnet_for_consensus("summary-mutations".into(), n);
 
         assert_ok!(Network::propose_attestation(
-            RuntimeOrigin::signed(hotkey.clone()),
-            subnet_id,
-            base_data,
+            RuntimeOrigin::signed(hotkey),
+            subnet,
+            data,
             None,
             None,
             None,
-            None,
+            None
         ));
-
-        let mut corrupted_submission =
-            SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap();
-        let duplicate_entry = corrupted_submission.data.first().unwrap().clone();
-        let lower_score = duplicate_entry.score / 2;
-        let higher_score = duplicate_entry
-            .score
-            .saturating_add(duplicate_entry.score.max(1));
-
-        corrupted_submission.data.insert(
-            0,
-            SubnetNodeConsensusData {
-                subnet_node_id: duplicate_entry.subnet_node_id,
-                score: higher_score,
+        let original = SubnetConsensusSubmission::<Test>::get(subnet, epoch).unwrap();
+        let (initial, _) = Network::precheck_subnet_consensus_submission(subnet, epoch);
+        assert_eq!(initial.unwrap().identity_attestation_count, 1);
+        let others: Vec<_> = (1..=n).filter(|id| *id != proposer).collect();
+        let rotated = others[0];
+        let validator = original.validator_identity_ids[&rotated];
+        let coldkey = ValidatorColdkey::<Test>::get(validator).unwrap();
+        let new_coldkey = account(90_001);
+        let new_hotkey = account(90_002);
+        let node_hotkey = account(90_003);
+        let beneficiary = account(90_004);
+        assert_ok!(Network::update_validator_coldkey(
+            RuntimeOrigin::signed(coldkey),
+            validator,
+            new_coldkey.clone()
+        ));
+        assert_ok!(Network::update_validator_hotkey(
+            RuntimeOrigin::signed(new_coldkey.clone()),
+            validator,
+            new_hotkey
+        ));
+        assert_ok!(Network::update_node_hotkey(
+            RuntimeOrigin::signed(new_coldkey.clone()),
+            subnet,
+            rotated,
+            Some(node_hotkey)
+        ));
+        crate::NodeRewardRateUpdatePeriod::<Test>::set(0);
+        assert_ok!(Network::update_validator_delegate_reward_rate(
+            RuntimeOrigin::signed(new_coldkey.clone()),
+            validator,
+            test_percent(1, 10)
+        ));
+        assert_ok!(Network::update_validator_delegate_account(
+            RuntimeOrigin::signed(new_coldkey),
+            validator,
+            Some(beneficiary.clone()),
+            Some(test_percent(1, 10))
+        ));
+        attest_subnet_nodes(subnet, &others);
+        let removed = others[1];
+        let removed_coldkey = Network::get_subnet_node_associated_coldkey(subnet, removed).unwrap();
+        assert_ok!(Network::remove_subnet_node(
+            RuntimeOrigin::signed(removed_coldkey),
+            subnet,
+            removed
+        ));
+        assert!(!SubnetNodesData::<Test>::contains_key(subnet, removed));
+        register_queued_subnet_nodes(
+            subnet,
+            n,
+            n + 1,
+            10_000_000_000_000_000_000_000,
+            MinSubnetMinStake::<Test>::get(),
+            true,
+        );
+        assert!(QueuedSubnetNodesData::<Test>::contains_key(subnet, n + 1));
+        let quarantined = others[2];
+        Network::persist_pending_admitted_node_removal(subnet, quarantined);
+        let mut expected = original.clone();
+        let stored = SubnetConsensusSubmission::<Test>::get(subnet, epoch).unwrap();
+        expected.attests = stored.attests.clone();
+        assert_eq!(
+            stored, expected,
+            "only votes may change in the proposal record"
+        );
+        let (processed, _) = Network::precheck_subnet_consensus_submission(subnet, epoch);
+        let processed = processed.unwrap();
+        assert_eq!(processed.data, original.data);
+        assert_eq!(processed.weight_sum, original.weight_sum);
+        assert_eq!(processed.eligible_validator_identity_count, n);
+        assert_eq!(processed.identity_attestation_count, n);
+        let quarantined_stake = NodeSubnetStake::<Test>::get(quarantined, subnet);
+        let removed_stake = NodeSubnetStake::<Test>::get(removed, subnet);
+        Network::distribute_rewards_for_round(
+            &mut WeightMeter::new(),
+            subnet,
+            epoch + 1,
+            epoch,
+            processed,
+            RewardsData {
+                subnet_node_rewards: 1_000_000_000_000_000_000_000,
+                ..Default::default()
             },
         );
-        corrupted_submission.data.push(SubnetNodeConsensusData {
-            subnet_node_id: duplicate_entry.subnet_node_id,
-            score: lower_score,
-        });
-
-        let expected_data = canonical_expected_stored_consensus_data(&corrupted_submission.data);
-        let expected_weight_sum = checked_consensus_score_sum(&expected_data).unwrap();
-
-        SubnetConsensusSubmission::<Test>::insert(
-            subnet_id,
-            subnet_epoch,
-            corrupted_submission.clone(),
-        );
-
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
-        let result = result.unwrap();
-
-        assert_eq!(result.data, expected_data);
-        assert_eq!(result.data_length, result.data.len() as u32);
-        assert_eq!(result.weight_sum, expected_weight_sum);
         assert_eq!(
-            SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap(),
-            corrupted_submission
+            NodeSubnetStake::<Test>::get(quarantined, subnet),
+            quarantined_stake
         );
+        assert!(
+            NodeSubnetStake::<Test>::get(removed, subnet) > removed_stake,
+            "historical removed-node reward survives"
+        );
+        assert!(
+            DelegateAccountStake::<Test>::get(beneficiary) > 0,
+            "settlement uses the updated beneficiary"
+        );
+        assert!(crate::ConsensusRoundSettlementStatus::<Test>::get(subnet, epoch).unwrap());
     });
 }
 
 #[test]
-fn test_precheck_returns_none_on_unique_score_overflow() {
+fn test_proposal_rejects_score_overflow_without_state_changes() {
     new_test_ext().execute_with(|| {
-        let node_count = MaxSubnetNodes::<Test>::get().min(12).max(2);
-        let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
-
-        assert_ok!(Network::propose_attestation(
-            RuntimeOrigin::signed(hotkey),
-            subnet_id,
-            base_data,
-            None,
-            None,
-            None,
-            None,
-        ));
-
-        let mut corrupted_submission =
-            SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap();
-        let first_node_id = corrupted_submission.data.first().unwrap().subnet_node_id;
-        let second_node_id = corrupted_submission
-            .data
-            .iter()
-            .find(|entry| entry.subnet_node_id != first_node_id)
-            .unwrap()
-            .subnet_node_id;
-
-        corrupted_submission.data = vec![
+        let (subnet, _epoch, _proposer, hotkey, data) =
+            build_elected_subnet_for_consensus("summary-overflow".into(), 4);
+        let submitted = vec![
             SubnetNodeConsensusData {
-                subnet_node_id: first_node_id,
+                subnet_node_id: data[0].subnet_node_id,
                 score: u128::MAX,
             },
             SubnetNodeConsensusData {
-                subnet_node_id: second_node_id,
+                subnet_node_id: data[1].subnet_node_id,
                 score: 1,
             },
         ];
-        assert!(checked_consensus_score_sum(&corrupted_submission.data).is_none());
-
-        SubnetConsensusSubmission::<Test>::insert(
-            subnet_id,
-            subnet_epoch,
-            corrupted_submission.clone(),
+        let before = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_err!(
+            Network::propose_attestation(
+                RuntimeOrigin::signed(hotkey),
+                subnet,
+                submitted,
+                None,
+                None,
+                None,
+                None
+            ),
+            Error::<Test>::ScoreOverflow
         );
-
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
-
-        assert!(result.is_none());
-        assert_eq!(
-            SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap(),
-            corrupted_submission
-        );
+        assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), before);
     });
+}
+
+#[test]
+fn test_proposal_summaries_cover_empty_zero_filtered_and_max_scores() {
+    for case in 0..4 {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch, _proposer, hotkey, data) =
+                build_elected_subnet_for_consensus("summary-boundaries".into(), 4);
+            let (submitted, expected_sum, expected_len) = match case {
+                0 => (Vec::new(), 0, 0),
+                1 => (
+                    data.iter()
+                        .rev()
+                        .map(|d| SubnetNodeConsensusData {
+                            subnet_node_id: d.subnet_node_id,
+                            score: 0,
+                        })
+                        .collect(),
+                    0,
+                    4,
+                ),
+                2 => (
+                    vec![SubnetNodeConsensusData {
+                        subnet_node_id: u32::MAX,
+                        score: u128::MAX,
+                    }],
+                    0,
+                    0,
+                ),
+                _ => (
+                    vec![
+                        SubnetNodeConsensusData {
+                            subnet_node_id: data[0].subnet_node_id,
+                            score: u128::MAX / 2,
+                        },
+                        SubnetNodeConsensusData {
+                            subnet_node_id: data[1].subnet_node_id,
+                            score: u128::MAX / 2,
+                        },
+                        SubnetNodeConsensusData {
+                            subnet_node_id: data[2].subnet_node_id,
+                            score: 1,
+                        },
+                    ],
+                    u128::MAX,
+                    3,
+                ),
+            };
+            assert_ok!(Network::propose_attestation(
+                RuntimeOrigin::signed(hotkey),
+                subnet,
+                submitted,
+                None,
+                None,
+                None,
+                None
+            ));
+            let stored = SubnetConsensusSubmission::<Test>::get(subnet, epoch).unwrap();
+            assert_eq!(stored.weight_sum, expected_sum);
+            assert_eq!(stored.eligible_validator_identity_count, 4);
+            assert_eq!(stored.data.len(), expected_len);
+            assert_unique_sorted_consensus_data(&stored.data);
+            let (processed, _) = Network::precheck_subnet_consensus_submission(subnet, epoch);
+            let processed = processed.unwrap();
+            assert_eq!(processed.data, stored.data);
+            assert_eq!(processed.weight_sum, expected_sum);
+            assert_eq!(processed.eligible_validator_identity_count, 4);
+        });
+    }
 }
 
 #[test]
@@ -1045,11 +1122,7 @@ fn test_precheck_missing_weight_snapshot_returns_none() {
         SubnetConsensusSubmission::<Test>::insert(subnet_id, subnet_epoch, corrupted_submission);
         SubnetConsensusAttestorWeights::<Test>::remove(subnet_id, subnet_epoch);
 
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         assert!(result.is_none());
     });
 }
@@ -1077,8 +1150,7 @@ fn test_consensus_snapshot_default_stake_weight_power_preserves_raw_allocations(
             ],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 75);
@@ -1106,8 +1178,7 @@ fn test_consensus_snapshot_stake_weight_power_sqrt_compresses_and_normalizes_90_
             ],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
         let normalized_high_weight =
             Network::percent_div(snapshot.weights[&1], snapshot.total_weight);
         // Powered weights pass through f64 before returning to 1e18 fixed-point values.
@@ -1146,8 +1217,7 @@ fn test_consensus_snapshot_zero_stake_weight_power_equalizes_only_positive_weigh
             ],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.weights[&1], percentage_factor);
         assert_eq!(snapshot.weights[&2], percentage_factor);
@@ -1183,8 +1253,7 @@ fn test_consensus_snapshot_stake_weight_power_runs_after_node_count_decay() {
             &[(subnet_id, 2, Network::percentage_factor_as_u128())],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         // Node 1's raw weight is first decayed from 100 to 50, matching node 2's raw weight.
         // Applying the square-root power afterward therefore leaves them with equal shares.
@@ -1197,7 +1266,7 @@ fn test_consensus_snapshot_stake_weight_power_runs_after_node_count_decay() {
 }
 
 #[test]
-fn test_consensus_snapshot_uses_pending_owner_controls_at_effective_subnet_epoch() {
+fn test_new_consensus_snapshot_uses_current_owner_controls() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
         let subnet_epoch = 7;
@@ -1209,14 +1278,7 @@ fn test_consensus_snapshot_uses_pending_owner_controls_at_effective_subnet_epoch
 
         ConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, percentage_factor);
         ConsensusValidatorStakeWeightPower::<Test>::insert(subnet_id, percentage_factor);
-        PendingConsensusValidatorNodeCountDecay::<Test>::insert(
-            subnet_id,
-            PendingOwnerU128Update::<Test> {
-                value: 0,
-                effective_subnet_epoch,
-                owner: account(1),
-            },
-        );
+
         set_subnet_node_validator(subnet_id, 1, multi_node_validator_id);
         set_subnet_node_validator(subnet_id, 3, multi_node_validator_id);
         set_subnet_node_validator(subnet_id, 2, single_node_validator_id);
@@ -1232,36 +1294,23 @@ fn test_consensus_snapshot_uses_pending_owner_controls_at_effective_subnet_epoch
         );
 
         let current_snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, subnet_epoch, &validator_ids)
-                .unwrap();
+            calculate_fixture_attestor_weights(subnet_id, subnet_epoch, &validator_ids).unwrap();
         assert_eq!(current_snapshot.weights[&1], 100);
         assert_eq!(current_snapshot.weights[&2], 50);
         assert_eq!(current_snapshot.total_weight, 150);
 
-        let decayed_snapshot = Network::snapshot_consensus_attestor_weights(
-            subnet_id,
-            effective_subnet_epoch,
-            &validator_ids,
-        )
-        .unwrap();
+        ConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, 0);
+        let decayed_snapshot =
+            calculate_fixture_attestor_weights(subnet_id, effective_subnet_epoch, &validator_ids)
+                .unwrap();
         assert_eq!(decayed_snapshot.weights[&1], 50);
         assert_eq!(decayed_snapshot.weights[&2], 50);
         assert_eq!(decayed_snapshot.total_weight, 100);
 
-        PendingConsensusValidatorStakeWeightPower::<Test>::insert(
-            subnet_id,
-            PendingOwnerU128Update::<Test> {
-                value: 0,
-                effective_subnet_epoch,
-                owner: account(1),
-            },
-        );
-        let powered_snapshot = Network::snapshot_consensus_attestor_weights(
-            subnet_id,
-            effective_subnet_epoch,
-            &validator_ids,
-        )
-        .unwrap();
+        ConsensusValidatorStakeWeightPower::<Test>::insert(subnet_id, 0);
+        let powered_snapshot =
+            calculate_fixture_attestor_weights(subnet_id, effective_subnet_epoch, &validator_ids)
+                .unwrap();
         assert_eq!(powered_snapshot.weights[&1], percentage_factor);
         assert_eq!(powered_snapshot.weights[&2], percentage_factor);
         assert_eq!(powered_snapshot.total_weight, percentage_factor * 2);
@@ -1279,8 +1328,7 @@ fn test_consensus_snapshot_empty_allocation_map_has_zero_weight() {
         set_subnet_node_validator(subnet_id, 2, validator_id);
         ValidatorDelegateStakeBalance::<Test>::insert(validator_id, 100);
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 0);
         assert_eq!(snapshot.weights[&1], 0);
@@ -1309,8 +1357,7 @@ fn test_consensus_snapshot_zero_allocation_node_gets_zero_weight() {
             ],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 100);
@@ -1345,8 +1392,7 @@ fn test_consensus_snapshot_mixes_multi_node_and_single_node_validator_weights() 
             &[(subnet_id, 3, Network::percentage_factor_as_u128())],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 140);
         assert_eq!(snapshot.weights[&1], 60);
@@ -1375,8 +1421,7 @@ fn test_consensus_snapshot_zero_delegate_stake_has_zero_weight() {
             ],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 0);
         assert_eq!(snapshot.weights[&1], 0);
@@ -1387,11 +1432,10 @@ fn test_consensus_snapshot_zero_delegate_stake_has_zero_weight() {
 }
 
 #[test]
-fn test_consensus_snapshot_rejects_unmapped_validator_node() {
+fn test_consensus_snapshot_uses_supplied_identity_mapping() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
         let validator_id = 10;
-        let validator_ids = vec![1, 2];
 
         set_subnet_node_validator(subnet_id, 1, validator_id);
         ValidatorDelegateStakeBalance::<Test>::insert(validator_id, 9);
@@ -1400,10 +1444,14 @@ fn test_consensus_snapshot_rejects_unmapped_validator_node() {
             &[(subnet_id, 1, Network::percentage_factor_as_u128())],
         );
 
-        assert!(matches!(
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids),
-            Err(Error::<Test>::InvalidSubnetNodeId)
-        ));
+        SubnetNodeValidatorId::<Test>::remove(subnet_id, 1);
+        let snapshot = Network::snapshot_consensus_attestor_weights(
+            subnet_id,
+            &Network::consensus_policy_snapshot(subnet_id),
+            &BTreeMap::from([(1, validator_id)]),
+        );
+        assert_eq!(snapshot.weights, BTreeMap::from([(1, 9)]));
+        assert_eq!(snapshot.total_weight, 9);
     });
 }
 
@@ -1429,8 +1477,7 @@ fn test_consensus_snapshot_node_count_decay_half_reduces_validator_total_weight(
             ],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 200);
         assert_eq!(snapshot.weights[&1], 50);
@@ -1463,8 +1510,7 @@ fn test_consensus_snapshot_node_count_decay_zero_applies_linear_node_count_penal
             ],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 25);
@@ -1490,8 +1536,7 @@ fn test_consensus_snapshot_node_count_decay_does_not_penalize_single_node_valida
             &[(subnet_id, 1, Network::percentage_factor_as_u128())],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 100);
@@ -1527,8 +1572,7 @@ fn test_consensus_snapshot_node_count_decay_uses_validator_subnet_node_count() {
             ],
         );
 
-        let snapshot =
-            Network::snapshot_consensus_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 100);
@@ -1541,35 +1585,30 @@ fn test_precheck_uses_node_count_decayed_snapshot_weights_for_attestation_ratio(
     new_test_ext().execute_with(|| {
         let node_count = 4;
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
-        let validator_id = SubnetNodeValidatorId::<Test>::get(subnet_id, elected_node_id).unwrap();
-        let sibling_node_id = (1..=node_count)
-            .find(|subnet_node_id| *subnet_node_id != elected_node_id)
-            .unwrap();
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(),
+                node_count,
+                |subnet_id, elected_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    let validator_id =
+                        SubnetNodeValidatorId::<Test>::get(subnet_id, elected_node_id).unwrap();
+                    let sibling_node_id = (1..=node_count)
+                        .find(|subnet_node_id| *subnet_node_id != elected_node_id)
+                        .unwrap();
 
-        ConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, 0);
-        SubnetElectedValidator::<Test>::mutate(subnet_id, subnet_epoch, |round| {
-            round
-                .as_mut()
-                .unwrap()
-                .policy
-                .consensus_validator_node_count_decay = 0;
-        });
-        set_subnet_node_validator(subnet_id, sibling_node_id, validator_id);
-        set_elected_round_validator_identity(
-            subnet_id,
-            subnet_epoch,
-            sibling_node_id,
-            validator_id,
-        );
-        ValidatorDelegateStakeBalance::<Test>::insert(validator_id, 100);
-        set_validator_node_delegate_stake_weights(
-            validator_id,
-            &[
-                (subnet_id, elected_node_id, test_percent(1, 2)),
-                (subnet_id, sibling_node_id, test_percent(1, 2)),
-            ],
-        );
+                    ConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, 0);
+                    set_subnet_node_validator(subnet_id, sibling_node_id, validator_id);
+                    ValidatorDelegateStakeBalance::<Test>::insert(validator_id, 100);
+                    set_validator_node_delegate_stake_weights(
+                        validator_id,
+                        &[
+                            (subnet_id, elected_node_id, test_percent(1, 2)),
+                            (subnet_id, sibling_node_id, test_percent(1, 2)),
+                        ],
+                    );
+                },
+            );
+        let sibling_node_id = (1..=node_count).find(|id| *id != elected_node_id).unwrap();
 
         assert_ok!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey.clone()),
@@ -1594,11 +1633,7 @@ fn test_precheck_uses_node_count_decayed_snapshot_weights_for_attestation_ratio(
         )
         .clamp(0, Network::percentage_factor_as_u128());
 
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let result = result.unwrap();
 
         assert_eq!(result.attestation_ratio, expected_ratio);
@@ -1612,9 +1647,14 @@ fn test_proposer_weight_counts_from_automatic_attestation() {
     new_test_ext().execute_with(|| {
         let node_count = 4;
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
-
-        set_validator_delegate_weight_for_subnet_node(subnet_id, elected_node_id, 100);
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(),
+                node_count,
+                |subnet_id, elected_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    set_validator_delegate_weight_for_subnet_node(subnet_id, elected_node_id, 100);
+                },
+            );
 
         assert_ok!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey.clone()),
@@ -1631,11 +1671,7 @@ fn test_proposer_weight_counts_from_automatic_attestation() {
         let expected_ratio =
             Network::percent_div(snapshot.weights[&elected_node_id], snapshot.total_weight)
                 .clamp(0, Network::percentage_factor_as_u128());
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let result = result.unwrap();
 
         assert_eq!(result.attests.len(), 1);
@@ -1746,7 +1782,7 @@ fn test_min_identity_attestors_for_ratio_uses_ceiling() {
 }
 
 #[test]
-fn test_precheck_calculates_identity_attestation_ratio_from_canonical_validator_ids() {
+fn test_precheck_rejects_duplicate_proposal_validator_ids() {
     new_test_ext().execute_with(|| {
         let node_count = 4;
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
@@ -1774,19 +1810,8 @@ fn test_precheck_calculates_identity_attestation_ratio_from_canonical_validator_
             .extend([elected_node_id, elected_node_id, second_attestor]);
         SubnetConsensusSubmission::<Test>::insert(subnet_id, subnet_epoch, submission);
 
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
-        let result = result.unwrap();
-
-        assert_eq!(result.eligible_validator_identity_count, node_count);
-        assert_eq!(result.identity_attestation_count, 2);
-        assert_eq!(
-            result.identity_attestation_ratio,
-            Network::percent_div(2, node_count as u128)
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
+        assert!(result.is_none());
     });
 }
 
@@ -1795,22 +1820,23 @@ fn test_strong_rejection_deduplicates_identity_but_penalizes_each_attesting_node
     new_test_ext().execute_with(|| {
         let node_count = 5;
         let (subnet_id, subnet_epoch, proposer_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
-        let sibling_node_id = (1..=node_count)
-            .find(|subnet_node_id| *subnet_node_id != proposer_node_id)
-            .unwrap();
-        let proposer_validator_id =
-            SubnetNodeValidatorId::<Test>::get(subnet_id, proposer_node_id).unwrap();
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(),
+                node_count,
+                |subnet_id, proposer_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    let sibling_node_id = (1..=node_count)
+                        .find(|subnet_node_id| *subnet_node_id != proposer_node_id)
+                        .unwrap();
+                    let proposer_validator_id =
+                        SubnetNodeValidatorId::<Test>::get(subnet_id, proposer_node_id).unwrap();
 
-        // Both attesting nodes are owned by one validator identity. The other three nodes retain
-        // distinct identities, making identity support 1/4 even though two nodes attest.
-        set_subnet_node_validator(subnet_id, sibling_node_id, proposer_validator_id);
-        set_elected_round_validator_identity(
-            subnet_id,
-            subnet_epoch,
-            sibling_node_id,
-            proposer_validator_id,
-        );
+                    // Both attesting nodes are owned by one validator identity. The other three nodes retain
+                    // distinct identities, making identity support 1/4 even though two nodes attest.
+                    set_subnet_node_validator(subnet_id, sibling_node_id, proposer_validator_id);
+                },
+            );
+        let sibling_node_id = (1..=node_count).find(|id| *id != proposer_node_id).unwrap();
         assert_ok!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey),
             subnet_id,
@@ -1822,11 +1848,8 @@ fn test_strong_rejection_deduplicates_identity_but_penalizes_each_attesting_node
         ));
         attest_subnet_nodes(subnet_id, &[sibling_node_id]);
 
-        let (submission, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (submission, _) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let mut submission = submission.unwrap();
         assert_eq!(submission.attests.len(), 2);
         assert_eq!(submission.eligible_validator_identity_count, 4);
@@ -1836,8 +1859,7 @@ fn test_strong_rejection_deduplicates_identity_but_penalizes_each_attesting_node
             Network::percent_div(1, 4)
         );
         assert!(
-            submission.identity_attestation_ratio
-                < submission.policy.validator_delegate_stake_slash_threshold
+            submission.identity_attestation_ratio < submission.policy.strong_rejection_threshold
         );
 
         let proposer_reputation_before =
@@ -1848,7 +1870,7 @@ fn test_strong_rejection_deduplicates_identity_but_penalizes_each_attesting_node
         let identity_shortfall = Network::percentage_factor_as_u128().saturating_sub(
             Network::percent_div(
                 submission.identity_attestation_ratio,
-                submission.policy.validator_delegate_stake_slash_threshold,
+                submission.policy.strong_rejection_threshold,
             )
             .min(Network::percentage_factor_as_u128()),
         );
@@ -1885,10 +1907,11 @@ fn test_strong_rejection_deduplicates_identity_but_penalizes_each_attesting_node
         );
 
         submission.policy.min_subnet_node_reputation = 0;
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch.saturating_add(1),
+            subnet_epoch.saturating_add(1).saturating_sub(1),
             submission,
             RewardsData::default(),
         );
@@ -1922,7 +1945,6 @@ fn test_exact_strong_rejection_identity_threshold_is_reputation_neutral() {
                 b"exact-strong-rejection-identity-threshold".to_vec(),
                 node_count,
             );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
 
         let submission = propose_and_precheck_identity_gate_round(
             subnet_id,
@@ -1935,7 +1957,7 @@ fn test_exact_strong_rejection_identity_threshold_is_reputation_neutral() {
         assert_eq!(submission.eligible_validator_identity_count, 3);
         assert_eq!(
             submission.identity_attestation_ratio,
-            submission.policy.validator_delegate_stake_slash_threshold
+            submission.policy.strong_rejection_threshold
         );
         assert!(
             submission.attestation_ratio < submission.policy.min_attestation_percentage,
@@ -1969,12 +1991,14 @@ fn test_distribute_rewards_fails_when_stake_passes_but_node_count_fails() {
     new_test_ext().execute_with(|| {
         let node_count = 4;
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(), node_count, |subnet_id, elected_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    set_validator_delegate_weight_for_subnet_node(subnet_id, elected_node_id, 1_000);
+                });
         let second_attestor = (1..=node_count)
             .find(|subnet_node_id| *subnet_node_id != elected_node_id)
             .unwrap();
-
-        set_validator_delegate_weight_for_subnet_node(subnet_id, elected_node_id, 1_000);
 
         assert_ok!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey.clone()),
@@ -1986,17 +2010,13 @@ fn test_distribute_rewards_fails_when_stake_passes_but_node_count_fails() {
             None,
         ));
         attest_subnet_nodes(subnet_id, &[second_attestor]);
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let consensus_submission_data = result.unwrap();
         assert!(
             consensus_submission_data.identity_attestation_ratio
                 >= consensus_submission_data
                     .policy
-                    .validator_delegate_stake_slash_threshold,
+                    .strong_rejection_threshold,
             "this fixture exercises the reputation-score-neutral zone above strong identity rejection"
         );
 
@@ -2020,10 +2040,11 @@ fn test_distribute_rewards_fails_when_stake_passes_but_node_count_fails() {
             SubnetNodeReputation::<Test>::get(subnet_id, second_attestor).unwrap();
 
         let mut weight_meter = WeightMeter::new();
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut weight_meter,
             subnet_id,
             subnet_epoch.saturating_add(1),
+            subnet_epoch.saturating_add(1).saturating_sub(1),
             consensus_submission_data,
             RewardsData::default(),
         );
@@ -2048,13 +2069,22 @@ fn test_distribute_rewards_passes_when_stake_and_node_count_quorums_pass() {
     new_test_ext().execute_with(|| {
         let node_count = 4;
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(),
+                node_count,
+                |subnet_id, elected_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    set_validator_delegate_weight_for_subnet_node(
+                        subnet_id,
+                        elected_node_id,
+                        1_000,
+                    );
+                },
+            );
         let additional_attestors: Vec<u32> = (1..=node_count)
             .filter(|subnet_node_id| *subnet_node_id != elected_node_id)
             .take(2)
             .collect();
-
-        set_validator_delegate_weight_for_subnet_node(subnet_id, elected_node_id, 1_000);
 
         assert_ok!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey.clone()),
@@ -2067,11 +2097,7 @@ fn test_distribute_rewards_passes_when_stake_and_node_count_quorums_pass() {
         ));
         attest_subnet_nodes(subnet_id, &additional_attestors);
 
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let consensus_submission_data = result.unwrap();
 
         assert!(
@@ -2089,10 +2115,11 @@ fn test_distribute_rewards_passes_when_stake_and_node_count_quorums_pass() {
         let old_stake = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
 
         let mut weight_meter = WeightMeter::new();
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut weight_meter,
             subnet_id,
             subnet_epoch.saturating_add(1),
+            subnet_epoch.saturating_add(1).saturating_sub(1),
             consensus_submission_data,
             RewardsData::default(),
         );
@@ -2107,12 +2134,21 @@ fn test_distribute_rewards_skips_settlement_below_minimum_validator_set_size() {
     new_test_ext().execute_with(|| {
         let node_count = 3;
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(),
+                node_count,
+                |subnet_id, elected_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    set_validator_delegate_weight_for_subnet_node(
+                        subnet_id,
+                        elected_node_id,
+                        1_000,
+                    );
+                },
+            );
         let additional_attestors: Vec<u32> = (1..=node_count)
             .filter(|subnet_node_id| *subnet_node_id != elected_node_id)
             .collect();
-
-        set_validator_delegate_weight_for_subnet_node(subnet_id, elected_node_id, 1_000);
 
         assert_ok!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey),
@@ -2130,15 +2166,17 @@ fn test_distribute_rewards_skips_settlement_below_minimum_validator_set_size() {
         submission
             .validator_identity_ids
             .insert(additional_attestors[0], elected_validator_identity);
+        submission.eligible_validator_identity_count = submission
+            .validator_identity_ids
+            .values()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .len() as u32;
         SubnetConsensusSubmission::<Test>::insert(subnet_id, subnet_epoch, submission);
 
         attest_subnet_nodes(subnet_id, &additional_attestors);
 
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let consensus_submission_data = result.unwrap();
 
         assert_eq!(
@@ -2157,10 +2195,11 @@ fn test_distribute_rewards_skips_settlement_below_minimum_validator_set_size() {
         let old_stake = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
 
         let mut weight_meter = WeightMeter::new();
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut weight_meter,
             subnet_id,
             subnet_epoch.saturating_add(1),
+            subnet_epoch.saturating_add(1).saturating_sub(1),
             consensus_submission_data,
             RewardsData::default(),
         );
@@ -2177,7 +2216,15 @@ fn test_distribute_rewards_fails_when_node_count_passes_but_stake_fails() {
     new_test_ext().execute_with(|| {
         let node_count = 4;
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(),
+                node_count,
+                |subnet_id, elected_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    let target = (1..=node_count).find(|id| *id != elected_node_id).unwrap();
+                    set_validator_delegate_weight_for_subnet_node(subnet_id, target, 1_000);
+                },
+            );
         let high_weight_non_attestor = (1..=node_count)
             .find(|subnet_node_id| *subnet_node_id != elected_node_id)
             .unwrap();
@@ -2187,8 +2234,6 @@ fn test_distribute_rewards_fails_when_node_count_passes_but_stake_fails() {
             })
             .take(2)
             .collect();
-
-        set_validator_delegate_weight_for_subnet_node(subnet_id, high_weight_non_attestor, 1_000);
 
         assert_ok!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey.clone()),
@@ -2201,11 +2246,7 @@ fn test_distribute_rewards_fails_when_node_count_passes_but_stake_fails() {
         ));
         attest_subnet_nodes(subnet_id, &additional_attestors);
 
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let consensus_submission_data = result.unwrap();
 
         assert!(
@@ -2221,9 +2262,7 @@ fn test_distribute_rewards_fails_when_node_count_passes_but_stake_fails() {
         );
         assert!(
             consensus_submission_data.identity_attestation_ratio
-                >= consensus_submission_data
-                    .policy
-                    .validator_delegate_stake_slash_threshold
+                >= consensus_submission_data.policy.strong_rejection_threshold
         );
 
         let old_stake = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
@@ -2234,10 +2273,11 @@ fn test_distribute_rewards_fails_when_node_count_passes_but_stake_fails() {
         SubnetReputation::<Test>::insert(subnet_id, neutral_reputation);
 
         let mut weight_meter = WeightMeter::new();
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut weight_meter,
             subnet_id,
             subnet_epoch.saturating_add(1),
+            subnet_epoch.saturating_add(1).saturating_sub(1),
             consensus_submission_data,
             RewardsData::default(),
         );
@@ -2263,12 +2303,19 @@ fn test_precheck_fails_threshold_for_high_count_low_delegate_weight() {
     new_test_ext().execute_with(|| {
         let node_count = 4;
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(),
+                node_count,
+                |subnet_id, elected_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    let target = (1..=node_count).find(|id| *id != elected_node_id).unwrap();
+                    set_validator_delegate_weight_for_subnet_node(subnet_id, target, 100);
+                },
+            );
 
         let high_weight_node = (1..=node_count)
             .find(|subnet_node_id| *subnet_node_id != elected_node_id)
             .unwrap();
-        set_validator_delegate_weight_for_subnet_node(subnet_id, high_weight_node, 100);
 
         assert_ok!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey.clone()),
@@ -2293,11 +2340,7 @@ fn test_precheck_fails_threshold_for_high_count_low_delegate_weight() {
             .collect::<Vec<_>>();
         attest_subnet_nodes(subnet_id, &low_weight_attestors);
 
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let result = result.unwrap();
 
         assert_eq!(result.attests.len(), 3);
@@ -2308,14 +2351,22 @@ fn test_precheck_fails_threshold_for_high_count_low_delegate_weight() {
 }
 
 #[test]
-fn test_precheck_uses_proposal_time_attestor_weight_snapshot() {
+fn test_precheck_uses_election_time_attestor_weight_snapshot() {
     new_test_ext().execute_with(|| {
         let node_count = 4;
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
-
-        ConsensusValidatorStakeWeightPower::<Test>::insert(subnet_id, test_percent(1, 2));
-        set_validator_delegate_weight_for_subnet_node(subnet_id, elected_node_id, 100);
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(),
+                node_count,
+                |subnet_id, elected_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    ConsensusValidatorStakeWeightPower::<Test>::insert(
+                        subnet_id,
+                        test_percent(1, 2),
+                    );
+                    set_validator_delegate_weight_for_subnet_node(subnet_id, elected_node_id, 100);
+                },
+            );
 
         assert_ok!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey.clone()),
@@ -2350,11 +2401,7 @@ fn test_precheck_uses_proposal_time_attestor_weight_snapshot() {
             }
         }
 
-        let (result, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let result = result.unwrap();
 
         assert_eq!(result.attestation_ratio, expected_ratio);
@@ -2362,79 +2409,68 @@ fn test_precheck_uses_proposal_time_attestor_weight_snapshot() {
 }
 
 #[test]
-fn test_propose_attestation_snapshots_only_emergency_validator_weights() {
-    new_test_ext().execute_with(|| {
-        let emergency_validator_count = MinSubnetNodes::<Test>::get();
-        let node_count = emergency_validator_count.saturating_add(1);
-        let emergency_validator_ids = (1..=emergency_validator_count).collect::<Vec<_>>();
-        let emergency_validator_ids_for_setup = emergency_validator_ids.clone();
-        let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus_with_setup(
-                "subnet-name".into(),
-                node_count,
-                move |subnet_id| {
-                    install_active_emergency_validator_set(
-                        subnet_id,
-                        emergency_validator_ids_for_setup,
-                    );
-                },
+fn test_post_election_delegation_cannot_change_round_quorum() {
+    for delegate_to_proposer in [false, true] {
+        new_test_ext().execute_with(|| {
+            let stake = Network::percentage_factor_as_u128();
+
+            // Signed deposits into either the proposer's or a non-attestor's pool must preserve
+            // the election weights and the proposal's quorum denominator.
+            let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
+                build_elected_subnet_for_consensus_with_setup(
+                    b"post-election-delegation".to_vec(),
+                    4,
+                    |subnet_id| {
+                        for node_id in 1..=4 {
+                            let validator_id =
+                                SubnetNodeValidatorId::<Test>::get(subnet_id, node_id).unwrap();
+                            let delegator = account(9_000 + node_id);
+                            let _ = Balances::deposit_creating(&delegator, stake + 500);
+                            assert_ok!(Network::add_validator_delegate_stake(
+                                RuntimeOrigin::signed(delegator),
+                                validator_id,
+                                stake,
+                                1,
+                            ));
+                        }
+                    },
+                );
+            let round = SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch).unwrap();
+            let non_attestor = round
+                .eligible_subnet_node_ids
+                .iter()
+                .copied()
+                .find(|node_id| *node_id != elected_node_id)
+                .unwrap();
+            let delegate_target_node = if delegate_to_proposer {
+                elected_node_id
+            } else {
+                non_attestor
+            };
+            let delegate_target = round.eligible_validator_identity_ids[&delegate_target_node];
+            let election_weights =
+                SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap();
+            assert_eq!(election_weights.total_weight, 4 * stake);
+            assert!(election_weights
+                .weights
+                .values()
+                .all(|weight| *weight == stake));
+            assert!(test_percent(3, 4) >= round.policy.min_attestation_percentage);
+            assert_eq!(election_weights.weights.len(), 4);
+
+            let late_delegator = account(9_100);
+            let _ = Balances::deposit_creating(&late_delegator, 7 * stake + 500);
+            assert_ok!(Network::add_validator_delegate_stake(
+                RuntimeOrigin::signed(late_delegator),
+                delegate_target,
+                6 * stake,
+                1,
+            ));
+            assert_eq!(
+                SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch).unwrap(),
+                round
             );
-        assert!(emergency_validator_ids.contains(&elected_node_id));
-
-        let excluded_node = (1..=node_count)
-            .find(|subnet_node_id| !emergency_validator_ids.contains(subnet_node_id))
-            .unwrap();
-
-        let emergency_round = SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch)
-            .expect("the first election must snapshot the already-active emergency set");
-        assert!(emergency_round.emergency.is_some());
-        assert_eq!(
-            emergency_round.eligible_subnet_node_ids,
-            emergency_validator_ids
-        );
-
-        let mut expected_total_weight = 0u128;
-        for (index, subnet_node_id) in emergency_validator_ids.iter().copied().enumerate() {
-            let weight = (index as u128 + 1) * 10;
-            set_validator_delegate_weight_for_subnet_node(subnet_id, subnet_node_id, weight);
-            expected_total_weight += weight;
-        }
-        set_validator_delegate_weight_for_subnet_node(subnet_id, excluded_node, 1_000);
-
-        assert_ok!(Network::propose_attestation(
-            RuntimeOrigin::signed(hotkey),
-            subnet_id,
-            base_data,
-            None,
-            None,
-            None,
-            None,
-        ));
-
-        let snapshot =
-            SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap();
-
-        assert_eq!(
-            snapshot.weights.keys().copied().collect::<Vec<_>>(),
-            emergency_validator_ids
-        );
-        assert!(!snapshot.weights.contains_key(&excluded_node));
-        assert_eq!(snapshot.total_weight, expected_total_weight);
-    });
-}
-
-#[test]
-fn test_propose_attestation_errors_on_attestor_weight_overflow() {
-    new_test_ext().execute_with(|| {
-        let node_count = 4;
-        let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
-            build_elected_subnet_for_consensus("subnet-name".into(), node_count);
-
-        set_validator_delegate_weight_for_subnet_node(subnet_id, 1, u128::MAX);
-        set_validator_delegate_weight_for_subnet_node(subnet_id, 2, u128::MAX);
-
-        assert_err!(
-            Network::propose_attestation(
+            assert_ok!(Network::propose_attestation(
                 RuntimeOrigin::signed(hotkey),
                 subnet_id,
                 base_data,
@@ -2442,12 +2478,335 @@ fn test_propose_attestation_errors_on_attestor_weight_overflow() {
                 None,
                 None,
                 None,
-            ),
-            Error::<Test>::AttestorWeightOverflow
+            ));
+            let attestors = round
+                .eligible_subnet_node_ids
+                .iter()
+                .copied()
+                .filter(|node_id| *node_id != non_attestor)
+                .collect::<Vec<_>>();
+            attest_subnet_nodes(subnet_id, &attestors);
+            let proposal_weights =
+                SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap();
+            assert_eq!(proposal_weights, election_weights);
+            assert_eq!(proposal_weights.weights[&non_attestor], stake);
+            assert_eq!(proposal_weights.total_weight, 4 * stake);
+
+            // A second permitted deposit after proposal must not rewrite this round's weights.
+            let later_delegator = account(9_101);
+            let _ = Balances::deposit_creating(&later_delegator, 6 * stake + 500);
+            assert_ok!(Network::add_validator_delegate_stake(
+                RuntimeOrigin::signed(later_delegator),
+                delegate_target,
+                6 * stake,
+                1,
+            ));
+            assert_eq!(
+                ValidatorDelegateStakeBalance::<Test>::get(delegate_target),
+                13 * stake
+            );
+            assert_eq!(
+                SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap(),
+                proposal_weights
+            );
+            let (submission, _) =
+                Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
+            let submission = submission.unwrap();
+            assert_eq!(submission.attestation_ratio, test_percent(3, 4));
+            assert!(submission.attestation_ratio >= submission.policy.min_attestation_percentage);
+            assert_eq!(submission.identity_attestation_ratio, test_percent(3, 4));
+            assert_eq!(submission.identity_attestation_count, 3);
+            assert_eq!(
+                Network::min_consensus_identity_attestation_count(
+                    submission.eligible_validator_identity_count,
+                    submission.policy.validator_identity_attestation_percentage,
+                ),
+                3
+            );
+
+            // Post-election funding must not introduce a stake-only failure or proposer penalty.
+            let proposer_stake = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
+            Network::distribute_rewards_for_round(
+                &mut WeightMeter::new(),
+                subnet_id,
+                subnet_epoch + 1,
+                (subnet_epoch + 1).saturating_sub(1),
+                submission,
+                RewardsData::default(),
+            );
+            assert!(NodeSubnetStake::<Test>::get(elected_node_id, subnet_id) >= proposer_stake);
+            assert!(ValidatorDelegateStakeBalance::<Test>::get(round.validator_id) >= stake);
+
+            set_block_to_subnet_slot_epoch(subnet_epoch + 1, subnet_id);
+            Network::elect_validator(subnet_id, subnet_epoch + 1);
+            let next =
+                SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch + 1).unwrap();
+            assert_eq!(next.weights[&delegate_target_node], 13 * stake);
+            assert_eq!(
+                SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap(),
+                election_weights
+            );
+        });
+    }
+}
+
+#[test]
+fn test_post_election_withdrawal_allocation_and_node_count_apply_to_next_round() {
+    new_test_ext().execute_with(|| {
+        let stake = Network::percentage_factor_as_u128();
+        let (subnet_id, subnet_epoch, _, hotkey, scores) =
+            build_elected_subnet_for_consensus_with_setup(
+                b"nonlinear-election-weights".to_vec(),
+                4,
+                |subnet_id| {
+                    ConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, test_percent(1, 2));
+                    ConsensusValidatorStakeWeightPower::<Test>::insert(
+                        subnet_id,
+                        test_percent(1, 2),
+                    );
+                    for node_id in 1..=4 {
+                        let validator_id =
+                            SubnetNodeValidatorId::<Test>::get(subnet_id, node_id).unwrap();
+                        let depositor = account(9_200 + node_id);
+                        let _ = Balances::deposit_creating(&depositor, stake + 500);
+                        assert_ok!(Network::add_validator_delegate_stake(
+                            RuntimeOrigin::signed(depositor),
+                            validator_id,
+                            stake,
+                            1
+                        ));
+                    }
+                },
+            );
+        let original =
+            SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap();
+        let round = SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch).unwrap();
+        let validator_id = round.eligible_validator_identity_ids[&1];
+        let depositor = account(9_201);
+        let shares =
+            Network::current_account_validator_delegate_stake_shares(&depositor, validator_id);
+        assert_ok!(Network::remove_validator_delegate_stake(
+            RuntimeOrigin::signed(depositor),
+            validator_id,
+            shares / 2,
+            1
+        ));
+        assert!(ValidatorDelegateStakeBalance::<Test>::get(validator_id) < stake);
+        assert_eq!(
+            SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap(),
+            original
         );
 
-        assert!(SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).is_none());
-        assert!(SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).is_none());
+        // Registering a queued sibling changes the ownership count used by node-count decay.
+        let coldkey = ValidatorColdkey::<Test>::get(validator_id).unwrap();
+        let node_stake = MinSubnetMinStake::<Test>::get();
+        let _ = Balances::deposit_creating(&coldkey, node_stake + 100 * stake);
+        assert_ok!(Network::register_subnet_node(
+            RuntimeOrigin::signed(coldkey.clone()),
+            validator_id,
+            subnet_id,
+            None,
+            None,
+            None,
+            None,
+            node_stake,
+            None,
+            None,
+            u128::MAX,
+        ));
+        let queued_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
+        assert_eq!(
+            SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap(),
+            original
+        );
+        assert_eq!(
+            ValidatorSubnetNodes::<Test>::get(validator_id)[&subnet_id].len(),
+            2
+        );
+        assert_ok!(Network::set_validator_node_delegate_stake_weights(
+            RuntimeOrigin::signed(coldkey),
+            vec![
+                (subnet_id, 1, test_percent(1, 4)),
+                (subnet_id, queued_node_id, test_percent(3, 4))
+            ],
+        ));
+        let changed = Network::snapshot_consensus_attestor_weights(
+            subnet_id,
+            &round.policy,
+            &round.eligible_validator_identity_ids,
+        );
+        assert_ne!(changed.weights[&1], original.weights[&1]);
+        assert_eq!(
+            SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap(),
+            original
+        );
+        assert_ok!(Network::propose_attestation(
+            RuntimeOrigin::signed(hotkey),
+            subnet_id,
+            scores,
+            None,
+            None,
+            None,
+            None
+        ));
+        attest_subnet_nodes(subnet_id, &[1, 2, 3, 4]);
+        let (submission, _) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
+        let submission = submission.unwrap();
+        assert_eq!(submission.attestation_ratio, stake);
+        Network::distribute_rewards_for_round(
+            &mut WeightMeter::new(),
+            subnet_id,
+            subnet_epoch + 1,
+            (subnet_epoch + 1).saturating_sub(1),
+            submission,
+            RewardsData::default(),
+        );
+
+        set_block_to_subnet_slot_epoch(subnet_epoch + 1, subnet_id);
+        let next_expected = Network::snapshot_consensus_attestor_weights(
+            subnet_id,
+            &round.policy,
+            &round.eligible_validator_identity_ids,
+        );
+        Network::elect_validator(subnet_id, subnet_epoch + 1);
+        let next =
+            SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch + 1).unwrap();
+        assert_eq!(next, next_expected);
+        assert_ne!(next.weights[&1], original.weights[&1]);
+        assert!(!next.weights.contains_key(&queued_node_id));
+        assert_eq!(
+            SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap(),
+            original
+        );
+    });
+}
+
+#[test]
+fn test_election_without_candidates_leaves_no_partial_round() {
+    for failure in ["empty", "all-quarantined"] {
+        new_test_ext().execute_with(|| {
+            increase_epochs(50);
+            let name = b"atomic-election-snapshot".to_vec();
+            build_activated_subnet(
+                name.clone(),
+                0,
+                4,
+                10_000_000_000_000_000_000_000,
+                MinSubnetMinStake::<Test>::get(),
+            );
+            let subnet_id = SubnetName::<Test>::get(name).unwrap();
+            set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
+            let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
+            assert_ok!(Network::set_strong_rejection_threshold(
+                RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+                test_percent(1, 3)
+            ));
+            match failure {
+                "empty" => SubnetNodeElectionSlots::<Test>::remove(subnet_id),
+                "all-quarantined" => {
+                    for node_id in 1..=4 {
+                        Network::persist_pending_admitted_node_removal(subnet_id, node_id);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let before = sp_io::storage::root(sp_runtime::StateVersion::V1);
+            Network::elect_validator(subnet_id, subnet_epoch);
+            assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), before);
+            assert!(SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch).is_none());
+            assert!(SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).is_none());
+            assert!(
+                crate::ConsensusRoundSettlementStatus::<Test>::get(subnet_id, subnet_epoch)
+                    .is_none()
+            );
+        });
+    }
+}
+
+#[test]
+fn test_proposal_rejects_invalid_election_weight_snapshot_without_live_fallback() {
+    for corruption in ["missing", "missing-node", "extra-node", "total"] {
+        new_test_ext().execute_with(|| {
+            let (subnet_id, subnet_epoch, elected_node_id, hotkey, scores) =
+                build_elected_subnet_for_consensus(b"invalid-election-weights".to_vec(), 4);
+            match corruption {
+                "missing" => {
+                    SubnetConsensusAttestorWeights::<Test>::remove(subnet_id, subnet_epoch)
+                }
+                _ => SubnetConsensusAttestorWeights::<Test>::mutate(
+                    subnet_id,
+                    subnet_epoch,
+                    |snapshot| {
+                        let snapshot = snapshot.as_mut().unwrap();
+                        match corruption {
+                            "missing-node" => {
+                                snapshot.weights.remove(&elected_node_id);
+                            }
+                            "extra-node" => {
+                                snapshot.weights.insert(u32::MAX, 0);
+                            }
+                            "total" => {
+                                snapshot.total_weight += 1;
+                            }
+                            _ => unreachable!(),
+                        }
+                    },
+                ),
+            }
+            let before = sp_io::storage::root(sp_runtime::StateVersion::V1);
+            assert_err!(
+                Network::propose_attestation(
+                    RuntimeOrigin::signed(hotkey),
+                    subnet_id,
+                    scores,
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+                Error::<Test>::InvalidConsensusAttestorWeightSnapshot
+            );
+            assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), before);
+            assert!(SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).is_none());
+        });
+    }
+}
+
+#[test]
+fn test_election_zero_weight_snapshot_is_valid_and_repeat_election_is_immutable() {
+    new_test_ext().execute_with(|| {
+        let (subnet_id, subnet_epoch, _, hotkey, scores) =
+            build_elected_subnet_for_consensus_with_setup(
+                b"zero-election-weights".to_vec(),
+                4,
+                |_| {},
+            );
+        let snapshot =
+            SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap();
+        assert_eq!(snapshot.weights.len(), 4);
+        assert_eq!(snapshot.total_weight, 0);
+        set_equal_validator_delegate_weights_before_election(subnet_id, 4);
+        let before = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        Network::elect_validator(subnet_id, subnet_epoch);
+        assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), before);
+        assert_ok!(Network::propose_attestation(
+            RuntimeOrigin::signed(hotkey),
+            subnet_id,
+            scores,
+            None,
+            None,
+            None,
+            None
+        ));
+        attest_subnet_nodes(subnet_id, &[1, 2, 3, 4]);
+        let (submission, _) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
+        assert_eq!(submission.unwrap().attestation_ratio, 0);
+        assert_eq!(
+            SubnetConsensusAttestorWeights::<Test>::get(subnet_id, subnet_epoch).unwrap(),
+            snapshot
+        );
     });
 }
 
@@ -2472,9 +2831,8 @@ fn test_validator_absent_propose_attestation_decrease_reputation() {
         let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
 
         ValidatorAbsentSubnetReputationFactor::<Test>::set(test_percent(1, 20));
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            schedule.current.validator_absent_decrease = test_percent(1, 20);
-            schedule.pending = None;
+        SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+            schedule.validator_absent_decrease = test_percent(1, 20);
         });
 
         let epoch_length = EpochLength::get();
@@ -2486,7 +2844,7 @@ fn test_validator_absent_propose_attestation_decrease_reputation() {
         let blockchain_epoch = Network::get_current_epoch_as_u32();
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -2519,11 +2877,8 @@ fn test_validator_absent_propose_attestation_decrease_reputation() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(starting_subnet_rep > SubnetReputation::<Test>::get(subnet_id));
         assert!(
@@ -2565,7 +2920,7 @@ fn test_validator_absent_propose_attestation_decrease_reputation() {
 // //         let blockchain_epoch = Network::get_current_epoch_as_u32();
 // //         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-// //         Network::elect_validator(subnet_id, subnet_epoch, block_number);
+// //         Network::elect_validator(subnet_id, subnet_epoch);
 
 // //         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
 // //         assert!(elected_node_id != None, "Validator is None");
@@ -2670,7 +3025,7 @@ fn test_propose_attestation_after_slot_error() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_data_vec =
             get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, total_subnet_nodes);
@@ -2722,7 +3077,7 @@ fn test_propose_attestation_score_overflow_error() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_data_vec = get_subnet_node_consensus_data_with_custom_score(
             subnets,
@@ -2778,7 +3133,7 @@ fn test_propose_attestation_invalid_validator() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_data_vec =
             get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, total_subnet_nodes);
@@ -2836,7 +3191,7 @@ fn test_attest() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_data_vec =
             get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, total_subnet_nodes);
@@ -3071,7 +3426,7 @@ fn test_attest_invalid_hotkey_subnet_node_id() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_data_vec =
             get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, total_subnet_nodes);
@@ -3143,7 +3498,7 @@ fn test_attest_invalid_subnet_node_classification() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        // Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        // Network::elect_validator(subnet_id, subnet_epoch);
 
         insert_elected_subnet_node(subnet_id, subnet_epoch, 1);
 
@@ -3174,13 +3529,13 @@ fn test_attest_invalid_subnet_node_classification() {
         assert_eq!(submission.data.len(), subnet_node_data_vec.len());
 
         insert_subnet_node(
-            1,                      // validator_id
-            subnet_id,              // subnet_id
-            total_subnet_nodes + 1, // coldkey_n
-            total_subnet_nodes + 2, // hotkey_n
-            total_subnet_nodes + 1, // peer_n
-            SubnetNodeClass::Idle,  // class
-            0,                      // start_epoch
+            1,                          // validator_id
+            subnet_id,                  // subnet_id
+            total_subnet_nodes + 1,     // coldkey_n
+            total_subnet_nodes + 2,     // hotkey_n
+            total_subnet_nodes + 1,     // peer_n
+            SubnetNodeClass::Probation, // class
+            0,                          // start_epoch
         );
 
         let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
@@ -3200,13 +3555,13 @@ fn test_attest_invalid_subnet_node_classification() {
         let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
 
         insert_subnet_node(
-            1,                         // validator_id
-            subnet_id,                 // subnet_id
-            total_subnet_nodes + 1,    // coldkey_n
-            total_subnet_nodes + 2,    // hotkey_n
-            total_subnet_nodes + 1,    // peer_n
-            SubnetNodeClass::Included, // class
-            0,                         // start_epoch
+            1,                          // validator_id
+            subnet_id,                  // subnet_id
+            total_subnet_nodes + 1,     // coldkey_n
+            total_subnet_nodes + 2,     // hotkey_n
+            total_subnet_nodes + 1,     // peer_n
+            SubnetNodeClass::Probation, // class
+            0,                          // start_epoch
         );
 
         let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
@@ -3281,7 +3636,7 @@ fn test_attest_invalid_subnet_node_id() {
         assert_eq!(submission.validator_id, elected_node_id.unwrap());
         assert_eq!(submission.data.len(), subnet_node_data_vec.len());
 
-        build_registered_subnet_nodes(
+        register_queued_subnet_nodes(
             subnet_id,
             end + 1,
             end + 1 + 1,
@@ -3293,7 +3648,7 @@ fn test_attest_invalid_subnet_node_id() {
         let attestor = Network::get_subnet_node_associated_hotkey(subnet_id, end + 1).unwrap();
 
         // Sanity check
-        assert!(RegisteredSubnetNodesData::<Test>::try_get(subnet_id, end + 1).is_ok());
+        assert!(QueuedSubnetNodesData::<Test>::try_get(subnet_id, end + 1).is_ok());
 
         assert_err!(
             Network::attest(
@@ -3303,109 +3658,6 @@ fn test_attest_invalid_subnet_node_id() {
                 None,
             ),
             Error::<Test>::InvalidSubnetNodeId,
-        );
-    });
-}
-
-#[test]
-fn test_attest_invalid_emergency_subnet_node_id() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        let subnets = TotalSubnetUids::<Test>::get() + 1;
-        let subnet_id_key_offset = get_subnet_id_key_offset(subnets);
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-        let max_subnets = MaxSubnets::<Test>::get();
-        let end = 4;
-
-        build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
-
-        let owner_coldkey = account(subnet_id_key_offset * max_subnets * max_subnet_nodes);
-
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-
-        let epoch_length = EpochLength::get();
-        let block_number = System::block_number();
-        let epoch = block_number / epoch_length;
-
-        // Create a temp validator set minus the last node ID
-        let mut subnet_node_ids: Vec<u32> = Vec::new();
-        for (id, _) in SubnetNodesData::<Test>::iter_prefix(subnet_id).take((end - 1) as usize) {
-            subnet_node_ids.push(id);
-        }
-
-        // Pause subnet so `do_owner_set_emergency_validator_set_v2` succeeds
-        SubnetsData::<Test>::try_mutate_exists(subnet_id, |maybe_params| -> DispatchResult {
-            let params = maybe_params
-                .as_mut()
-                .ok_or(Error::<Test>::InvalidSubnetId)?;
-            params.state = SubnetState::Paused;
-            params.consensus_eligible_from_subnet_epoch = None;
-            params.pause = Some(SubnetPauseData {
-                started_global_epoch: epoch,
-                started_subnet_epoch: Network::get_current_subnet_epoch_as_u32(subnet_id),
-            });
-            Ok(())
-        });
-
-        // Set emergency validator set
-        assert_ok!(Network::do_owner_set_emergency_validator_set_v2(
-            RuntimeOrigin::signed(owner_coldkey.clone()),
-            subnet_id,
-            subnet_node_ids.clone()
-        ));
-
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(owner_coldkey.clone()),
-            subnet_id,
-        ));
-
-        set_block_to_subnet_slot_epoch(epoch, subnet_id);
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        insert_elected_subnet_node(subnet_id, subnet_epoch, 1);
-
-        let subnet_node_data_vec =
-            get_subnet_node_consensus_data(subnet_id_key_offset, max_subnet_nodes, 0, end);
-
-        let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
-        assert!(elected_node_id != None, "Validator is None");
-        assert!(elected_node_id != Some(0), "Validator is 0");
-
-        let mut validator =
-            Network::get_subnet_node_associated_hotkey(subnet_id, elected_node_id.unwrap())
-                .unwrap();
-
-        assert_ok!(Network::propose_attestation(
-            RuntimeOrigin::signed(validator.clone()),
-            subnet_id,
-            subnet_node_data_vec.clone(),
-            None,
-            None,
-            None,
-            None,
-        ));
-
-        let submission = SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap();
-
-        assert_eq!(submission.validator_id, elected_node_id.unwrap());
-        assert_eq!(submission.data.len(), subnet_node_data_vec.len());
-
-        let attestor = Network::get_subnet_node_associated_hotkey(subnet_id, end).unwrap();
-
-        assert_err!(
-            Network::attest(
-                RuntimeOrigin::signed(attestor.clone()),
-                subnet_id,
-                end,
-                None,
-            ),
-            Error::<Test>::InvalidValidatorId,
         );
     });
 }
@@ -3441,7 +3693,7 @@ fn test_attest_last_block_error() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_data_vec =
             get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, total_subnet_nodes);
@@ -3515,7 +3767,7 @@ fn test_attest_no_submission_err() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_data_vec =
             get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, total_subnet_nodes);
@@ -3566,7 +3818,7 @@ fn test_attest_already_attested_err() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_data_vec =
             get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, total_subnet_nodes);
@@ -3680,7 +3932,7 @@ fn test_distribute_rewards() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -3727,11 +3979,8 @@ fn test_distribute_rewards() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
@@ -3776,10 +4025,10 @@ fn test_distribute_rewards() {
         assert_eq!(consensus_submission_data.clone().remove_queue_node_id, None);
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let subnet_rewards = rewards_data.subnet_rewards;
@@ -3808,10 +4057,11 @@ fn test_distribute_rewards() {
 
         let validator_stake = NodeSubnetStake::<Test>::get(elected_node_id.unwrap(), subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data.clone(),
             rewards_data.clone(),
         );
@@ -3898,7 +4148,7 @@ fn test_distribute_rewards_node_gets_reward_after_removal() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -3945,11 +4195,8 @@ fn test_distribute_rewards_node_gets_reward_after_removal() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
@@ -3994,10 +4241,10 @@ fn test_distribute_rewards_node_gets_reward_after_removal() {
         assert_eq!(consensus_submission_data.clone().remove_queue_node_id, None);
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let subnet_rewards = rewards_data.subnet_rewards;
@@ -4039,7 +4286,7 @@ fn test_distribute_rewards_node_gets_reward_after_removal() {
             SubnetNodesData::<Test>::try_get(subnet_id, remove_node_id).unwrap();
         assert_eq!(
             remove_subnet_node.classification.node_class,
-            SubnetNodeClass::Validator
+            SubnetNodeClass::Active
         );
         assert_ok!(Network::remove_subnet_node(
             RuntimeOrigin::signed(remove_coldkey.clone()),
@@ -4051,10 +4298,11 @@ fn test_distribute_rewards_node_gets_reward_after_removal() {
             remove_node_id
         ));
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data.clone(),
             rewards_data.clone(),
         );
@@ -4167,7 +4415,7 @@ fn test_distribute_rewards_delegate_account_50_percent() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -4214,11 +4462,8 @@ fn test_distribute_rewards_delegate_account_50_percent() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
@@ -4263,10 +4508,10 @@ fn test_distribute_rewards_delegate_account_50_percent() {
         assert_eq!(consensus_submission_data.clone().remove_queue_node_id, None);
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let subnet_rewards = rewards_data.subnet_rewards;
@@ -4295,10 +4540,11 @@ fn test_distribute_rewards_delegate_account_50_percent() {
 
         let validator_stake = NodeSubnetStake::<Test>::get(elected_node_id.unwrap(), subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data.clone(),
             rewards_data.clone(),
         );
@@ -4391,7 +4637,7 @@ fn test_distribute_rewards_fork() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -4438,11 +4684,8 @@ fn test_distribute_rewards_fork() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
@@ -4487,10 +4730,10 @@ fn test_distribute_rewards_fork() {
         assert_eq!(consensus_submission_data.clone().remove_queue_node_id, None);
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let subnet_rewards = rewards_data.subnet_rewards;
@@ -4519,10 +4762,11 @@ fn test_distribute_rewards_fork() {
         SubnetReputation::<Test>::insert(subnet_id, test_percent(1, 2));
         let starting_rep = SubnetReputation::<Test>::get(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data.clone(),
             rewards_data.clone(),
         );
@@ -4596,7 +4840,7 @@ fn test_distribute_rewards_prioritized_queue_node_id() {
 
         let new_start = end + 1;
         let new_end = new_start + 4;
-        build_registered_nodes_in_queue(subnet_id, new_start, new_end, deposit_amount, amount);
+        build_queued_subnet_nodes(subnet_id, new_start, new_end, deposit_amount, amount);
 
         let queue = SubnetNodeQueue::<Test>::get(subnet_id);
         assert_eq!(queue.len() as u32, new_end - new_start);
@@ -4610,9 +4854,9 @@ fn test_distribute_rewards_prioritized_queue_node_id() {
 
         set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::elect_validator(subnet_id, subnet_epoch, System::block_number());
+        Network::elect_validator(subnet_id, subnet_epoch);
 
-        run_subnet_consensus_step_v2(subnet_id, Some(last.id), None);
+        run_subnet_consensus_step(subnet_id, Some(last.id), None);
 
         let submission = SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch);
         assert!(submission
@@ -4644,96 +4888,6 @@ fn test_distribute_rewards_prioritized_queue_node_id() {
         // Emissions
         Network::emission_step(
             &mut WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-            subnet_id,
-        );
-
-        let queue = SubnetNodeQueue::<Test>::get(subnet_id);
-
-        assert!(queue.len() > 0);
-
-        // Ensure last is now the first
-        let first = queue.first().unwrap();
-        assert_eq!(first.id, last.id)
-    });
-}
-
-#[test]
-fn test_distribute_rewards_prioritized_queue_node_id_v2() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-        let max_subnets = MaxSubnets::<Test>::get();
-        let end = 4;
-
-        build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
-
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-        let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
-
-        let new_start = end + 1;
-        let new_end = new_start + 4;
-        build_registered_nodes_in_queue(subnet_id, new_start, new_end, deposit_amount, amount);
-
-        let queue = SubnetNodeQueue::<Test>::get(subnet_id);
-        assert_eq!(queue.len() as u32, new_end - new_start);
-
-        let first = queue.first().unwrap();
-        let last = queue.last().unwrap();
-        // Sanity check
-        assert_ne!(first.id, last.id);
-
-        let exists = queue.iter().any(|node| node.id == last.id);
-
-        set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::elect_validator(subnet_id, subnet_epoch, System::block_number());
-
-        run_subnet_consensus_step_v2(subnet_id, Some(last.id), None);
-
-        let submission = SubnetConsensusSubmission::<Test>::get(
-            subnet_id,
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-        );
-        assert!(submission
-            .clone()
-            .unwrap()
-            .prioritize_queue_node_id
-            .is_some());
-        assert_eq!(
-            submission
-                .clone()
-                .unwrap()
-                .prioritize_queue_node_id
-                .unwrap(),
-            last.id
-        );
-
-        increase_epochs(1);
-        set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
-
-        // Calculate weights
-        Network::handle_subnet_emission_weights(Network::get_current_epoch_as_u32());
-
-        // Verify weights exist
-        let subnet_emission_weights =
-            FinalSubnetEmissionWeights::<Test>::get(Network::get_current_epoch_as_u32());
-        let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
-        assert!(subnet_weight.is_some());
-
-        // Emissions
-        Network::emission_step(
-            &mut WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
             Network::get_current_subnet_epoch_as_u32(subnet_id),
             subnet_id,
         );
@@ -4769,7 +4923,7 @@ fn test_distribute_rewards_remove_queue_node_id() {
 
         let new_start = end + 1;
         let new_end = new_start + 4;
-        build_registered_nodes_in_queue(subnet_id, new_start, new_end, deposit_amount, amount);
+        build_queued_subnet_nodes(subnet_id, new_start, new_end, deposit_amount, amount);
 
         // Set queue immunity epochs less than the registration queue epochs
         QueueImmunityEpochs::<Test>::insert(subnet_id, 1);
@@ -4796,9 +4950,9 @@ fn test_distribute_rewards_remove_queue_node_id() {
         let exists = queue.iter().any(|node| node.id == last.id);
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::elect_validator(subnet_id, subnet_epoch, System::block_number());
+        Network::elect_validator(subnet_id, subnet_epoch);
 
-        run_subnet_consensus_step_v2(subnet_id, None, Some(first.id));
+        run_subnet_consensus_step(subnet_id, None, Some(first.id));
 
         let submission = SubnetConsensusSubmission::<Test>::get(
             subnet_id,
@@ -4824,8 +4978,6 @@ fn test_distribute_rewards_remove_queue_node_id() {
         // Emissions
         Network::emission_step(
             &mut WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
             Network::get_current_subnet_epoch_as_u32(subnet_id),
             subnet_id,
         );
@@ -4841,101 +4993,6 @@ fn test_distribute_rewards_remove_queue_node_id() {
 
         log::error!("included {:?}", included);
         log::error!("first.id {:?}", first.id);
-
-        assert!(!included);
-    });
-}
-
-#[test]
-fn test_distribute_rewards_remove_queue_node_id_v2() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-        let max_subnets = MaxSubnets::<Test>::get();
-        let end = 4;
-
-        build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
-
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-        let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
-
-        let new_start = end + 1;
-        let new_end = new_start + 4;
-        build_registered_nodes_in_queue(subnet_id, new_start, new_end, deposit_amount, amount);
-
-        // Set queue immunity epochs less than the registration queue epochs
-        QueueImmunityEpochs::<Test>::insert(subnet_id, 1);
-
-        // Push passed immunity period so node can be removed from queue
-        let immunity_epochs = QueueImmunityEpochs::<Test>::get(subnet_id);
-        let removal_epoch = SubnetNodeQueue::<Test>::get(subnet_id)
-            .first()
-            .unwrap()
-            .classification
-            .start_epoch
-            .saturating_add(immunity_epochs)
-            .saturating_add(1);
-        set_block_to_subnet_slot_epoch(removal_epoch, subnet_id);
-
-        let queue = SubnetNodeQueue::<Test>::get(subnet_id);
-        assert_eq!(queue.len() as u32, new_end - new_start);
-
-        let first = queue.first().unwrap();
-        let last = queue.last().unwrap();
-        // Sanity check
-        assert_ne!(first.id, last.id);
-
-        let exists = queue.iter().any(|node| node.id == last.id);
-
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::elect_validator(subnet_id, subnet_epoch, System::block_number());
-
-        run_subnet_consensus_step_v2(subnet_id, None, Some(first.id));
-
-        let submission = SubnetConsensusSubmission::<Test>::get(
-            subnet_id,
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-        );
-        assert!(submission.clone().unwrap().remove_queue_node_id.is_some());
-        assert_eq!(
-            submission.clone().unwrap().remove_queue_node_id.unwrap(),
-            first.id
-        );
-
-        set_block_to_subnet_slot_epoch(removal_epoch.saturating_add(1), subnet_id);
-
-        // Calculate weights
-        Network::handle_subnet_emission_weights(Network::get_current_epoch_as_u32());
-
-        // Verify weights exist
-        let subnet_emission_weights =
-            FinalSubnetEmissionWeights::<Test>::get(Network::get_current_epoch_as_u32());
-        let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
-        assert!(subnet_weight.is_some());
-
-        // Emissions
-        Network::emission_step(
-            &mut WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-            subnet_id,
-        );
-        let queue = SubnetNodeQueue::<Test>::get(subnet_id);
-        assert!(queue.len() > 0);
-
-        let mut included = false;
-        for n in queue {
-            if n.id == first.id {
-                included = true;
-            }
-        }
 
         assert!(!included);
     });
@@ -4992,7 +5049,7 @@ fn test_distribute_rewards_non_consensus_reputation() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -5032,11 +5089,7 @@ fn test_distribute_rewards_non_consensus_reputation() {
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let epoch = Network::get_current_epoch_as_u32();
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
@@ -5045,15 +5098,15 @@ fn test_distribute_rewards_non_consensus_reputation() {
             consensus_submission_data.identity_attestation_ratio
                 >= consensus_submission_data
                     .policy
-                    .validator_delegate_stake_slash_threshold,
+                    .strong_rejection_threshold,
             "this fixture exercises the reputation-score-neutral zone above strong identity rejection"
         );
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
@@ -5088,10 +5141,11 @@ fn test_distribute_rewards_non_consensus_reputation() {
 
         let starting_subnet_rep = SubnetReputation::<Test>::get(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -5170,9 +5224,7 @@ fn run_strong_rejection_attestor_reputation_case(
         let reputation_factors = SubnetReputationFactors::default();
         let policy = ConsensusPolicySnapshot {
             min_attestation_percentage: test_percent(2, 3),
-            validator_delegate_stake_slash_threshold: strong_rejection_threshold,
-            base_validator_delegate_stake_slash_percentage: test_percent(1, 10),
-            max_validator_delegate_stake_slash_amount: starting_pool_balance,
+            strong_rejection_threshold: strong_rejection_threshold,
             reputation_factors,
             ..Default::default()
         };
@@ -5203,7 +5255,6 @@ fn run_strong_rejection_attestor_reputation_case(
             policy,
             validator_subnet_node_id: proposer_node_id,
             validator_node_stake_balance: starting_stake,
-            validator_delegate_stake_balance: starting_pool_balance,
             validator_epoch_progress: 0,
             validator_reward_factor: 0,
             attestation_ratio: stake_attestation_ratio,
@@ -5236,15 +5287,14 @@ fn run_strong_rejection_attestor_reputation_case(
             subnet_nodes: Vec::new(),
             prioritize_queue_node_id: None,
             remove_queue_node_id: None,
-            emergency: None,
         };
 
         // Make the selected consensus-failure economic penalty maximal. Both proposer-node and
         // supporting-attestor reputation curves must instead use only identity support and the
         // round's snapshotted strong-rejection threshold.
-        let mut pending_active_removals = PendingActiveNodeRemovals::<Test>::get(subnet_id);
-        let mut pending_active_removals_dirty = false;
-        let mut newly_pending_active_removals = Default::default();
+        let mut pending_admitted_removals = PendingAdmittedNodeRemovals::<Test>::get(subnet_id);
+        let mut pending_admitted_removals_dirty = false;
+        let mut newly_pending_admitted_removals = Default::default();
         Network::handle_non_consensus(
             subnet_id,
             consensus_submission_data,
@@ -5256,9 +5306,9 @@ fn run_strong_rejection_attestor_reputation_case(
             test_percent(1, 10),
             percentage_factor,
             percentage_factor,
-            &mut pending_active_removals,
-            &mut pending_active_removals_dirty,
-            &mut newly_pending_active_removals,
+            &mut pending_admitted_removals,
+            &mut pending_admitted_removals_dirty,
+            &mut newly_pending_admitted_removals,
             &mut WeightMeter::new(),
         );
 
@@ -5429,24 +5479,20 @@ fn test_strong_rejection_applies_proposer_attestor_decrease_before_removal() {
             None,
         ));
 
-        let (submission, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (submission, _) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         let mut submission = submission.unwrap();
         assert_eq!(submission.attests.len(), 1);
         assert!(submission.attests.contains_key(&proposer_node_id));
         assert_eq!(submission.identity_attestation_count, 1);
         assert_eq!(submission.eligible_validator_identity_count, node_count);
         assert!(
-            submission.identity_attestation_ratio
-                < submission.policy.validator_delegate_stake_slash_threshold
+            submission.identity_attestation_ratio < submission.policy.strong_rejection_threshold
         );
         let identity_shortfall = Network::percentage_factor_as_u128().saturating_sub(
             Network::percent_div(
                 submission.identity_attestation_ratio,
-                submission.policy.validator_delegate_stake_slash_threshold,
+                submission.policy.strong_rejection_threshold,
             )
             .min(Network::percentage_factor_as_u128()),
         );
@@ -5471,10 +5517,11 @@ fn test_strong_rejection_applies_proposer_attestor_decrease_before_removal() {
         // apply the proposer's automatic-attestor decrease before removing the active node.
         submission.policy.min_subnet_node_reputation = starting_reputation;
         System::reset_events();
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch.saturating_add(1),
+            subnet_epoch.saturating_add(1).saturating_sub(1),
             submission,
             RewardsData::default(),
         );
@@ -5494,14 +5541,9 @@ fn test_strong_rejection_applies_proposer_attestor_decrease_before_removal() {
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(proposer_updates.len(), 2);
         assert_eq!(
-            proposer_updates[0],
-            (starting_reputation, expected_after_proposer)
-        );
-        assert_eq!(
-            proposer_updates[1],
-            (expected_after_proposer, expected_after_attestor)
+            proposer_updates,
+            vec![(starting_reputation, expected_after_attestor)]
         );
         assert_eq!(
             SubnetNodeReputation::<Test>::get(subnet_id, proposer_node_id),
@@ -5511,7 +5553,7 @@ fn test_strong_rejection_applies_proposer_attestor_decrease_before_removal() {
             subnet_id,
             proposer_node_id
         ));
-        assert!(PendingActiveNodeRemovals::<Test>::get(subnet_id).contains(&proposer_node_id));
+        assert!(PendingAdmittedNodeRemovals::<Test>::get(subnet_id).contains(&proposer_node_id));
     });
 }
 
@@ -5549,7 +5591,7 @@ fn test_distribute_rewards_absent_consensus_reputation() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -5595,21 +5637,18 @@ fn test_distribute_rewards_absent_consensus_reputation() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let hotkey =
@@ -5630,10 +5669,11 @@ fn test_distribute_rewards_absent_consensus_reputation() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -5675,7 +5715,7 @@ fn test_distribute_rewards_absent_consensus_then_in_consensus_reputation() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -5721,21 +5761,18 @@ fn test_distribute_rewards_absent_consensus_then_in_consensus_reputation() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let prev_reputation =
@@ -5754,10 +5791,11 @@ fn test_distribute_rewards_absent_consensus_then_in_consensus_reputation() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -5776,7 +5814,7 @@ fn test_distribute_rewards_absent_consensus_then_in_consensus_reputation() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -5822,21 +5860,18 @@ fn test_distribute_rewards_absent_consensus_then_in_consensus_reputation() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let prev_reputation =
@@ -5855,10 +5890,11 @@ fn test_distribute_rewards_absent_consensus_then_in_consensus_reputation() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -5906,7 +5942,7 @@ fn test_distribute_rewards_below_min_weight_reputation() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -5960,21 +5996,18 @@ fn test_distribute_rewards_below_min_weight_reputation() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let prev_reputation =
@@ -5993,10 +6026,11 @@ fn test_distribute_rewards_below_min_weight_reputation() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -6019,17 +6053,16 @@ fn test_proposal_derived_reputation_requires_identity_supermajority_despite_stak
     new_test_ext().execute_with(|| {
         let node_count = 8;
         let (subnet_id, subnet_epoch, proposer_node_id, proposer_hotkey, mut consensus_data) =
-            build_elected_subnet_for_consensus_with_setup(
+            build_elected_subnet_for_consensus_with_candidate_setup(
                 b"identity-derived-reputation-stake-whale".to_vec(),
                 node_count,
-                |subnet_id| {
+                |subnet_id, proposer_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    set_validator_delegate_weight_for_subnet_node(subnet_id, proposer_node_id, 1_000);
                     configure_identity_derived_reputation_test_policy(subnet_id);
-                    IdleClassificationEpochs::<Test>::insert(subnet_id, 2);
                     MinSubnetNodeReputation::<Test>::insert(subnet_id, test_percent(1, 4));
                 },
             );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
-        set_validator_delegate_weight_for_subnet_node(subnet_id, proposer_node_id, 1_000);
 
         let targets = (1..=node_count)
             .filter(|subnet_node_id| *subnet_node_id != proposer_node_id)
@@ -6038,22 +6071,22 @@ fn test_proposal_derived_reputation_requires_identity_supermajority_despite_stak
         let scored_node = targets[0];
         let absent_node = targets[1];
         let below_min_weight_node = targets[2];
-        let included_scored_node = targets[3];
-        let included_absent_node = targets[4];
+        let probation_scored_node = targets[3];
+        let probation_absent_node = targets[4];
         let objective_lifecycle_nodes = (1..=node_count)
             .filter(|subnet_node_id| {
                 *subnet_node_id != proposer_node_id && !targets.contains(subnet_node_id)
             })
             .collect::<Vec<_>>();
         assert_eq!(objective_lifecycle_nodes.len(), 2);
-        let idle_node = objective_lifecycle_nodes[0];
+        let frozen_probation_node = objective_lifecycle_nodes[0];
         let below_minimum_node = objective_lifecycle_nodes[1];
 
-        SubnetNodeConsecutiveIncludedEpochs::<Test>::insert(subnet_id, included_scored_node, 2);
-        SubnetNodeConsecutiveIncludedEpochs::<Test>::insert(subnet_id, included_absent_node, 2);
+        SubnetNodeProbationProgress::<Test>::insert(subnet_id, probation_scored_node, 2);
+        SubnetNodeProbationProgress::<Test>::insert(subnet_id, probation_absent_node, 2);
 
         consensus_data.retain(|entry| {
-            entry.subnet_node_id != absent_node && entry.subnet_node_id != included_absent_node
+            entry.subnet_node_id != absent_node && entry.subnet_node_id != probation_absent_node
         });
         consensus_data
             .iter_mut()
@@ -6068,13 +6101,16 @@ fn test_proposal_derived_reputation_requires_identity_supermajority_despite_stak
             consensus_data,
             &targets,
             || {
-                force_submitted_subnet_nodes_to_included(
+                force_submitted_subnet_nodes_to_probation(
                     subnet_id,
                     subnet_epoch,
-                    &[included_scored_node, included_absent_node],
+                    &[probation_scored_node, probation_absent_node],
                 );
-                force_submitted_subnet_node_to_idle(subnet_id, subnet_epoch, idle_node);
-                SubnetNodeIdleConsecutiveEpochs::<Test>::insert(subnet_id, idle_node, 1);
+                force_submitted_subnet_nodes_to_probation(
+                    subnet_id, subnet_epoch, &[frozen_probation_node],
+                );
+                SubnetNodeProbationProgress::<Test>::insert(subnet_id, frozen_probation_node, 1);
+
             },
         );
 
@@ -6096,7 +6132,7 @@ fn test_proposal_derived_reputation_requires_identity_supermajority_despite_stak
                 > 0
         );
         assert!(submission.policy.in_consensus_subnet_reputation_factor > 0);
-        assert_eq!(submission.policy.idle_classification_epochs, 2);
+
         assert!(submission.policy.min_subnet_node_reputation > 0);
         let below_min_weight = Network::percent_div(1, submission.weight_sum);
         assert!(below_min_weight < submission.policy.min_weight_decrease_reputation_threshold);
@@ -6136,8 +6172,8 @@ fn test_proposal_derived_reputation_requires_identity_supermajority_despite_stak
             scored_node,
             absent_node,
             below_min_weight_node,
-            included_scored_node,
-            included_absent_node,
+            probation_scored_node,
+            probation_absent_node,
         ] {
             assert_eq!(
                 SubnetNodeReputation::<Test>::get(subnet_id, subnet_node_id),
@@ -6146,14 +6182,14 @@ fn test_proposal_derived_reputation_requires_identity_supermajority_despite_stak
             );
         }
         assert_eq!(
-            SubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id, included_scored_node),
+            SubnetNodeProbationProgress::<Test>::get(subnet_id, probation_scored_node),
             2,
-            "an unverified proposal must not advance Included classification"
+            "an unverified proposal must not advance Probation classification"
         );
         assert_eq!(
-            SubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id, included_absent_node),
+            SubnetNodeProbationProgress::<Test>::get(subnet_id, probation_absent_node),
             2,
-            "an unverified omission must not reset Included classification"
+            "an unverified omission must not reset Probation classification"
         );
         assert!(
             NodeSubnetStake::<Test>::get(scored_node, subnet_id) > rewarded_node_stake_before,
@@ -6164,16 +6200,14 @@ fn test_proposal_derived_reputation_requires_identity_supermajority_despite_stak
             "an accepted proposal must still distribute the owner reward below the identity gate"
         );
         assert_eq!(
-            SubnetNodesData::<Test>::get(subnet_id, idle_node)
+            SubnetNodesData::<Test>::get(subnet_id, frozen_probation_node)
                 .classification
                 .node_class,
-            SubnetNodeClass::Included,
-            "Idle-to-Included time progression must remain independent of identity verification"
+            SubnetNodeClass::Probation,
+            "Probation must not promote below identity supermajority"
         );
-        assert_eq!(
-            SubnetNodeIdleConsecutiveEpochs::<Test>::get(subnet_id, idle_node),
-            0
-        );
+        assert_eq!(SubnetNodeProbationProgress::<Test>::get(subnet_id, frozen_probation_node), 1);
+
         assert_eq!(
             SubnetNodeReputation::<Test>::get(subnet_id, below_minimum_node),
             Some(below_minimum_reputation),
@@ -6183,7 +6217,7 @@ fn test_proposal_derived_reputation_requires_identity_supermajority_despite_stak
             subnet_id,
             below_minimum_node
         ));
-        assert!(PendingActiveNodeRemovals::<Test>::get(subnet_id)
+        assert!(PendingAdmittedNodeRemovals::<Test>::get(subnet_id)
             .contains(&below_minimum_node));
         assert_eq!(
             SubnetReputation::<Test>::get(subnet_id),
@@ -6197,17 +6231,21 @@ fn test_proposal_derived_reputation_applies_at_exact_identity_supermajority() {
     new_test_ext().execute_with(|| {
         let node_count = 8;
         let (subnet_id, subnet_epoch, proposer_node_id, proposer_hotkey, mut consensus_data) =
-            build_elected_subnet_for_consensus_with_setup(
+            build_elected_subnet_for_consensus_with_candidate_setup(
                 b"identity-derived-reputation-exact-supermajority".to_vec(),
                 node_count,
-                configure_identity_derived_reputation_test_policy,
+                |subnet_id, proposer_node_id| {
+                    configure_identity_derived_reputation_test_policy(subnet_id);
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    let non_attestor = (1..=node_count).find(|id| *id != proposer_node_id).unwrap();
+                    set_validator_delegate_weight_for_subnet_node(subnet_id, non_attestor, 2);
+                },
             );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
 
         let non_attestor = (1..=node_count)
             .find(|subnet_node_id| *subnet_node_id != proposer_node_id)
             .unwrap();
-        set_validator_delegate_weight_for_subnet_node(subnet_id, non_attestor, 2);
+
         let targets = (1..=node_count)
             .filter(|subnet_node_id| {
                 *subnet_node_id != proposer_node_id && *subnet_node_id != non_attestor
@@ -6217,14 +6255,14 @@ fn test_proposal_derived_reputation_applies_at_exact_identity_supermajority() {
         let scored_node = targets[0];
         let absent_node = targets[1];
         let below_min_weight_node = targets[2];
-        let included_scored_node = targets[3];
-        let included_absent_node = targets[4];
+        let probation_scored_node = targets[3];
+        let probation_absent_node = targets[4];
 
-        SubnetNodeConsecutiveIncludedEpochs::<Test>::insert(subnet_id, included_scored_node, 2);
-        SubnetNodeConsecutiveIncludedEpochs::<Test>::insert(subnet_id, included_absent_node, 2);
+        SubnetNodeProbationProgress::<Test>::insert(subnet_id, probation_scored_node, 2);
+        SubnetNodeProbationProgress::<Test>::insert(subnet_id, probation_absent_node, 2);
 
         consensus_data.retain(|entry| {
-            entry.subnet_node_id != absent_node && entry.subnet_node_id != included_absent_node
+            entry.subnet_node_id != absent_node && entry.subnet_node_id != probation_absent_node
         });
         consensus_data
             .iter_mut()
@@ -6243,10 +6281,10 @@ fn test_proposal_derived_reputation_applies_at_exact_identity_supermajority() {
             consensus_data,
             &additional_attestors,
             || {
-                force_submitted_subnet_nodes_to_included(
+                force_submitted_subnet_nodes_to_probation(
                     subnet_id,
                     subnet_epoch,
-                    &[included_scored_node, included_absent_node],
+                    &[probation_scored_node, probation_absent_node],
                 );
             },
         );
@@ -6298,19 +6336,19 @@ fn test_proposal_derived_reputation_applies_at_exact_identity_supermajority() {
             Some(expected_below_min_weight_reputation)
         );
         assert_eq!(
-            SubnetNodeReputation::<Test>::get(subnet_id, included_scored_node),
+            SubnetNodeReputation::<Test>::get(subnet_id, probation_scored_node),
             Some(expected_scored_reputation)
         );
         assert_eq!(
-            SubnetNodeReputation::<Test>::get(subnet_id, included_absent_node),
+            SubnetNodeReputation::<Test>::get(subnet_id, probation_absent_node),
             Some(expected_absent_reputation)
         );
         assert_eq!(
-            SubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id, included_scored_node),
+            SubnetNodeProbationProgress::<Test>::get(subnet_id, probation_scored_node),
             3
         );
         assert_eq!(
-            SubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id, included_absent_node),
+            SubnetNodeProbationProgress::<Test>::get(subnet_id, probation_absent_node),
             0
         );
         assert_eq!(
@@ -6325,13 +6363,19 @@ fn test_proposal_derived_reputation_skips_one_identity_step_below_supermajority(
     new_test_ext().execute_with(|| {
         let node_count = 16;
         let (subnet_id, subnet_epoch, proposer_node_id, proposer_hotkey, consensus_data) =
-            build_elected_subnet_for_consensus_with_setup(
+            build_elected_subnet_for_consensus_with_candidate_setup(
                 b"identity-derived-reputation-thirteen-of-sixteen".to_vec(),
                 node_count,
-                configure_identity_derived_reputation_test_policy,
+                |subnet_id, proposer_node_id| {
+                    configure_identity_derived_reputation_test_policy(subnet_id);
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    set_validator_delegate_weight_for_subnet_node(
+                        subnet_id,
+                        proposer_node_id,
+                        1_000,
+                    );
+                },
             );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
-        set_validator_delegate_weight_for_subnet_node(subnet_id, proposer_node_id, 1_000);
 
         let scored_node = (1..=node_count)
             .find(|subnet_node_id| *subnet_node_id != proposer_node_id)
@@ -6376,19 +6420,171 @@ fn test_proposal_derived_reputation_skips_one_identity_step_below_supermajority(
 }
 
 #[test]
+fn test_non_attestor_reward_uses_snapshotted_timing_floor() {
+    // Exercise both sides of the reputation gate, configurable endpoints,
+    // and an integer floor that cannot be represented exactly as f64.
+    for attesting_count in [6u32, 7] {
+        for minimum in [
+            0,
+            330_000_000_000_000_000,
+            330_000_000_000_000_001,
+            1_000_000_000_000_000_000,
+        ] {
+            new_test_ext().execute_with(|| {
+                let node_count = 8;
+                let (subnet_id, subnet_epoch, proposer_node_id, proposer_hotkey, mut scores) =
+                    build_elected_subnet_for_consensus_with_setup(
+                        b"non-attestor-reward-floor".to_vec(),
+                        node_count,
+                        |subnet_id| {
+                            set_equal_validator_delegate_weights_before_election(
+                                subnet_id, node_count,
+                            );
+                            crate::AttestorMinRewardFactor::<Test>::put(minimum);
+                        },
+                    );
+
+                for entry in &mut scores {
+                    entry.score = 1;
+                }
+                let non_attestor = (1..=8).find(|id| *id != proposer_node_id).unwrap();
+                let additional_attestors = (1..=8)
+                    .filter(|id| *id != proposer_node_id && *id != non_attestor)
+                    .take((attesting_count - 1) as usize)
+                    .collect::<Vec<_>>();
+                let late_attestor = additional_attestors[0];
+                let percentage_factor = Network::percentage_factor_as_u128();
+
+                // Both recorded attestations and the settlement fallback must retain the
+                // elected minimum even when governance changes the live value before proposing.
+                crate::AttestorMinRewardFactor::<Test>::put(percentage_factor - minimum);
+                assert_ok!(Network::propose_attestation(
+                    RuntimeOrigin::signed(proposer_hotkey),
+                    subnet_id,
+                    scores,
+                    None,
+                    None,
+                    None,
+                    None,
+                ));
+                System::set_block_number(System::block_number() + EpochLength::get() * 9 / 10);
+                attest_subnet_nodes(subnet_id, &additional_attestors);
+                let (submission, _) =
+                    Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
+                let submission = submission.unwrap();
+                assert_eq!(submission.policy.attestor_min_reward_factor, minimum);
+                assert_eq!(submission.eligible_validator_identity_count, 8);
+                assert_eq!(submission.identity_attestation_count, attesting_count);
+                assert!(
+                    submission.attestation_ratio >= submission.policy.min_attestation_percentage
+                );
+                assert_eq!(
+                    submission.identity_attestation_ratio
+                        >= submission.policy.super_majority_attestation_ratio,
+                    attesting_count == 7,
+                );
+                let late_factor = submission.attests[&late_attestor].reward_factor;
+                assert!(late_factor >= minimum);
+                if minimum == test_percent(33, 100) {
+                    assert!(late_factor < percentage_factor);
+                }
+                assert!(!submission.attests.contains_key(&non_attestor));
+                let node_pool = 1_000_000_000_000u128;
+                let gross_reward =
+                    Network::percent_mul(Network::percent_div(1, submission.weight_sum), node_pool);
+                let non_attestor_stake = NodeSubnetStake::<Test>::get(non_attestor, subnet_id);
+                let late_attestor_stake = NodeSubnetStake::<Test>::get(late_attestor, subnet_id);
+                SubnetNodeReputation::<Test>::insert(subnet_id, non_attestor, percentage_factor);
+
+                distribute_identity_gate_round_with_rewards(
+                    subnet_id,
+                    subnet_epoch,
+                    submission,
+                    RewardsData {
+                        subnet_node_rewards: node_pool,
+                        ..Default::default()
+                    },
+                );
+
+                let non_attestor_reward =
+                    NodeSubnetStake::<Test>::get(non_attestor, subnet_id) - non_attestor_stake;
+                let late_attestor_reward =
+                    NodeSubnetStake::<Test>::get(late_attestor, subnet_id) - late_attestor_stake;
+                assert_eq!(
+                    non_attestor_reward,
+                    Network::percent_mul(gross_reward, minimum)
+                );
+                assert_eq!(
+                    late_attestor_reward,
+                    Network::percent_mul(gross_reward, late_factor)
+                );
+                assert!(non_attestor_reward <= late_attestor_reward);
+                if attesting_count == 6 {
+                    assert_eq!(
+                        SubnetNodeReputation::<Test>::get(subnet_id, non_attestor),
+                        Some(percentage_factor),
+                        "the reward floor must apply without a reputation penalty",
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn test_attestor_reward_factor_never_falls_below_integer_fallback() {
+    let percentage_factor = Network::percentage_factor_as_u128();
+    for minimum in [
+        0,
+        1,
+        test_percent(33, 100),
+        test_percent(33, 100) + 1,
+        percentage_factor - 1,
+        percentage_factor,
+    ] {
+        let policy = ConsensusPolicySnapshot {
+            attestor_min_reward_factor: minimum,
+            attestor_reward_exponent: 10,
+            ..Default::default()
+        };
+        for progress in [
+            0,
+            percentage_factor / 2,
+            percentage_factor * 9 / 10,
+            percentage_factor - 1,
+            percentage_factor,
+        ] {
+            let factor = Network::get_attestor_reward_multiplier_for_policy(progress, &policy);
+            assert!(
+                factor >= minimum,
+                "attestation must not earn less than abstention after conversion"
+            );
+            assert!(factor <= percentage_factor);
+        }
+    }
+}
+
+#[test]
 fn test_non_attestor_decrease_requires_identity_supermajority_despite_stake_supermajority() {
     new_test_ext().execute_with(|| {
         let node_count = 8;
         let (subnet_id, subnet_epoch, proposer_node_id, proposer_hotkey, consensus_data) =
-            build_elected_subnet_for_consensus(
+            build_elected_subnet_for_consensus_with_candidate_setup(
                 b"non-attestor-identity-gate-stake-whale".to_vec(),
                 node_count,
+                |subnet_id, proposer_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    set_validator_delegate_weight_for_subnet_node(
+                        subnet_id,
+                        proposer_node_id,
+                        1_000,
+                    );
+                },
             );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
 
         // Six of eight identities participate, while the proposer's stake makes their submitted
         // support exceed the stake supermajority. Stake alone must not authorize penalties.
-        set_validator_delegate_weight_for_subnet_node(subnet_id, proposer_node_id, 1_000);
+
         let additional_attestors = (1..=node_count)
             .filter(|subnet_node_id| *subnet_node_id != proposer_node_id)
             .take(5)
@@ -6440,18 +6636,22 @@ fn test_non_attestor_decrease_applies_at_exact_identity_supermajority_below_stak
     new_test_ext().execute_with(|| {
         let node_count = 8;
         let (subnet_id, subnet_epoch, proposer_node_id, proposer_hotkey, consensus_data) =
-            build_elected_subnet_for_consensus(
+            build_elected_subnet_for_consensus_with_candidate_setup(
                 b"non-attestor-exact-identity-supermajority".to_vec(),
                 node_count,
+                |subnet_id, proposer_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    let non_attestor = (1..=node_count).find(|id| *id != proposer_node_id).unwrap();
+                    set_validator_delegate_weight_for_subnet_node(subnet_id, non_attestor, 2);
+                },
             );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
 
         let non_attestor = (1..=node_count)
             .find(|subnet_node_id| *subnet_node_id != proposer_node_id)
             .unwrap();
         // Seven equal attestors against a double-weight non-attestor produces 7/9 stake support:
         // accepted, but below the 7/8 stake supermajority.
-        set_validator_delegate_weight_for_subnet_node(subnet_id, non_attestor, 2);
+
         let additional_attestors = (1..=node_count)
             .filter(|subnet_node_id| {
                 *subnet_node_id != proposer_node_id && *subnet_node_id != non_attestor
@@ -6502,7 +6702,6 @@ fn test_non_attestor_decrease_skips_one_identity_step_below_supermajority() {
                 b"non-attestor-below-identity-supermajority".to_vec(),
                 node_count,
             );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
 
         let non_attestors = (1..=node_count)
             .filter(|subnet_node_id| *subnet_node_id != proposer_node_id)
@@ -6551,11 +6750,45 @@ fn test_non_attestor_identity_gate_deduplicates_identity_but_keeps_per_node_duty
     new_test_ext().execute_with(|| {
         let node_count = 9;
         let (subnet_id, subnet_epoch, proposer_node_id, proposer_hotkey, consensus_data) =
-            build_elected_subnet_for_consensus(
+            build_elected_subnet_for_consensus_with_candidate_setup(
                 b"non-attestor-duplicate-identity-sibling".to_vec(),
                 node_count,
+                |subnet_id, proposer_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    let mut non_proposer_nodes = (1..=node_count)
+                        .filter(|subnet_node_id| *subnet_node_id != proposer_node_id);
+                    let attesting_identity_node = non_proposer_nodes.next().unwrap();
+                    let non_attesting_sibling = non_proposer_nodes.next().unwrap();
+                    let distinct_non_attestor = non_proposer_nodes.next_back().unwrap();
+                    let shared_validator_id =
+                        SubnetNodeValidatorId::<Test>::get(subnet_id, attesting_identity_node)
+                            .unwrap();
+                    set_subnet_node_validator(
+                        subnet_id,
+                        non_attesting_sibling,
+                        shared_validator_id,
+                    );
+                    // Keep the shared identity's attesting node economically dominant so this fixture remains
+                    // accepted while independently exercising identity deduplication and node-level duty.
+                    let percentage_factor = Network::percentage_factor_as_u128();
+                    set_validator_delegate_weight_for_subnet_node(
+                        subnet_id,
+                        attesting_identity_node,
+                        100,
+                    );
+                    set_validator_node_delegate_stake_weights(
+                        shared_validator_id,
+                        &[
+                            (
+                                subnet_id,
+                                attesting_identity_node,
+                                percentage_factor.saturating_sub(test_percent(1, 100)),
+                            ),
+                            (subnet_id, non_attesting_sibling, test_percent(1, 100)),
+                        ],
+                    );
+                },
             );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
 
         let mut non_proposer_nodes =
             (1..=node_count).filter(|subnet_node_id| *subnet_node_id != proposer_node_id);
@@ -6564,30 +6797,6 @@ fn test_non_attestor_identity_gate_deduplicates_identity_but_keeps_per_node_duty
         let distinct_non_attestor = non_proposer_nodes.next_back().unwrap();
         let shared_validator_id =
             SubnetNodeValidatorId::<Test>::get(subnet_id, attesting_identity_node).unwrap();
-        set_subnet_node_validator(subnet_id, non_attesting_sibling, shared_validator_id);
-        set_elected_round_validator_identity(
-            subnet_id,
-            subnet_epoch,
-            non_attesting_sibling,
-            shared_validator_id,
-        );
-
-        // Keep the shared identity's attesting node economically dominant so this fixture remains
-        // accepted while independently exercising identity deduplication and node-level duty.
-        let percentage_factor = Network::percentage_factor_as_u128();
-        set_validator_delegate_weight_for_subnet_node(subnet_id, attesting_identity_node, 100);
-        set_validator_node_delegate_stake_weights(
-            shared_validator_id,
-            &[
-                (
-                    subnet_id,
-                    attesting_identity_node,
-                    percentage_factor.saturating_sub(test_percent(1, 100)),
-                ),
-                (subnet_id, non_attesting_sibling, test_percent(1, 100)),
-            ],
-        );
-
         let additional_attestors = (1..=node_count)
             .filter(|subnet_node_id| {
                 *subnet_node_id != proposer_node_id
@@ -6661,7 +6870,6 @@ fn test_identity_gated_non_attestor_decrease_can_remove_node_below_minimum_reput
                 b"non-attestor-identity-gate-removal".to_vec(),
                 node_count,
             );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
 
         let non_attestor = (1..=node_count)
             .find(|subnet_node_id| *subnet_node_id != proposer_node_id)
@@ -6710,119 +6918,7 @@ fn test_identity_gated_non_attestor_decrease_can_remove_node_below_minimum_reput
             subnet_id,
             non_attestor
         ));
-        assert!(PendingActiveNodeRemovals::<Test>::get(subnet_id).contains(&non_attestor));
-    });
-}
-
-#[test]
-fn test_emergency_non_attestor_decrease_uses_identity_supermajority_gate() {
-    new_test_ext().execute_with(|| {
-        let node_count = 9;
-        let emergency_validator_ids = (1..=8).collect::<Vec<_>>();
-        let emergency_validator_ids_for_setup = emergency_validator_ids.clone();
-        let (subnet_id, subnet_epoch, proposer_node_id, proposer_hotkey, consensus_data) =
-            build_elected_subnet_for_consensus_with_setup(
-                b"emergency-non-attestor-identity-gate".to_vec(),
-                node_count,
-                move |subnet_id| {
-                    install_active_emergency_validator_set(
-                        subnet_id,
-                        emergency_validator_ids_for_setup,
-                    );
-                },
-            );
-        set_equal_validator_delegate_weights_for_elected_round(subnet_id, node_count);
-
-        assert!(emergency_validator_ids.contains(&proposer_node_id));
-        let excluded_normal_validator = (1..=node_count)
-            .find(|subnet_node_id| !emergency_validator_ids.contains(subnet_node_id))
-            .unwrap();
-
-        let non_attestor = emergency_validator_ids
-            .iter()
-            .copied()
-            .find(|subnet_node_id| *subnet_node_id != proposer_node_id)
-            .unwrap();
-        set_validator_delegate_weight_for_subnet_node(subnet_id, non_attestor, 2);
-        let additional_attestors = emergency_validator_ids
-            .iter()
-            .copied()
-            .filter(|subnet_node_id| {
-                *subnet_node_id != proposer_node_id && *subnet_node_id != non_attestor
-            })
-            .collect::<Vec<_>>();
-        let attesting_emergency_validator = additional_attestors[0];
-        let submission = propose_and_precheck_identity_gate_round(
-            subnet_id,
-            subnet_epoch,
-            proposer_hotkey,
-            consensus_data,
-            &additional_attestors,
-        );
-
-        assert!(submission.emergency.is_some());
-        assert_eq!(submission.eligible_validator_identity_count, 8);
-        assert_eq!(
-            submission.identity_attestation_ratio,
-            submission.policy.super_majority_attestation_ratio
-        );
-        assert!(submission.attestation_ratio >= submission.policy.min_attestation_percentage);
-        assert!(submission.attestation_ratio < submission.policy.super_majority_attestation_ratio);
-        let emergency_factors = submission.emergency.as_ref().unwrap().reputation_factors;
-        assert!(emergency_factors.non_attestor_decrease > 0);
-
-        let starting_reputation = Network::percentage_factor_as_u128();
-        let expected_reputation = Network::decrease_rep(
-            starting_reputation,
-            emergency_factors.non_attestor_decrease,
-            None,
-        );
-        let attesting_starting_reputation = test_percent(1, 2);
-        let expected_attesting_reputation = Network::increase_rep(
-            attesting_starting_reputation,
-            emergency_factors.included_increase,
-            None,
-        );
-        let starting_subnet_reputation = test_percent(1, 2);
-        let expected_subnet_reputation = Network::increase_rep(
-            starting_subnet_reputation,
-            submission.policy.in_consensus_subnet_reputation_factor,
-            Some(submission.identity_attestation_ratio),
-        );
-        SubnetNodeReputation::<Test>::insert(subnet_id, non_attestor, starting_reputation);
-        SubnetNodeReputation::<Test>::insert(
-            subnet_id,
-            attesting_emergency_validator,
-            attesting_starting_reputation,
-        );
-        SubnetNodeReputation::<Test>::insert(
-            subnet_id,
-            excluded_normal_validator,
-            starting_reputation,
-        );
-        SubnetReputation::<Test>::insert(subnet_id, starting_subnet_reputation);
-
-        distribute_identity_gate_round(subnet_id, subnet_epoch, submission);
-
-        assert_eq!(
-            SubnetNodeReputation::<Test>::get(subnet_id, non_attestor),
-            Some(expected_reputation),
-            "the emergency settlement branch must use the same identity gate"
-        );
-        assert_eq!(
-            SubnetNodeReputation::<Test>::get(subnet_id, excluded_normal_validator),
-            Some(starting_reputation),
-            "normal validators outside the emergency snapshot must remain exempt"
-        );
-        assert_eq!(
-            SubnetNodeReputation::<Test>::get(subnet_id, attesting_emergency_validator),
-            Some(expected_attesting_reputation),
-            "the emergency identity snapshot must gate proposal-derived reputation"
-        );
-        assert_eq!(
-            SubnetReputation::<Test>::get(subnet_id),
-            expected_subnet_reputation
-        );
+        assert!(PendingAdmittedNodeRemovals::<Test>::get(subnet_id).contains(&non_attestor));
     });
 }
 
@@ -6837,7 +6933,7 @@ fn test_rejected_and_missing_rounds_do_not_apply_non_attestor_decrease() {
             rejected_hotkey,
             rejected_data,
         ) = build_elected_subnet_for_consensus(b"non-attestor-rejected-round".to_vec(), node_count);
-        set_equal_validator_delegate_weights_for_elected_round(rejected_subnet_id, node_count);
+
         let rejected_non_attestor = (1..=node_count)
             .find(|subnet_node_id| *subnet_node_id != rejected_proposer)
             .unwrap();
@@ -6881,11 +6977,8 @@ fn test_rejected_and_missing_rounds_do_not_apply_non_attestor_decrease() {
             max_reputation,
         );
 
-        let (missing_submission, _) = Network::precheck_subnet_consensus_submission(
-            missing_subnet_id,
-            missing_subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (missing_submission, _) =
+            Network::precheck_subnet_consensus_submission(missing_subnet_id, missing_subnet_epoch);
         assert!(missing_submission.is_none());
         assert_eq!(
             SubnetNodeReputation::<Test>::get(missing_subnet_id, missing_non_attestor),
@@ -6932,7 +7025,7 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -6978,21 +7071,18 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
@@ -7024,10 +7114,11 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -7088,9 +7179,8 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation_remove_node() {
         seed_equal_validator_delegate_stake_for_subnet(subnet_id);
         let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
 
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            schedule.current.included_increase = 0;
-            schedule.pending = None;
+        SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+            schedule.included_increase = 0;
         });
 
         let epoch_length = EpochLength::get();
@@ -7101,7 +7191,7 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation_remove_node() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -7147,21 +7237,18 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation_remove_node() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
@@ -7200,10 +7287,11 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation_remove_node() {
             min_validator_node_reputation + 1,
         );
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -7248,209 +7336,8 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation_remove_node() {
             subnet_id,
             majority + 1
         ));
-        assert!(PendingActiveNodeRemovals::<Test>::get(subnet_id).contains(&(majority + 1)));
+        assert!(PendingAdmittedNodeRemovals::<Test>::get(subnet_id).contains(&(majority + 1)));
     });
-}
-
-fn run_submitted_validator_pool_slash_case(
-    attestation_numerator: u128,
-    attestation_denominator: u128,
-    add_stake_after_election: bool,
-) -> u128 {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "submitted-proposal-pool-slashing".into();
-        let pool_balance = 1_200_000_000_000_u128;
-        let threshold = test_percent(1, 3);
-        let base_percentage = test_percent(1, 5);
-        let max_pool_slash = pool_balance;
-        assert_ok!(Network::set_validator_delegate_stake_slash_config(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
-            threshold,
-            base_percentage,
-            max_pool_slash,
-        ));
-
-        build_activated_subnet(
-            subnet_name.clone(),
-            0,
-            MaxSubnetNodes::<Test>::get(),
-            10_000_000_000_000_000_000_000,
-            MinSubnetMinStake::<Test>::get(),
-        );
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        let validator_ids = (1..=TotalSubnetNodes::<Test>::get(subnet_id))
-            .filter_map(|subnet_node_id| {
-                SubnetNodeValidatorId::<Test>::get(subnet_id, subnet_node_id)
-            })
-            .collect::<BTreeSet<_>>();
-        for validator_id in validator_ids {
-            let (_, shares_added) = Network::handle_increase_account_validator_delegate_stake(
-                &account(910),
-                validator_id,
-                pool_balance,
-            )
-            .expect("validator delegate stake credit must succeed");
-            assert!(shares_added > 0);
-        }
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-
-        let election_block = System::block_number();
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::elect_validator(subnet_id, subnet_epoch, election_block);
-        let round = SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch).unwrap();
-        let elected_node_id = round.validator_subnet_node_id;
-        let validator_id = SubnetNodeValidatorId::<Test>::get(subnet_id, elected_node_id).unwrap();
-        assert_eq!(round.validator_delegate_stake_balance, pool_balance);
-
-        if add_stake_after_election {
-            assert_err!(
-                Network::handle_increase_account_validator_delegate_stake(
-                    &account(911),
-                    validator_id,
-                    pool_balance,
-                ),
-                Error::<Test>::ValidatorDelegateStakeSlashLocked
-            );
-        }
-
-        let attestation_ratio = test_percent(attestation_numerator, attestation_denominator);
-        let current_pool_balance = ValidatorDelegateStakeBalance::<Test>::get(validator_id);
-        let expected_pool_slash = Network::get_validator_delegate_stake_slash_amount(
-            round.validator_delegate_stake_balance,
-            current_pool_balance,
-            attestation_ratio,
-            round.policy.validator_delegate_stake_slash_threshold,
-            round.policy.base_validator_delegate_stake_slash_percentage,
-            round.policy.max_validator_delegate_stake_slash_amount,
-        );
-        let starting_network_pool_balance = TotalValidatorDelegateStakeBalance::<Test>::get();
-        let starting_total_shares = ValidatorDelegateStakeShares::<Test>::get(validator_id);
-        let starting_account_shares =
-            AccountValidatorDelegateStakeShares::<Test>::get(account(910), validator_id);
-        let starting_account_value = Network::convert_to_balance(
-            starting_account_shares,
-            starting_total_shares,
-            current_pool_balance,
-        );
-        let starting_node_stake = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
-
-        let consensus_submission_data = ConsensusSubmissionData::<Test> {
-            policy: round.policy,
-            validator_subnet_node_id: elected_node_id,
-            validator_node_stake_balance: round.validator_node_stake_balance,
-            validator_delegate_stake_balance: round.validator_delegate_stake_balance,
-            validator_epoch_progress: 0,
-            validator_reward_factor: 0,
-            attestation_ratio,
-            identity_attestation_ratio: 0,
-            identity_attestation_count: 0,
-            eligible_validator_identity_count: MaxSubnetNodes::<Test>::get(),
-            weight_sum: 0,
-            data_length: 0,
-            data: Vec::new(),
-            attests: BTreeMap::new(),
-            subnet_nodes: Vec::new(),
-            prioritize_queue_node_id: None,
-            remove_queue_node_id: None,
-            emergency: None,
-        };
-        let mut weight_meter = WeightMeter::new();
-        // Deliberately make the identity penalty more severe than the stake shortfall. The direct
-        // node penalty follows these arguments, while the pool must use `attestation_ratio` above.
-        let mut pending_active_removals = PendingActiveNodeRemovals::<Test>::get(subnet_id);
-        let mut pending_active_removals_dirty = false;
-        let mut newly_pending_active_removals = Default::default();
-        Network::handle_non_consensus(
-            subnet_id,
-            consensus_submission_data,
-            0,
-            round.policy.min_attestation_percentage,
-            0,
-            round.policy.reputation_factors,
-            round.policy.not_in_consensus_subnet_reputation_factor,
-            round.policy.base_slash_percentage,
-            round.policy.max_slash_amount,
-            Network::percentage_factor_as_u128(),
-            &mut pending_active_removals,
-            &mut pending_active_removals_dirty,
-            &mut newly_pending_active_removals,
-            &mut weight_meter,
-        );
-
-        let ending_pool_balance = ValidatorDelegateStakeBalance::<Test>::get(validator_id);
-        let ending_node_stake = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
-        assert_eq!(
-            current_pool_balance - ending_pool_balance,
-            expected_pool_slash
-        );
-        assert_eq!(
-            TotalValidatorDelegateStakeBalance::<Test>::get(),
-            starting_network_pool_balance - expected_pool_slash
-        );
-        assert_eq!(
-            ValidatorDelegateStakeShares::<Test>::get(validator_id),
-            starting_total_shares
-        );
-        assert_eq!(
-            AccountValidatorDelegateStakeShares::<Test>::get(account(910), validator_id),
-            starting_account_shares
-        );
-
-        let ending_account_value = Network::convert_to_balance(
-            starting_account_shares,
-            starting_total_shares,
-            ending_pool_balance,
-        );
-        if expected_pool_slash > 0 {
-            assert!(ending_account_value < starting_account_value);
-        } else {
-            assert_eq!(ending_account_value, starting_account_value);
-        }
-
-        let slash_events = network_events()
-            .into_iter()
-            .filter(|event| {
-                matches!(
-                    event,
-                    Event::ValidatorSlashApplied {
-                        subnet_id: event_subnet_id,
-                        validator_id: event_validator_id,
-                        subnet_node_id,
-                        ..
-                    } if *event_subnet_id == subnet_id
-                        && *event_validator_id == validator_id
-                        && *subnet_node_id == elected_node_id
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(slash_events.len(), 1);
-        assert!(matches!(
-            &slash_events[0],
-            Event::ValidatorSlashApplied {
-                attestation_percentage,
-                node_stake_amount,
-                validator_delegate_stake_amount,
-                ..
-            } if *attestation_percentage == attestation_ratio
-                && *node_stake_amount == starting_node_stake - ending_node_stake
-                && *validator_delegate_stake_amount == expected_pool_slash
-        ));
-
-        expected_pool_slash
-    })
-}
-
-#[test]
-fn test_submitted_round_pool_slash_uses_stake_attestation_and_election_snapshot() {
-    let exact_threshold_slash = run_submitted_validator_pool_slash_case(1, 3, false);
-    assert_eq!(exact_threshold_slash, 0);
-
-    let between_thresholds_slash = run_submitted_validator_pool_slash_case(1, 2, false);
-    assert_eq!(between_thresholds_slash, 0);
-
-    let proportional_slash = run_submitted_validator_pool_slash_case(1, 6, true);
-    assert!(proportional_slash > 0);
-    assert!(proportional_slash < 1_200_000_000_000);
 }
 
 #[test]
@@ -7458,12 +7345,9 @@ fn test_missing_proposal_uses_zero_support_slashes_and_one_absence_penalty() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "missing-proposal-slashing".into();
         let pool_balance = 1_000_000_u128;
-        let max_pool_slash = pool_balance / 2;
-        assert_ok!(Network::set_validator_delegate_stake_slash_config(
+        assert_ok!(Network::set_strong_rejection_threshold(
             RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
             test_percent(1, 3),
-            Network::percentage_factor_as_u128(),
-            max_pool_slash,
         ));
 
         build_activated_subnet(
@@ -7495,7 +7379,7 @@ fn test_missing_proposal_uses_zero_support_slashes_and_one_absence_penalty() {
 
         let election_block = System::block_number();
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::elect_validator(subnet_id, subnet_epoch, election_block);
+        Network::elect_validator(subnet_id, subnet_epoch);
         let round = SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch).unwrap();
         let elected_node_id = round.validator_subnet_node_id;
         let validator_id = SubnetNodeValidatorId::<Test>::get(subnet_id, elected_node_id).unwrap();
@@ -7519,20 +7403,17 @@ fn test_missing_proposal_uses_zero_support_slashes_and_one_absence_penalty() {
             None,
         );
 
-        let (submission, _) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (submission, _) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
         assert!(submission.is_none());
 
         let ending_node_stake = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
         let ending_pool_balance = ValidatorDelegateStakeBalance::<Test>::get(validator_id);
         assert!(ending_node_stake < starting_node_stake);
-        assert_eq!(starting_pool_balance - ending_pool_balance, max_pool_slash);
+        assert_eq!(ending_pool_balance, starting_pool_balance);
         assert_eq!(
             TotalValidatorDelegateStakeBalance::<Test>::get(),
-            starting_total_pool_balance - max_pool_slash
+            starting_total_pool_balance
         );
         assert_eq!(
             ValidatorDelegateStakeShares::<Test>::get(validator_id),
@@ -7547,7 +7428,7 @@ fn test_missing_proposal_uses_zero_support_slashes_and_one_absence_penalty() {
                 starting_account_shares,
                 starting_total_shares,
                 ending_pool_balance,
-            ) < starting_redemption_value
+            ) == starting_redemption_value
         );
         assert_eq!(
             SubnetNodeReputation::<Test>::get(subnet_id, elected_node_id),
@@ -7558,13 +7439,11 @@ fn test_missing_proposal_uses_zero_support_slashes_and_one_absence_penalty() {
             .filter(|event| {
                 matches!(
                     event,
-                    Event::ValidatorSlashApplied {
+                    Event::SubnetNodeSlashApplied {
                         subnet_id: event_subnet_id,
-                        validator_id: event_validator_id,
                         subnet_node_id,
                         ..
                     } if *event_subnet_id == subnet_id
-                        && *event_validator_id == validator_id
                         && *subnet_node_id == elected_node_id
                 )
             })
@@ -7572,20 +7451,18 @@ fn test_missing_proposal_uses_zero_support_slashes_and_one_absence_penalty() {
         assert_eq!(slash_events.len(), 1);
         assert!(matches!(
             &slash_events[0],
-            Event::ValidatorSlashApplied {
+            Event::SubnetNodeSlashApplied {
                 attestation_percentage,
                 node_stake_amount,
-                validator_delegate_stake_amount,
                 ..
             } if *attestation_percentage == 0
                 && *node_stake_amount == starting_node_stake - ending_node_stake
-                && *validator_delegate_stake_amount == max_pool_slash
         ));
     });
 }
 
 #[test]
-fn test_distribute_rewards_under_min_attest_slash_validator() {
+fn test_distribute_rewards_under_min_attest_slash_subnet_node() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "subnet-name".into();
         let deposit_amount: u128 = 10000000000000000000000;
@@ -7616,7 +7493,7 @@ fn test_distribute_rewards_under_min_attest_slash_validator() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -7652,21 +7529,18 @@ fn test_distribute_rewards_under_min_attest_slash_validator() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
@@ -7689,9 +7563,8 @@ fn test_distribute_rewards_under_min_attest_slash_validator() {
 
         let starting_rep =
             SubnetNodeReputation::<Test>::get(subnet_id, elected_node_id.unwrap()).unwrap();
-        let strong_rejection_threshold = consensus_submission_data
-            .policy
-            .validator_delegate_stake_slash_threshold;
+        let strong_rejection_threshold =
+            consensus_submission_data.policy.strong_rejection_threshold;
         assert!(consensus_submission_data.identity_attestation_ratio < strong_rejection_threshold);
         let identity_shortfall = Network::percentage_factor_as_u128().saturating_sub(
             Network::percent_div(
@@ -7723,10 +7596,11 @@ fn test_distribute_rewards_under_min_attest_slash_validator() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -7763,7 +7637,7 @@ fn test_distribute_rewards_under_min_attest_slash_validator() {
 }
 
 #[test]
-fn test_distribute_rewards_fork_under_min_attest_slash_validator() {
+fn test_distribute_rewards_fork_under_min_attest_slash_subnet_node() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "subnet-name".into();
         let deposit_amount: u128 = 10000000000000000000000;
@@ -7794,7 +7668,7 @@ fn test_distribute_rewards_fork_under_min_attest_slash_validator() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -7830,21 +7704,18 @@ fn test_distribute_rewards_fork_under_min_attest_slash_validator() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
@@ -7870,9 +7741,8 @@ fn test_distribute_rewards_fork_under_min_attest_slash_validator() {
 
         let starting_rep =
             SubnetNodeReputation::<Test>::get(subnet_id, elected_node_id.unwrap()).unwrap();
-        let strong_rejection_threshold = consensus_submission_data
-            .policy
-            .validator_delegate_stake_slash_threshold;
+        let strong_rejection_threshold =
+            consensus_submission_data.policy.strong_rejection_threshold;
         assert!(consensus_submission_data.identity_attestation_ratio < strong_rejection_threshold);
         let identity_shortfall = Network::percentage_factor_as_u128().saturating_sub(
             Network::percent_div(
@@ -7898,10 +7768,11 @@ fn test_distribute_rewards_fork_under_min_attest_slash_validator() {
             Some(identity_shortfall),
         );
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -7964,7 +7835,7 @@ fn test_distribute_rewards_fork_remove_node_at_min_reputation() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -8024,21 +7895,18 @@ fn test_distribute_rewards_fork_remove_node_at_min_reputation() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, _) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, _) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let min_attestation_percentage = <Test as crate::Config>::MinAttestationPercentage::get();
@@ -8051,10 +7919,11 @@ fn test_distribute_rewards_fork_remove_node_at_min_reputation() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -8065,7 +7934,7 @@ fn test_distribute_rewards_fork_remove_node_at_min_reputation() {
             removing_subnet_node_id
         ));
         assert!(
-            PendingActiveNodeRemovals::<Test>::get(subnet_id).contains(&removing_subnet_node_id)
+            PendingAdmittedNodeRemovals::<Test>::get(subnet_id).contains(&removing_subnet_node_id)
         );
     });
 }
@@ -8088,7 +7957,6 @@ fn test_distribute_rewards_fork_no_score_submitted_decrease_reputation() {
         let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
         seed_equal_validator_delegate_stake_for_subnet(subnet_id);
         let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
-        let idle_epochs = IdleClassificationEpochs::<Test>::get(subnet_id);
 
         let epoch_length = EpochLength::get();
         let block_number = System::block_number();
@@ -8098,7 +7966,7 @@ fn test_distribute_rewards_fork_no_score_submitted_decrease_reputation() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -8145,21 +8013,18 @@ fn test_distribute_rewards_fork_no_score_submitted_decrease_reputation() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, _) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, _) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
@@ -8182,10 +8047,11 @@ fn test_distribute_rewards_fork_no_score_submitted_decrease_reputation() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -8236,7 +8102,7 @@ fn test_distribute_rewards_late_validator_and_attestors() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -8286,11 +8152,8 @@ fn test_distribute_rewards_late_validator_and_attestors() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
@@ -8301,10 +8164,10 @@ fn test_distribute_rewards_late_validator_and_attestors() {
         );
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let subnet_rewards = rewards_data.subnet_rewards;
@@ -8333,10 +8196,11 @@ fn test_distribute_rewards_late_validator_and_attestors() {
 
         let validator_stake = NodeSubnetStake::<Test>::get(elected_node_id.unwrap(), subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data.clone(),
             rewards_data.clone(),
         );
@@ -8427,7 +8291,7 @@ fn test_distribute_rewards_fork_late_validator_and_attestors() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -8477,11 +8341,8 @@ fn test_distribute_rewards_fork_late_validator_and_attestors() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
@@ -8492,10 +8353,10 @@ fn test_distribute_rewards_fork_late_validator_and_attestors() {
         );
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let subnet_rewards = rewards_data.subnet_rewards;
@@ -8524,10 +8385,11 @@ fn test_distribute_rewards_fork_late_validator_and_attestors() {
 
         let validator_stake = NodeSubnetStake::<Test>::get(elected_node_id.unwrap(), subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data.clone(),
             rewards_data.clone(),
         );
@@ -8587,901 +8449,6 @@ fn test_distribute_rewards_fork_late_validator_and_attestors() {
 }
 
 #[test]
-fn test_distribute_rewards_fork_graduate_idle_to_included() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-        let max_subnets = MaxSubnets::<Test>::get();
-        let end = max_subnet_nodes - 1;
-
-        build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
-
-        let validator_id = end;
-        let idle_coldkey = ValidatorColdkey::<Test>::get(validator_id).unwrap();
-
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-        let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
-        let idle_epochs = IdleClassificationEpochs::<Test>::get(subnet_id);
-
-        let epoch_length = EpochLength::get();
-        let block_number = System::block_number();
-        let epoch = block_number / epoch_length;
-
-        // ⸺ Register and activate node into Idle classification
-        let idle_peer_id = get_peer_id(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let idle_bootnode_peer_id =
-            get_bootnode_peer_id(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let idle_client_peer_id =
-            get_client_peer_id(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let burn_amount = Network::calculate_burn_amount(subnet_id);
-        let _ = Balances::deposit_creating(&idle_coldkey.clone(), deposit_amount + burn_amount);
-
-        assert_ok!(Network::register_subnet_node(
-            RuntimeOrigin::signed(idle_coldkey.clone()),
-            validator_id,
-            subnet_id,
-            None,
-            Some(PeerInfo::<Test> {
-                peer_id: idle_peer_id.clone(),
-                multiaddr: None,
-            }),
-            None,
-            None,
-            amount,
-            None,
-            None,
-            u128::MAX,
-        ));
-        let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
-        let subnet_node = RegisteredSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        let start_epoch = subnet_node.classification.start_epoch;
-
-        let queue_epochs = SubnetNodeQueueEpochs::<Test>::get(subnet_id);
-
-        let epoch = Network::get_current_epoch_as_u32();
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        // increase to the nodes start epoch
-        set_block_to_subnet_slot_epoch(subnet_epoch + queue_epochs + 2, subnet_id);
-
-        let epoch = Network::get_current_epoch_as_u32();
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        // Get subnet weights (nodes only activate from queue if there are weights)
-        // Note: This means a subnet is active if it gets weights
-        let _ = Network::handle_subnet_emission_weights(epoch);
-
-        // Trigger the node activation
-        Network::emission_step(
-            &mut WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-            subnet_id,
-        );
-
-        assert_eq!(
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
-            Err(())
-        );
-
-        let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(subnet_node.classification.node_class, SubnetNodeClass::Idle);
-        assert_eq!(subnet_node.classification.start_epoch, subnet_epoch);
-
-        SubnetNodeIdleConsecutiveEpochs::<Test>::insert(subnet_id, subnet_node.id, idle_epochs);
-
-        // increase epochs up to when node should be able to graduate
-        increase_epochs(idle_epochs + 1);
-        let epoch = Network::get_current_epoch_as_u32();
-
-        // ⸺ Submit consnesus data. A prior activation slot already elected a round, so run
-        // the real next-slot order: settle that round before electing a new validator.
-        set_block_to_subnet_slot_epoch(epoch, subnet_id);
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::emission_step(
-            &mut WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
-            subnet_epoch,
-            subnet_id,
-        );
-
-        let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
-        assert!(elected_node_id != None, "Validator is None");
-        assert!(elected_node_id != Some(0), "Validator is 0");
-
-        let mut validator =
-            Network::get_subnet_node_associated_hotkey(subnet_id, elected_node_id.unwrap())
-                .unwrap();
-
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let epoch = Network::get_current_epoch_as_u32();
-
-        let subnet_node_data_vec =
-            get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, end);
-
-        assert_ok!(Network::propose_attestation(
-            RuntimeOrigin::signed(validator.clone()),
-            subnet_id,
-            subnet_node_data_vec.clone(),
-            None,
-            None,
-            None,
-            None,
-        ));
-
-        for n in 0..end {
-            let hotkey = Network::get_subnet_node_associated_hotkey(subnet_id, n + 1).unwrap();
-            assert_ok!(attest_or_accept_automatic(
-                RuntimeOrigin::signed(hotkey.clone()),
-                subnet_id,
-                n + 1,
-                None,
-            ));
-        }
-
-        increase_epochs(1);
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let epoch = Network::get_current_epoch_as_u32();
-
-        // ⸺ Generate subnet weights from stake/node count weights
-        let _ = Network::handle_subnet_emission_weights(epoch);
-        let subnet_emission_weights = FinalSubnetEmissionWeights::<Test>::get(epoch);
-        let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
-        assert!(subnet_weight.is_some());
-
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
-
-        assert!(result.is_some(), "Precheck consensus failed");
-
-        let consensus_submission_data = result.unwrap();
-
-        // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, _) = Network::calculate_rewards(
-            subnet_id,
-            subnet_emission_weights.subnets_emissions,
-            *subnet_weight.unwrap(),
-        );
-
-        let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
-        for n in 0..max_subnet_nodes {
-            let stake = NodeSubnetStake::<Test>::get(n + 1, subnet_id);
-
-            assert_ne!(stake, 0);
-            stake_snapshot.insert(n + 1, stake);
-        }
-
-        let min_attestation_percentage = <Test as crate::Config>::MinAttestationPercentage::get();
-        let super_majority_threshold =
-            <Test as crate::Config>::SuperMajorityAttestationRatio::get();
-
-        let epoch = Network::get_current_epoch_as_u32();
-        set_block_to_subnet_slot_epoch(epoch, subnet_id);
-        let block_number = System::block_number();
-
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        Network::distribute_rewards(
-            &mut WeightMeter::new(),
-            subnet_id,
-            subnet_epoch,
-            consensus_submission_data,
-            rewards_data,
-        );
-
-        for n in 0..end {
-            let stake = NodeSubnetStake::<Test>::get(n + 1, subnet_id);
-
-            if let Some(old_stake) = stake_snapshot.get(&(n + 1)) {
-                assert!(stake > *old_stake);
-            } else {
-                assert!(false); // auto-fail
-            }
-        }
-
-        let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(
-            subnet_node.classification.node_class,
-            SubnetNodeClass::Included
-        );
-    });
-}
-
-#[test]
-fn test_distribute_rewards_graduate_included_to_validator() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        let subnets = TotalSubnetUids::<Test>::get() + 1;
-        let subnet_id_key_offset = get_subnet_id_key_offset(subnets);
-
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-        let max_subnets = MaxSubnets::<Test>::get();
-        let end = max_subnet_nodes - 1;
-
-        build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
-        increase_epochs(1);
-
-        let validator_id = end;
-
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-        let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
-        let idle_epochs = IdleClassificationEpochs::<Test>::get(subnet_id);
-
-        let subnet = SubnetsData::<Test>::get(subnet_id);
-
-        let epoch_length = EpochLength::get();
-        let block_number = System::block_number();
-        let epoch = block_number / epoch_length;
-
-        log::error!("epoch: {}", epoch);
-        log::error!("subnet: {:?}", subnet);
-
-        // ⸺ Register and activate node into Idle classification
-        let validator_id = end;
-        let idle_coldkey = ValidatorColdkey::<Test>::get(validator_id).unwrap();
-        let idle_hotkey = get_hotkey(subnet_id_key_offset, max_subnet_nodes, max_subnets, end + 1);
-        let idle_peer_id =
-            get_peer_id(subnet_id_key_offset, max_subnet_nodes, max_subnets, end + 1);
-        let idle_bootnode_peer_id =
-            get_bootnode_peer_id(subnet_id_key_offset, max_subnet_nodes, max_subnets, end + 1);
-        let idle_client_peer_id =
-            get_client_peer_id(subnet_id_key_offset, max_subnet_nodes, max_subnets, end + 1);
-        let burn_amount = Network::calculate_burn_amount(subnet_id);
-        let _ = Balances::deposit_creating(&idle_coldkey.clone(), deposit_amount + burn_amount);
-
-        assert_ok!(Network::register_subnet_node(
-            RuntimeOrigin::signed(idle_coldkey.clone()),
-            validator_id,
-            subnet_id,
-            None,
-            Some(PeerInfo::<Test> {
-                peer_id: idle_peer_id.clone(),
-                multiaddr: None,
-            }),
-            None,
-            None,
-            amount,
-            None,
-            None,
-            u128::MAX,
-        ));
-        let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
-        let subnet_node = RegisteredSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        let start_epoch = subnet_node.classification.start_epoch;
-
-        //
-        // Force node to Included classification
-        //
-        let mut subnet_node = RegisteredSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        Network::do_activate_subnet_node(
-            &mut WeightMeter::new(),
-            subnet_id,
-            SubnetState::Active,
-            subnet_node,
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-            true,
-        );
-        Network::graduate_class(
-            subnet_id,
-            subnet_node_id,
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-        );
-
-        assert_eq!(
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
-            Err(())
-        );
-
-        let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(
-            subnet_node.classification.node_class,
-            SubnetNodeClass::Included
-        );
-
-        set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
-
-        // NEW EPOCH
-        let included_epochs = IncludedClassificationEpochs::<Test>::get(subnet_id);
-
-        let mut staked_checked = false;
-
-        let starting_epoch = Network::get_current_epoch_as_u32();
-        for e in 0..included_epochs.saturating_add(1) {
-            let epoch = Network::get_current_epoch_as_u32();
-            let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-            set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
-
-            // Start of epoch, check stake balances
-            let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
-            if starting_epoch != epoch {
-                for n in 0..max_subnet_nodes {
-                    let is_validator = match SubnetNodesData::<Test>::try_get(subnet_id, n + 1) {
-                        Ok(subnet_node) => subnet_node.has_classification(
-                            &SubnetNodeClass::Validator,
-                            Network::get_current_subnet_epoch_as_u32(subnet_id),
-                        ),
-                        Err(()) => false,
-                    };
-
-                    if !is_validator {
-                        continue;
-                    }
-
-                    let stake = NodeSubnetStake::<Test>::get(n + 1, subnet_id);
-
-                    assert_ne!(stake, 0);
-                    stake_snapshot.insert(n + 1, stake);
-                }
-            }
-
-            // Calculate weights
-            Network::handle_subnet_emission_weights(Network::get_current_epoch_as_u32());
-
-            // Verify weights exist
-            let subnet_emission_weights =
-                FinalSubnetEmissionWeights::<Test>::get(Network::get_current_epoch_as_u32());
-            let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
-            if epoch == starting_epoch {
-                // The first live election has no exact prior election to allocate yet.
-                assert!(subnet_weight.is_none());
-            } else {
-                assert!(subnet_weight.is_some());
-            }
-
-            // Runtime ordering is allocation, prior-round settlement, then current election.
-            // Proposals arrive only after the slot hook has completed.
-            Network::emission_step(
-                &mut WeightMeter::new(),
-                System::block_number(),
-                Network::get_current_epoch_as_u32(),
-                Network::get_current_subnet_epoch_as_u32(subnet_id),
-                subnet_id,
-            );
-
-            // End of epoch, verify stake balances increased
-            if starting_epoch != epoch {
-                for n in 0..end {
-                    staked_checked = true;
-                    let hotkey =
-                        Network::get_subnet_node_associated_hotkey(subnet_id, n + 1).unwrap();
-                    let is_validator = match SubnetNodesData::<Test>::try_get(subnet_id, n + 1) {
-                        Ok(subnet_node) => subnet_node.has_classification(
-                            &SubnetNodeClass::Validator,
-                            Network::get_current_subnet_epoch_as_u32(subnet_id),
-                        ),
-                        Err(()) => false,
-                    };
-
-                    if !is_validator {
-                        continue;
-                    }
-
-                    let stake = NodeSubnetStake::<Test>::get(n + 1, subnet_id);
-
-                    if let Some(old_stake) = stake_snapshot.get(&(n + 1)) {
-                        assert!(stake > *old_stake);
-                    } else {
-                        assert!(false); // auto-fail
-                    }
-                }
-            }
-
-            // Propose and attest the round elected by the operational half of emission_step.
-            run_subnet_consensus_step_v2(subnet_id, None, None);
-            increase_epochs(1);
-        }
-
-        assert!(staked_checked);
-
-        let node_included_epochs =
-            SubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id, subnet_node_id);
-        let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(
-            subnet_node.classification.node_class,
-            SubnetNodeClass::Validator
-        );
-    });
-}
-
-#[test]
-fn test_distribute_rewards_graduate_included_to_validator_v2() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-        let max_subnets = MaxSubnets::<Test>::get();
-        let end = max_subnet_nodes - 1;
-
-        build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
-        increase_epochs(1);
-
-        let validator_id = end;
-
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-        let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
-        let idle_epochs = IdleClassificationEpochs::<Test>::get(subnet_id);
-
-        let epoch_length = EpochLength::get();
-        let block_number = System::block_number();
-        let epoch = block_number / epoch_length;
-
-        // ⸺ Register and activate node into Idle classification
-        let idle_coldkey = ValidatorColdkey::<Test>::get(validator_id).unwrap();
-        let idle_hotkey = get_hotkey(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let idle_peer_id = get_peer_id(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let idle_bootnode_peer_id =
-            get_bootnode_peer_id(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let idle_client_peer_id =
-            get_client_peer_id(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let burn_amount = Network::calculate_burn_amount(subnet_id);
-        let _ = Balances::deposit_creating(&idle_coldkey.clone(), deposit_amount + burn_amount);
-
-        assert_ok!(Network::register_subnet_node(
-            RuntimeOrigin::signed(idle_coldkey.clone()),
-            validator_id,
-            subnet_id,
-            None,
-            Some(PeerInfo::<Test> {
-                peer_id: idle_peer_id.clone(),
-                multiaddr: None,
-            }),
-            None,
-            None,
-            amount,
-            None,
-            None,
-            u128::MAX,
-        ));
-        let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
-
-        let subnet_node = RegisteredSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        let start_epoch = subnet_node.classification.start_epoch;
-
-        //
-        // Force node to Included classification
-        //
-        let mut subnet_node = RegisteredSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        Network::do_activate_subnet_node(
-            &mut WeightMeter::new(),
-            subnet_id,
-            SubnetState::Active,
-            subnet_node,
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-            true,
-        );
-        Network::graduate_class(
-            subnet_id,
-            subnet_node_id,
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-        );
-
-        assert_eq!(
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
-            Err(())
-        );
-
-        let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(
-            subnet_node.classification.node_class,
-            SubnetNodeClass::Included
-        );
-
-        set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
-
-        // NEW EPOCH
-        let included_epochs = IncludedClassificationEpochs::<Test>::get(subnet_id);
-
-        let mut staked_checked = false;
-
-        let starting_epoch = Network::get_current_epoch_as_u32();
-        for e in 0..included_epochs.saturating_add(1) {
-            let epoch = Network::get_current_epoch_as_u32();
-            let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-            set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
-
-            // Start of epoch, check stake balances
-            let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
-            if starting_epoch != epoch {
-                for n in 0..end {
-                    let is_validator = match SubnetNodesData::<Test>::try_get(subnet_id, n + 1) {
-                        Ok(subnet_node) => subnet_node.has_classification(
-                            &SubnetNodeClass::Validator,
-                            Network::get_current_subnet_epoch_as_u32(subnet_id),
-                        ),
-                        Err(()) => false,
-                    };
-
-                    if !is_validator {
-                        continue;
-                    }
-
-                    let stake = NodeSubnetStake::<Test>::get(n + 1, subnet_id);
-
-                    assert_ne!(stake, 0);
-                    stake_snapshot.insert(n + 1, stake);
-                }
-            }
-
-            // Calculate weights
-            Network::handle_subnet_emission_weights(Network::get_current_epoch_as_u32());
-
-            // Verify weights exist
-            let subnet_emission_weights =
-                FinalSubnetEmissionWeights::<Test>::get(Network::get_current_epoch_as_u32());
-            let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
-            if epoch == starting_epoch {
-                assert!(subnet_weight.is_none());
-            } else {
-                assert!(subnet_weight.is_some());
-            }
-
-            // Runtime ordering is allocation, prior-round settlement, then current election.
-            // Proposals arrive only after the slot hook has completed.
-            Network::emission_step(
-                &mut WeightMeter::new(),
-                System::block_number(),
-                Network::get_current_epoch_as_u32(),
-                Network::get_current_subnet_epoch_as_u32(subnet_id),
-                subnet_id,
-            );
-
-            // End of epoch, verify stake balances increased
-            if starting_epoch != epoch {
-                for n in 0..end {
-                    staked_checked = true;
-                    let is_validator = match SubnetNodesData::<Test>::try_get(subnet_id, n + 1) {
-                        Ok(subnet_node) => subnet_node.has_classification(
-                            &SubnetNodeClass::Validator,
-                            Network::get_current_subnet_epoch_as_u32(subnet_id),
-                        ),
-                        Err(()) => false,
-                    };
-
-                    if !is_validator {
-                        continue;
-                    }
-
-                    let stake = NodeSubnetStake::<Test>::get(n + 1, subnet_id);
-
-                    if let Some(old_stake) = stake_snapshot.get(&(n + 1)) {
-                        assert!(stake > *old_stake);
-                    } else {
-                        assert!(false); // auto-fail
-                    }
-                }
-            }
-
-            // Propose and attest the round elected by the operational half of emission_step.
-            run_subnet_consensus_step_v2(subnet_id, None, None);
-            increase_epochs(1);
-        }
-
-        assert!(staked_checked);
-
-        let node_included_epochs =
-            SubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id, subnet_node_id);
-        let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(
-            subnet_node.classification.node_class,
-            SubnetNodeClass::Validator
-        );
-    });
-}
-
-#[test]
-fn test_distribute_rewards_reset_included_consecutive_epochs() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-        let max_subnets = MaxSubnets::<Test>::get();
-        let end = max_subnet_nodes - 1;
-
-        build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
-
-        let validator_id = end;
-
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-        let total_subnet_nodes = TotalSubnetNodes::<Test>::get(subnet_id);
-        let idle_epochs = IdleClassificationEpochs::<Test>::get(subnet_id);
-
-        let epoch_length = EpochLength::get();
-        let block_number = System::block_number();
-        let epoch = block_number / epoch_length;
-
-        // ⸺ Register and activate node into Idle classification
-        let idle_coldkey = ValidatorColdkey::<Test>::get(validator_id).unwrap();
-        let idle_hotkey = get_hotkey(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let idle_peer_id = get_peer_id(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let idle_bootnode_peer_id =
-            get_bootnode_peer_id(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let idle_client_peer_id =
-            get_client_peer_id(subnets, max_subnet_nodes, max_subnets, end + 1);
-        let burn_amount = Network::calculate_burn_amount(subnet_id);
-        let _ = Balances::deposit_creating(&idle_coldkey.clone(), deposit_amount + burn_amount);
-
-        assert_ok!(Network::register_subnet_node(
-            RuntimeOrigin::signed(idle_coldkey.clone()),
-            validator_id,
-            subnet_id,
-            None,
-            Some(PeerInfo::<Test> {
-                peer_id: idle_peer_id.clone(),
-                multiaddr: None,
-            }),
-            None,
-            None,
-            amount,
-            None,
-            None,
-            u128::MAX,
-        ));
-        let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
-        let subnet_node = RegisteredSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        let start_epoch = subnet_node.classification.start_epoch;
-
-        //
-        // Force node to Included classification
-        //
-        let mut subnet_node = RegisteredSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        Network::do_activate_subnet_node(
-            &mut WeightMeter::new(),
-            subnet_id,
-            SubnetState::Active,
-            subnet_node,
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-            true,
-        );
-        Network::graduate_class(
-            subnet_id,
-            subnet_node_id,
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
-        );
-
-        // Ensure graduation succeeded
-        assert_eq!(
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
-            Err(())
-        );
-
-        let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(
-            subnet_node.classification.node_class,
-            SubnetNodeClass::Included
-        );
-
-        set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
-
-        // NEW EPOCH
-        let included_epochs = IncludedClassificationEpochs::<Test>::get(subnet_id);
-        log::error!("included_epochs: {}", included_epochs);
-
-        // Force node to have 1 less than the required included epochs
-        SubnetNodeConsecutiveIncludedEpochs::<Test>::insert(
-            subnet_id,
-            subnet_node_id,
-            included_epochs - 1,
-        );
-
-        let node_included_epochs =
-            SubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(node_included_epochs, included_epochs - 1);
-
-        let included_starting_rep =
-            SubnetNodeReputation::<Test>::get(subnet_id, subnet_node_id).unwrap();
-
-        // Start consensus
-        let epoch_length = EpochLength::get();
-        let block_number = System::block_number();
-        let epoch = block_number / epoch_length;
-
-        // ⸺ Submit consnesus data
-        set_block_to_subnet_slot_epoch(epoch, subnet_id);
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
-
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let epoch = Network::get_current_epoch_as_u32();
-
-        let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
-        assert!(elected_node_id != None, "Validator is None");
-        assert!(elected_node_id != Some(0), "Validator is 0");
-
-        let mut validator =
-            Network::get_subnet_node_associated_hotkey(subnet_id, elected_node_id.unwrap())
-                .unwrap();
-
-        let subnet_node_data_vec =
-            get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, end);
-
-        assert_ok!(Network::propose_attestation(
-            RuntimeOrigin::signed(validator.clone()),
-            subnet_id,
-            subnet_node_data_vec.clone(),
-            None,
-            None,
-            None,
-            None,
-        ));
-
-        for n in 0..end {
-            let hotkey = Network::get_subnet_node_associated_hotkey(subnet_id, n + 1).unwrap();
-            assert_ok!(attest_or_accept_automatic(
-                RuntimeOrigin::signed(hotkey.clone()),
-                subnet_id,
-                n + 1,
-                None,
-            ));
-        }
-
-        increase_epochs(1);
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let epoch = Network::get_current_epoch_as_u32();
-
-        // ⸺ Generate subnet weights from stake/node count weights
-        let _ = Network::handle_subnet_emission_weights(epoch);
-        let subnet_emission_weights = FinalSubnetEmissionWeights::<Test>::get(epoch);
-
-        let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
-        assert!(subnet_weight.is_some());
-
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
-
-        assert!(result.is_some(), "Precheck consensus failed");
-
-        let consensus_submission_data = result.unwrap();
-        assert_eq!(
-            consensus_submission_data.clone().validator_subnet_node_id,
-            elected_node_id.unwrap()
-        );
-        assert_eq!(
-            consensus_submission_data.clone().validator_epoch_progress,
-            0
-        );
-        assert!(consensus_submission_data.clone().validator_reward_factor > test_percent(99, 100));
-        assert_eq!(
-            consensus_submission_data.clone().attestation_ratio,
-            Network::percentage_factor_as_u128()
-        );
-        assert_eq!(
-            consensus_submission_data.clone().weight_sum,
-            test_percent(1, 2) * end as u128
-        );
-        assert_eq!(consensus_submission_data.clone().data_length, end as u32);
-        assert_eq!(
-            consensus_submission_data.clone().data,
-            subnet_node_data_vec.clone()
-        );
-        assert_eq!(
-            consensus_submission_data.clone().attests.len(),
-            end as usize
-        );
-        // This includes the added included node
-        assert_eq!(
-            consensus_submission_data.clone().subnet_nodes.len(),
-            (end + 1) as usize
-        );
-        assert_eq!(
-            consensus_submission_data.clone().prioritize_queue_node_id,
-            None
-        );
-        assert_eq!(consensus_submission_data.clone().remove_queue_node_id, None);
-
-        // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
-            subnet_emission_weights.subnets_emissions,
-            *subnet_weight.unwrap(),
-        );
-
-        let subnet_rewards = rewards_data.subnet_rewards;
-
-        let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
-        for n in 0..max_subnet_nodes {
-            let stake = NodeSubnetStake::<Test>::get(n + 1, subnet_id);
-
-            assert_ne!(stake, 0);
-            stake_snapshot.insert(n + 1, stake);
-        }
-
-        let min_attestation_percentage = <Test as crate::Config>::MinAttestationPercentage::get();
-        let super_majority_threshold =
-            <Test as crate::Config>::SuperMajorityAttestationRatio::get();
-
-        let epoch = Network::get_current_epoch_as_u32();
-        set_block_to_subnet_slot_epoch(epoch, subnet_id);
-
-        let block_number = System::block_number();
-        let dstake_balance = TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id);
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        let set_rep = test_percent(1, 2);
-        SubnetReputation::<Test>::insert(subnet_id, set_rep);
-
-        let validator_stake = NodeSubnetStake::<Test>::get(elected_node_id.unwrap(), subnet_id);
-
-        Network::distribute_rewards(
-            &mut WeightMeter::new(),
-            subnet_id,
-            subnet_epoch,
-            consensus_submission_data.clone(),
-            rewards_data.clone(),
-        );
-
-        let total_weight = DEFAULT_SCORE * total_subnet_nodes as u128;
-        let node_weight = Network::percent_div(DEFAULT_SCORE, total_weight as u128);
-        let expected_node_reward =
-            Network::percent_mul(node_weight, rewards_data.clone().subnet_node_rewards);
-
-        let post_validator_stake =
-            NodeSubnetStake::<Test>::get(elected_node_id.unwrap(), subnet_id);
-        let expected_validator_reward = Network::percent_mul(
-            BaseValidatorReward::<Test>::get(),
-            consensus_submission_data.clone().validator_reward_factor,
-        );
-
-        let reputation =
-            SubnetNodeReputation::<Test>::get(subnet_id, elected_node_id.unwrap()).unwrap();
-
-        assert_eq!(
-            validator_stake + expected_validator_reward + expected_node_reward,
-            post_validator_stake
-        );
-
-        let post_dstake_balance = TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id);
-        assert!(post_dstake_balance > dstake_balance);
-
-        assert!(SubnetReputation::<Test>::get(subnet_id) > set_rep);
-
-        let node_included_epochs =
-            SubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(node_included_epochs, 0);
-        let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(
-            subnet_node.classification.node_class,
-            SubnetNodeClass::Included
-        );
-
-        // Ensure the included node's reputation has decreased
-        let included_ending_rep =
-            SubnetNodeReputation::<Test>::get(subnet_id, subnet_node_id).unwrap();
-        assert!(included_starting_rep > included_ending_rep);
-    });
-}
-
-#[test]
 fn test_attest_increase_reputation_when_included() {
     new_test_ext().execute_with(|| {
         // IncludedIncreaseReputationFactor
@@ -9514,7 +8481,7 @@ fn test_attest_increase_reputation_when_included() {
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -9565,21 +8532,18 @@ fn test_attest_increase_reputation_when_included() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let mut stake_snapshot: BTreeMap<u32, (u128, u128)> = BTreeMap::new();
@@ -9601,10 +8565,11 @@ fn test_attest_increase_reputation_when_included() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -9677,12 +8642,11 @@ fn test_distribute_rewards_node_delegate_stake() {
         let epoch = block_number / epoch_length;
 
         // ⸺ Submit consnesus data
-        // run_subnet_consensus_step_v2(subnet_id, None, None);
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -9731,21 +8695,18 @@ fn test_distribute_rewards_node_delegate_stake() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
@@ -9768,10 +8729,11 @@ fn test_distribute_rewards_node_delegate_stake() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -9848,7 +8810,7 @@ fn test_distribute_rewards_fork_node_delegate_stake() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -9897,21 +8859,18 @@ fn test_distribute_rewards_fork_node_delegate_stake() {
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
 
-        let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-            subnet_id,
-            subnet_epoch - 1,
-            Network::get_current_epoch_as_u32(),
-        );
+        let (result, block_weight) =
+            Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
         assert!(result.is_some(), "Precheck consensus failed");
 
         let consensus_submission_data = result.unwrap();
 
         // ⸺ Calculate subnet distribution of rewards
-        let (rewards_data, rewards_weight) = Network::calculate_rewards(
-            subnet_id,
+        let (rewards_data, rewards_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &consensus_submission_data.policy,
         );
 
         let mut stake_snapshot: BTreeMap<u32, u128> = BTreeMap::new();
@@ -9934,10 +8893,11 @@ fn test_distribute_rewards_fork_node_delegate_stake() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
             subnet_epoch,
+            subnet_epoch.saturating_sub(1),
             consensus_submission_data,
             rewards_data,
         );
@@ -10106,12 +9066,11 @@ fn test_propose_attestation_epoch_progression_0() {
         assert!(subnet_weight.is_some());
 
         // ⸺ Submit consnesus data
-        // run_subnet_consensus_step_v2(subnet_id, None, None);
         set_block_to_subnet_slot_epoch(epoch, subnet_id);
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -10207,7 +9166,7 @@ fn test_propose_attestation_epoch_progression_50() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -10305,7 +9264,7 @@ fn test_propose_attestation_epoch_progression_99() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -10406,7 +9365,7 @@ fn test_propose_attestation_epoch_progression_100() {
 
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(elected_node_id != None, "Validator is None");
@@ -10447,305 +9406,6 @@ fn test_get_validator_reward_multiplier() {
 }
 
 #[test]
-fn test_emergency_validator_subnet_rewards() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max = 12;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
-        let max_subnets = MaxSubnets::<Test>::get();
-        let subnets = TotalActiveSubnets::<Test>::get() + 1;
-
-        SubnetPauseCooldownEpochs::<Test>::put(10);
-
-        build_activated_subnet(subnet_name.clone(), 0, max, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-
-        let original_owner = account(1);
-
-        let pause_cooldown_epochs = SubnetPauseCooldownEpochs::<Test>::get();
-        increase_epochs(pause_cooldown_epochs + 1);
-
-        // Set initial owner
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-        let epoch = Network::get_current_epoch_as_u32();
-
-        // Transfer to new owner
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SubnetPaused {
-                subnet_id: subnet_id,
-                owner: original_owner.clone(),
-            }
-        );
-
-        let subnet_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(subnet_data.state, SubnetState::Paused);
-        assert_eq!(subnet_data.pause.unwrap().started_global_epoch, epoch);
-
-        let mut original_subnet_node_ids: Vec<u32> = Vec::new();
-        for (id, _) in SubnetNodesData::<Test>::iter_prefix(subnet_id) {
-            original_subnet_node_ids.push(id);
-        }
-
-        let mut subnet_node_ids: Vec<u32> = Vec::new();
-        for (id, _) in SubnetNodesData::<Test>::iter_prefix(subnet_id).take((max - 1) as usize) {
-            subnet_node_ids.push(id);
-        }
-
-        let pre_emergency_validator_data = EmergencySubnetNodeElectionData::<Test>::get(subnet_id);
-        assert!(pre_emergency_validator_data.is_none());
-
-        assert_ok!(Network::do_owner_set_emergency_validator_set_v2(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            subnet_node_ids.clone()
-        ));
-
-        let emergency_validator_data = EmergencySubnetNodeElectionData::<Test>::get(subnet_id);
-        assert!(emergency_validator_data.is_some());
-        assert_eq!(
-            emergency_validator_data.clone().unwrap().subnet_node_ids,
-            subnet_node_ids
-        );
-        assert_ne!(
-            emergency_validator_data.clone().unwrap().subnet_node_ids,
-            original_subnet_node_ids
-        );
-        assert_ne!(
-            emergency_validator_data
-                .clone()
-                .unwrap()
-                .target_emergency_validators_epochs,
-            0
-        );
-
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        let emergency_validator_data = EmergencySubnetNodeElectionData::<Test>::get(subnet_id);
-        assert_ne!(
-            emergency_validator_data
-                .clone()
-                .unwrap()
-                .target_emergency_validators_epochs,
-            0
-        );
-        assert_eq!(emergency_validator_data.clone().unwrap().total_epochs, 0);
-
-        // Unpause reserves the complete following epoch for preparation. Begin the
-        // emergency consensus loop at the first live epoch after that interval.
-        increase_epochs(2);
-
-        let epoch_length = EpochLength::get();
-
-        for i in 0..emergency_validator_data
-            .clone()
-            .unwrap()
-            .target_emergency_validators_epochs
-            + 2
-        {
-            log::error!("i: {:?}", i);
-
-            let block_number = System::block_number();
-            let epoch = block_number / epoch_length;
-
-            set_block_to_subnet_slot_epoch(epoch, subnet_id);
-            let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-            Network::elect_validator(subnet_id, subnet_epoch, block_number);
-
-            let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
-            assert!(elected_node_id != None, "Validator is None");
-            assert!(elected_node_id != Some(0), "Validator is 0");
-            assert_ne!(elected_node_id.unwrap(), max);
-
-            let mut validator =
-                Network::get_subnet_node_associated_hotkey(subnet_id, elected_node_id.unwrap())
-                    .unwrap();
-
-            let subnet_node_data_vec =
-                get_subnet_node_consensus_data(subnets, max_subnet_nodes, 0, max - 1);
-
-            assert_ok!(Network::propose_attestation(
-                RuntimeOrigin::signed(validator.clone()),
-                subnet_id,
-                subnet_node_data_vec.clone(),
-                None,
-                None,
-                None,
-                None,
-            ));
-
-            let submission =
-                SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap();
-            assert_eq!(submission.validator_id, elected_node_id.unwrap());
-            assert_eq!(submission.data.len(), subnet_node_data_vec.len());
-            assert_eq!(submission.data.len(), subnet_node_data_vec.len());
-
-            for n in 0..max - 1 {
-                let hotkey = Network::get_subnet_node_associated_hotkey(subnet_id, n + 1).unwrap();
-                assert_ok!(attest_or_accept_automatic(
-                    RuntimeOrigin::signed(hotkey.clone()),
-                    subnet_id,
-                    n + 1,
-                    None,
-                ));
-            }
-
-            increase_epochs(1);
-            let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-            let epoch = Network::get_current_epoch_as_u32();
-
-            let _ = Network::handle_subnet_emission_weights(epoch);
-            let subnet_emission_weights = FinalSubnetEmissionWeights::<Test>::get(epoch);
-            let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
-            assert!(subnet_weight.is_some());
-
-            let (result, block_weight) = Network::precheck_subnet_consensus_submission(
-                subnet_id,
-                subnet_epoch - 1,
-                Network::get_current_epoch_as_u32(),
-            );
-
-            assert!(result.is_some(), "Precheck consensus failed");
-
-            let consensus_submission_data = result.unwrap();
-            assert_eq!(
-                consensus_submission_data.clone().validator_subnet_node_id,
-                elected_node_id.unwrap()
-            );
-            assert_eq!(
-                consensus_submission_data.clone().validator_epoch_progress,
-                0
-            );
-            assert!(
-                consensus_submission_data.clone().validator_reward_factor > test_percent(99, 100)
-            );
-            assert_eq!(
-                consensus_submission_data.clone().attestation_ratio,
-                Network::percentage_factor_as_u128()
-            );
-            assert_eq!(
-                consensus_submission_data.clone().weight_sum,
-                test_percent(1, 2) * ((max - 1) as u128)
-            );
-            assert_eq!(consensus_submission_data.clone().data_length, max - 1);
-            assert_eq!(
-                consensus_submission_data.clone().data,
-                subnet_node_data_vec.clone()
-            );
-            assert_eq!(
-                consensus_submission_data.clone().attests.len(),
-                (max - 1) as usize
-            );
-
-            let pending = PendingActiveNodeRemovals::<Test>::get(subnet_id);
-            let expected_reward_cohort = SubnetNodesData::<Test>::iter_prefix(subnet_id)
-                .filter(|(subnet_node_id, _)| !pending.contains(subnet_node_id))
-                .count();
-            assert_eq!(
-                consensus_submission_data.subnet_nodes.len(),
-                expected_reward_cohort
-            );
-
-            Network::emission_step(
-                &mut WeightMeter::new(),
-                System::block_number(),
-                Network::get_current_epoch_as_u32(),
-                Network::get_current_subnet_epoch_as_u32(subnet_id),
-                subnet_id,
-            );
-        }
-
-        assert_eq!(
-            EmergencySubnetNodeElectionData::<Test>::try_get(subnet_id),
-            Err(())
-        );
-    });
-}
-
-#[test]
-fn test_emergency_validator_proposal_rejects_queue_mutation() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max = 4;
-
-        build_activated_subnet(subnet_name.clone(), 0, max, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            vec![1, 2, 3],
-        ));
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        let consensus_eligible_from_subnet_epoch = SubnetsData::<Test>::get(subnet_id)
-            .unwrap()
-            .consensus_eligible_from_subnet_epoch
-            .unwrap();
-        // The pause happened after a slot had already elected a round. Run the unpause
-        // preparation slot so that historical round settles before the first emergency election.
-        let preparation_subnet_epoch = consensus_eligible_from_subnet_epoch.saturating_sub(1);
-        set_block_to_subnet_slot_epoch(preparation_subnet_epoch, subnet_id);
-        Network::emission_step(
-            &mut WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
-            preparation_subnet_epoch,
-            subnet_id,
-        );
-        set_block_to_subnet_slot_epoch(consensus_eligible_from_subnet_epoch, subnet_id);
-        let block_number = System::block_number();
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
-
-        let elected_node_id = get_elected_subnet_node_id(subnet_id, subnet_epoch).unwrap();
-        let hotkey =
-            Network::get_subnet_node_associated_hotkey(subnet_id, elected_node_id).unwrap();
-        let subnet_node_data_vec =
-            get_subnet_node_consensus_data(1, MaxSubnetNodes::<Test>::get(), 0, max);
-
-        assert_err!(
-            Network::propose_attestation(
-                RuntimeOrigin::signed(hotkey),
-                subnet_id,
-                subnet_node_data_vec,
-                Some(1),
-                None,
-                None,
-                None,
-            ),
-            Error::<Test>::EmergencyQueueMutationNotAllowed
-        );
-    });
-}
-
-#[test]
 fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
     new_test_ext().execute_with(|| {
         System::set_block_number(1);
@@ -10768,24 +9428,18 @@ fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
             subnet_delegate_stake_rewards_percentage: test_percent(1, 4),
             ..Default::default()
         };
-        let subnet_node = SubnetNode::<Test> {
+        let subnet_node = SubnetNode {
             id: subnet_node_id,
             validator_id,
-            peer_info: None,
-            bootnode_peer_info: None,
-            client_peer_info: None,
             classification: SubnetNodeClassification {
-                node_class: SubnetNodeClass::Validator,
+                node_class: SubnetNodeClass::Active,
                 start_epoch: 0,
             },
-            unique: None,
-            non_unique: None,
         };
         let zero_score_submission = ConsensusSubmissionData::<Test> {
             policy,
             validator_subnet_node_id: subnet_node_id,
             validator_node_stake_balance: initial_node_stake,
-            validator_delegate_stake_balance: 0,
             validator_epoch_progress: 0,
             validator_reward_factor: percentage_factor,
             attestation_ratio: percentage_factor,
@@ -10810,9 +9464,9 @@ fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
             subnet_nodes: vec![crate::ConsensusSubnetNode::from(&subnet_node)],
             prioritize_queue_node_id: None,
             remove_queue_node_id: None,
-            emergency: None,
         };
 
+        super::test_utils::ensure_test_subnet(subnet_id);
         SubnetOwner::<Test>::insert(subnet_id, &owner);
         SubnetNodeValidatorId::<Test>::insert(subnet_id, subnet_node_id, validator_id);
         SubnetNodeReputation::<Test>::insert(subnet_id, subnet_node_id, percentage_factor);
@@ -10830,8 +9484,7 @@ fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
         TotalDelegateStake::<Test>::put(1);
 
         let (fresh_rewards, _) =
-            Network::calculate_rewards_with_policy(overall_rewards, percentage_factor, &policy)
-                .expect("valid reward split");
+            Network::calculate_rewards_with_policy(overall_rewards, percentage_factor, &policy);
         assert_eq!(
             fresh_rewards,
             RewardsData {
@@ -10846,11 +9499,12 @@ fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
         let owner_balance_before = Balances::free_balance(&owner);
         let delegate_stake_before = TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id);
 
-        for _ in 0..2 {
-            Network::distribute_rewards(
+        for settlement_epoch in 1..=2 {
+            Network::distribute_rewards_for_round(
                 &mut WeightMeter::new(),
                 subnet_id,
-                Network::get_current_subnet_epoch_as_u32(subnet_id),
+                settlement_epoch,
+                settlement_epoch.saturating_sub(1),
                 zero_score_submission.clone(),
                 fresh_rewards.clone(),
             );
@@ -10900,8 +9554,7 @@ fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
             .all(|reward| reward == 0));
 
         let (next_rewards, _) =
-            Network::calculate_rewards_with_policy(overall_rewards, percentage_factor, &policy)
-                .expect("valid reward split");
+            Network::calculate_rewards_with_policy(overall_rewards, percentage_factor, &policy);
         assert_eq!(
             next_rewards, fresh_rewards,
             "forfeited zero-score allocations must not carry into a later round"
@@ -10920,10 +9573,11 @@ fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
         .expect("activating delegate stake deposit must succeed");
         assert!(circulating_shares > 0);
 
-        Network::distribute_rewards(
+        Network::distribute_rewards_for_round(
             &mut WeightMeter::new(),
             subnet_id,
-            Network::get_current_subnet_epoch_as_u32(subnet_id),
+            3,
+            2,
             nonzero_score_submission,
             next_rewards.clone(),
         );
@@ -11035,4 +9689,695 @@ fn test_validator_delegate_rewards_require_circulating_shares() {
             1 + activation_deposit + expected_delegate_reward
         );
     });
+}
+
+#[test]
+fn accepted_settlement_preserves_net_flow_and_finalizes_once() {
+    use crate::{SignedNetFlow, SubnetNetFlow, SubnetNetFlows};
+
+    for future_timestamp in [false, true] {
+        new_test_ext().execute_with(|| {
+            let (subnet_id, subnet_epoch, proposer, hotkey, data) =
+                build_elected_subnet_for_consensus_with_setup(
+                    b"net-flow-settlement-isolation".to_vec(),
+                    4,
+                    |subnet_id| {
+                        set_equal_validator_delegate_weights_before_election(subnet_id, 4);
+                    },
+                );
+            let validator_id = SubnetNodeValidatorId::<Test>::get(subnet_id, proposer).unwrap();
+            let additional_attestors: Vec<_> = (1..=4).filter(|id| *id != proposer).collect();
+            let submission = propose_and_precheck_identity_gate_round(
+                subnet_id,
+                subnet_epoch,
+                hotkey,
+                data,
+                &additional_attestors,
+            );
+            let (rewards, _) = Network::calculate_rewards_with_policy(
+                1_000_000_000_000_000_000_000,
+                Network::percentage_factor_as_u128(),
+                &submission.policy,
+            );
+            assert!(rewards.delegate_stake_rewards > 0);
+            assert!(TotalSubnetDelegateStakeCirculatingShares::<Test>::get(subnet_id) > 0);
+
+            System::set_block_number(System::block_number() + EpochLength::get());
+            let block = System::block_number();
+            let flow = SubnetNetFlow {
+                epoch: block / EpochLength::get() + u32::from(future_timestamp),
+                flow: SignedNetFlow::from_amount(true, 1000),
+                ema: SignedNetFlow::from_amount(false, 2000),
+            };
+            SubnetNetFlows::<Test>::insert(subnet_id, flow);
+
+            let owner = SubnetOwner::<Test>::get(subnet_id).unwrap();
+            let owner_before = Balances::free_balance(&owner);
+            let node_before = NodeSubnetStake::<Test>::get(proposer, subnet_id);
+            let pool_before = TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id);
+            let total_before = TotalDelegateStake::<Test>::get();
+            distribute_identity_gate_round_with_rewards(
+                subnet_id,
+                subnet_epoch,
+                submission.clone(),
+                rewards.clone(),
+            );
+
+            assert!(Network::is_consensus_round_settled(subnet_id, subnet_epoch));
+
+            assert_eq!(SubnetNetFlows::<Test>::get(subnet_id), Some(flow));
+            assert_eq!(
+                Balances::free_balance(&owner),
+                owner_before + rewards.subnet_owner_reward
+            );
+            assert!(NodeSubnetStake::<Test>::get(proposer, subnet_id) > node_before);
+            assert_eq!(
+                TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id),
+                pool_before + rewards.delegate_stake_rewards
+            );
+            assert_eq!(
+                TotalDelegateStake::<Test>::get(),
+                total_before + rewards.delegate_stake_rewards
+            );
+
+            // A repeated settlement cannot pay any recipient or alter the recovered history again.
+            frame_support::assert_storage_noop!(distribute_identity_gate_round_with_rewards(
+                subnet_id,
+                subnet_epoch,
+                submission,
+                rewards,
+            ));
+        });
+    }
+}
+
+#[test]
+fn accepted_settlement_missing_net_flow_still_finalizes_once() {
+    new_test_ext().execute_with(|| {
+        let (subnet_id, subnet_epoch, proposer, hotkey, data) =
+            build_elected_subnet_for_consensus(b"net-flow-settlement-isolation".to_vec(), 4);
+
+        let additional_attestors: Vec<_> = (1..=4).filter(|id| *id != proposer).collect();
+        let submission = propose_and_precheck_identity_gate_round(
+            subnet_id,
+            subnet_epoch,
+            hotkey,
+            data,
+            &additional_attestors,
+        );
+        assert_eq!(
+            submission.attestation_ratio,
+            Network::percentage_factor_as_u128()
+        );
+        let (rewards, _) = Network::calculate_rewards_with_policy(
+            1_000_000_000_000_000_000_000,
+            Network::percentage_factor_as_u128(),
+            &submission.policy,
+        );
+        assert!(rewards.delegate_stake_rewards > 0);
+        assert!(TotalSubnetDelegateStakeCirculatingShares::<Test>::get(subnet_id) > 0);
+        crate::SubnetNetFlows::<Test>::remove(subnet_id);
+        System::set_block_number(System::block_number() + EpochLength::get());
+        let owner = SubnetOwner::<Test>::get(subnet_id).unwrap();
+        let owner_before = Balances::free_balance(&owner);
+        let proposer_stake_before = NodeSubnetStake::<Test>::get(proposer, subnet_id);
+        let pool_before = TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id);
+        let total_before = TotalDelegateStake::<Test>::get();
+
+        distribute_identity_gate_round_with_rewards(
+            subnet_id,
+            subnet_epoch,
+            submission.clone(),
+            rewards.clone(),
+        );
+        assert!(Network::is_consensus_round_settled(subnet_id, subnet_epoch));
+
+        assert_eq!(
+            Balances::free_balance(&owner),
+            owner_before + rewards.subnet_owner_reward
+        );
+        assert!(NodeSubnetStake::<Test>::get(proposer, subnet_id) > proposer_stake_before);
+        assert_eq!(
+            TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id),
+            pool_before + rewards.delegate_stake_rewards
+        );
+        assert_eq!(
+            TotalDelegateStake::<Test>::get(),
+            total_before + rewards.delegate_stake_rewards
+        );
+        assert!(!crate::SubnetNetFlows::<Test>::contains_key(subnet_id));
+        frame_support::assert_storage_noop!(distribute_identity_gate_round_with_rewards(
+            subnet_id,
+            subnet_epoch,
+            submission,
+            rewards,
+        ));
+
+        Network::elect_validator(subnet_id, subnet_epoch + 1);
+        assert!(SubnetElectedValidator::<Test>::contains_key(
+            subnet_id,
+            subnet_epoch + 1
+        ));
+    });
+}
+
+fn node_reputation_updates(subnet_id: u32, node_id: u32) -> Vec<(u128, u128)> {
+    network_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::NodeReputationUpdate {
+                subnet_id: subnet,
+                subnet_node_id,
+                prev_reputation,
+                new_reputation,
+            } if subnet == subnet_id && subnet_node_id == node_id => {
+                Some((prev_reputation, new_reputation))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn local_reputation_commits_before_every_reward_exit() {
+    // All paths must retain the combined calculation, including a failed reward transaction.
+    for exit in [
+        "zero_budget",
+        "zero_score",
+        "zero_floor",
+        "overflow",
+        "quarantine",
+    ] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch, proposer, hotkey, scores) =
+                build_elected_subnet_for_consensus(b"local-reputation-exits".to_vec(), 8);
+
+            let target = (1..=8).find(|id| *id != proposer).unwrap();
+            let attestors: Vec<_> = (1..=8)
+                .filter(|id| *id != proposer && *id != target)
+                .collect();
+            let mut submission =
+                propose_and_precheck_identity_gate_round(subnet, epoch, hotkey, scores, &attestors);
+            let one = Network::percentage_factor_as_u128();
+            let start = one / 2;
+            submission.policy.base_validator_reward = 0;
+            submission.policy.reputation_factors.included_increase = one / 10;
+            submission
+                .policy
+                .reputation_factors
+                .below_min_weight_decrease = one / 10;
+            submission.policy.reputation_factors.non_attestor_decrease = one / 10;
+            submission.policy.min_weight_decrease_reputation_threshold = one;
+            submission.policy.attestor_min_reward_factor = one / 2;
+            SubnetNodeReputation::<Test>::insert(subnet, target, start);
+            let increased = Network::increase_rep(start, one / 10, None);
+            let below_weight = Network::decrease_rep(increased, one / 10, None);
+            let final_rep = Network::decrease_rep(below_weight, one / 10, None);
+            if exit == "zero_score" {
+                let entry = submission
+                    .data
+                    .iter_mut()
+                    .find(|entry| entry.subnet_node_id == target)
+                    .unwrap();
+                submission.weight_sum -= entry.score;
+                entry.score = 0;
+            }
+            if exit == "zero_floor" {
+                submission.policy.attestor_min_reward_factor = 0;
+            }
+            if exit == "overflow" {
+                NodeSubnetStake::<Test>::insert(target, subnet, u128::MAX);
+            }
+            if exit == "quarantine" {
+                submission.policy.min_subnet_node_reputation = (below_weight + final_rep) / 2;
+                assert!(start >= submission.policy.min_subnet_node_reputation);
+            }
+            let stake = NodeSubnetStake::<Test>::get(target, subnet);
+            System::reset_events();
+            distribute_identity_gate_round_with_rewards(
+                subnet,
+                epoch,
+                submission,
+                RewardsData {
+                    subnet_node_rewards: if exit == "zero_budget" { 0 } else { one },
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                SubnetNodeReputation::<Test>::get(subnet, target),
+                Some(final_rep),
+                "{exit}"
+            );
+            assert_eq!(
+                node_reputation_updates(subnet, target),
+                vec![(start, final_rep)],
+                "{exit}"
+            );
+            assert_eq!(
+                NodeSubnetStake::<Test>::get(target, subnet),
+                stake,
+                "{exit}"
+            );
+            assert_eq!(
+                PendingAdmittedNodeRemovals::<Test>::get(subnet).contains(&target),
+                exit == "quarantine"
+            );
+        });
+    }
+}
+
+#[test]
+fn local_reputation_boundaries_and_net_zero_emit_only_changes() {
+    for case in [
+        "zero",
+        "rounding",
+        "maximum",
+        "zero_factors",
+        "net_zero",
+        "full_decrease",
+    ] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch, proposer, hotkey, scores) =
+                build_elected_subnet_for_consensus(b"local-reputation-boundaries".to_vec(), 4);
+
+            let attestors: Vec<_> = (1..=4).filter(|id| *id != proposer).collect();
+            let target = attestors[0];
+            let mut submission =
+                propose_and_precheck_identity_gate_round(subnet, epoch, hotkey, scores, &attestors);
+            let one = Network::percentage_factor_as_u128();
+            let start = match case {
+                "zero" => 0,
+                "rounding" => 1,
+                "maximum" | "full_decrease" => one,
+                _ => one / 2,
+            };
+            let factor = if case == "zero_factors" { 0 } else { one / 10 };
+            submission.policy.min_subnet_node_reputation = 0;
+            submission.policy.base_validator_reward = 0;
+            submission.policy.min_weight_decrease_reputation_threshold = 0;
+            submission.policy.reputation_factors.included_increase = factor;
+            let increased = Network::increase_rep(start, factor, None);
+            let expected = if case == "net_zero" {
+                let decrease = ((increased - start) * one + increased - 1) / increased;
+                submission.policy.min_weight_decrease_reputation_threshold = one;
+                submission
+                    .policy
+                    .reputation_factors
+                    .below_min_weight_decrease = decrease;
+                assert_ne!(start, increased);
+                assert_eq!(Network::decrease_rep(increased, decrease, None), start);
+                start
+            } else if case == "full_decrease" {
+                submission.policy.min_weight_decrease_reputation_threshold = one;
+                submission
+                    .policy
+                    .reputation_factors
+                    .below_min_weight_decrease = one;
+                0
+            } else {
+                increased
+            };
+            SubnetNodeReputation::<Test>::insert(subnet, target, start);
+            System::reset_events();
+            distribute_identity_gate_round(subnet, epoch, submission);
+            assert_eq!(
+                SubnetNodeReputation::<Test>::get(subnet, target),
+                Some(expected),
+                "{case}"
+            );
+            assert_eq!(
+                node_reputation_updates(subnet, target),
+                if start == expected {
+                    vec![]
+                } else {
+                    vec![(start, expected)]
+                },
+                "{case}"
+            );
+        });
+    }
+}
+
+#[test]
+fn local_reputation_commits_omission_and_probation_promotion() {
+    for omitted in [false, true] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch, proposer, hotkey, scores) =
+                build_elected_subnet_for_consensus(b"local-reputation-probation".to_vec(), 4);
+
+            let attestors: Vec<_> = (1..=4).filter(|id| *id != proposer).collect();
+            let target = attestors[0];
+            let mut submission =
+                propose_and_precheck_identity_gate_round(subnet, epoch, hotkey, scores, &attestors);
+            let one = Network::percentage_factor_as_u128();
+            let start = one * 9 / 10;
+            submission.policy.base_validator_reward = 0;
+            submission.policy.probation_rounds = 2;
+            submission.policy.reputation_factors.included_increase = one;
+            submission.policy.reputation_factors.absent_decrease = one / 10;
+            submission
+                .subnet_nodes
+                .iter_mut()
+                .find(|node| node.id == target)
+                .unwrap()
+                .classification
+                .node_class = SubnetNodeClass::Probation;
+            force_subnet_node_to_probation(subnet, target);
+            assert!(Network::remove_node_from_election_slot(subnet, target).unwrap());
+            SubnetNodeProbationProgress::<Test>::insert(subnet, target, 3);
+            if omitted {
+                submission
+                    .data
+                    .retain(|entry| entry.subnet_node_id != target);
+                submission.data_length = submission.data.len() as u32;
+                submission.weight_sum = submission.data.iter().map(|entry| entry.score).sum();
+            }
+            let expected = if omitted {
+                Network::decrease_rep(start, one / 10, None)
+            } else {
+                one
+            };
+            SubnetNodeReputation::<Test>::insert(subnet, target, start);
+            let stake = NodeSubnetStake::<Test>::get(target, subnet);
+            System::reset_events();
+            distribute_identity_gate_round(subnet, epoch, submission);
+            assert_eq!(
+                SubnetNodeReputation::<Test>::get(subnet, target),
+                Some(expected)
+            );
+            assert_eq!(
+                node_reputation_updates(subnet, target),
+                vec![(start, expected)]
+            );
+            assert_eq!(NodeSubnetStake::<Test>::get(target, subnet), stake);
+            assert_eq!(
+                SubnetNodesData::<Test>::get(subnet, target)
+                    .classification
+                    .node_class,
+                if omitted {
+                    SubnetNodeClass::Probation
+                } else {
+                    SubnetNodeClass::Active
+                }
+            );
+            assert_eq!(SubnetNodeProbationProgress::<Test>::get(subnet, target), 0);
+        });
+    }
+}
+
+#[test]
+fn local_reputation_does_not_recreate_historical_node_entries() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch, proposer, hotkey, scores) =
+            build_elected_subnet_for_consensus(b"local-reputation-historical".to_vec(), 4);
+
+        let attestors: Vec<_> = (1..=4).filter(|id| *id != proposer).collect();
+        let target = attestors[0];
+        let mut submission =
+            propose_and_precheck_identity_gate_round(subnet, epoch, hotkey, scores, &attestors);
+        submission.policy.base_validator_reward = 0;
+        SubnetNodeReputation::<Test>::remove(subnet, target);
+        let before = NodeSubnetStake::<Test>::get(target, subnet);
+        System::reset_events();
+        distribute_identity_gate_round_with_rewards(
+            subnet,
+            epoch,
+            submission,
+            RewardsData {
+                subnet_node_rewards: Network::percentage_factor_as_u128(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(SubnetNodeReputation::<Test>::get(subnet, target), None);
+        assert!(node_reputation_updates(subnet, target).is_empty());
+        assert!(NodeSubnetStake::<Test>::get(target, subnet) > before);
+    });
+}
+
+#[test]
+fn local_reputation_rejected_proposer_missing_attestation_or_entry() {
+    for missing_entry in [false, true] {
+        new_test_ext().execute_with(|| {
+            let (subnet, epoch, proposer, hotkey, scores) =
+                build_elected_subnet_for_consensus(b"local-reputation-rejected".to_vec(), 4);
+            let mut submission =
+                propose_and_precheck_identity_gate_round(subnet, epoch, hotkey, scores, &[]);
+            let one = Network::percentage_factor_as_u128();
+            submission.policy.strong_rejection_threshold = one;
+            submission
+                .policy
+                .reputation_factors
+                .validator_non_consensus_decrease = one / 10;
+            submission.policy.min_subnet_node_reputation = 0;
+            submission.attests.remove(&proposer);
+            let shortfall = one - submission.identity_attestation_ratio;
+            let start = one / 2;
+            let expected = Network::decrease_rep(start, one / 10, Some(shortfall));
+            if missing_entry {
+                SubnetNodeReputation::<Test>::remove(subnet, proposer);
+            } else {
+                SubnetNodeReputation::<Test>::insert(subnet, proposer, start);
+            }
+            System::reset_events();
+            distribute_identity_gate_round(subnet, epoch, submission);
+            assert_eq!(
+                SubnetNodeReputation::<Test>::get(subnet, proposer),
+                if missing_entry { None } else { Some(expected) }
+            );
+            assert_eq!(
+                node_reputation_updates(subnet, proposer),
+                if missing_entry {
+                    vec![]
+                } else {
+                    vec![(start, expected)]
+                }
+            );
+        });
+    }
+}
+
+#[test]
+fn local_reputation_unchanged_commit_has_no_storage_or_event_effect() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        SubnetNodeReputation::<Test>::insert(1, 1, 7);
+        let before = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_eq!(
+            Network::persist_node_reputation_change(1, 1, 7, 7),
+            frame_support::weights::Weight::zero()
+        );
+        assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), before);
+    });
+}
+
+#[test]
+fn test_failed_owner_credit_does_not_abort_settled_round_payouts() {
+    new_test_ext().execute_with(|| {
+        let node_count = 4;
+        let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
+            build_elected_subnet_for_consensus_with_candidate_setup(
+                "subnet-name".into(),
+                node_count,
+                |subnet_id, elected_node_id| {
+                    set_equal_validator_delegate_weights_before_election(subnet_id, node_count);
+                    set_validator_delegate_weight_for_subnet_node(
+                        subnet_id,
+                        elected_node_id,
+                        1_000,
+                    );
+                },
+            );
+        let attestors: Vec<u32> = (1..=node_count)
+            .filter(|subnet_node_id| *subnet_node_id != elected_node_id)
+            .take(2)
+            .collect();
+
+        assert_ok!(Network::propose_attestation(
+            RuntimeOrigin::signed(hotkey),
+            subnet_id,
+            base_data,
+            None,
+            None,
+            None,
+            None,
+        ));
+        attest_subnet_nodes(subnet_id, &attestors);
+
+        let (result, _) = Network::precheck_subnet_consensus_submission(subnet_id, subnet_epoch);
+        let consensus_submission_data = result.unwrap();
+
+        // The owner coldkey does not exist and its share is below the existential deposit, so
+        // the exact credit fails.
+        let reaped_owner = account(987_654);
+        assert_eq!(Balances::free_balance(&reaped_owner), 0);
+        SubnetOwner::<Test>::insert(subnet_id, reaped_owner.clone());
+        let owner_reward = EXISTENTIAL_DEPOSIT - 1;
+        let rewards_data = RewardsData {
+            overall_subnet_reward: 0,
+            subnet_owner_reward: owner_reward,
+            subnet_rewards: 0,
+            delegate_stake_rewards: 0,
+            subnet_node_rewards: 1_000_000,
+        };
+        let capacitor_before = crate::SubnetRewardCapacitor::<Test>::get(subnet_id);
+        let proposer_stake_before = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
+
+        System::reset_events();
+        Network::distribute_rewards_for_round(
+            &mut WeightMeter::new(),
+            subnet_id,
+            subnet_epoch.saturating_add(1),
+            subnet_epoch.saturating_add(1).saturating_sub(1),
+            consensus_submission_data.clone(),
+            rewards_data.clone(),
+        );
+
+        assert_eq!(Balances::free_balance(&reaped_owner), 0);
+        // The owner keeps a separate payable; future rounds cannot redistribute it.
+        assert_eq!(
+            crate::SubnetRewardCapacitor::<Test>::get(subnet_id),
+            capacitor_before
+        );
+        frame_support::assert_storage_noop!(Network::distribute_rewards_for_round(
+            &mut WeightMeter::new(),
+            subnet_id,
+            subnet_epoch + 1,
+            (subnet_epoch + 1).saturating_sub(1),
+            consensus_submission_data,
+            rewards_data,
+        ));
+        let pending = crate::PendingConsensusOperations::<Test>::get(0).unwrap();
+        assert_eq!(
+            pending.operation,
+            crate::ConsensusOperation::OwnerReward {
+                recipient: reaped_owner,
+                amount: owner_reward,
+            }
+        );
+        assert_eq!(pending.expires_at, System::block_number() + 100_800);
+        // Node, proposer and delegate payouts still ran to completion.
+        assert!(NodeSubnetStake::<Test>::get(elected_node_id, subnet_id) > proposer_stake_before);
+        assert!(System::events().iter().any(|record| matches!(
+            record.event,
+            RuntimeEvent::Network(Event::SubnetRewards { subnet_id: id, .. }) if id == subnet_id
+        )));
+    });
+}
+
+#[test]
+fn test_failed_validator_credit_does_not_abort_settled_round_payouts() {
+    for zero_score in [true, false] {
+        for overflowing_counter in ["node", "subnet", "network"] {
+            new_test_ext().execute_with(|| {
+                let node_count = 4;
+                let (subnet_id, subnet_epoch, elected_node_id, hotkey, mut scores) =
+                    build_elected_subnet_for_consensus(
+                        b"failed-validator-credit".to_vec(),
+                        node_count,
+                    );
+
+                if zero_score {
+                    for entry in &mut scores {
+                        entry.score = 0;
+                    }
+                }
+                let attestors: Vec<_> = (1..=node_count)
+                    .filter(|node_id| *node_id != elected_node_id)
+                    .collect();
+                let submission = propose_and_precheck_identity_gate_round(
+                    subnet_id,
+                    subnet_epoch,
+                    hotkey,
+                    scores,
+                    &attestors,
+                );
+                assert_eq!(submission.weight_sum == 0, zero_score);
+                assert!(
+                    Network::get_validator_reward_with_policy(
+                        submission.attestation_ratio,
+                        submission.validator_reward_factor,
+                        submission.policy.min_attestation_percentage,
+                        submission.policy.base_validator_reward,
+                    ) > 0
+                );
+
+                // Force the proposer credit to fail at each checked addition. There are no
+                // score-based node rewards, isolating the base reward in both settlement branches.
+                match overflowing_counter {
+                    "node" => {
+                        NodeSubnetStake::<Test>::insert(elected_node_id, subnet_id, u128::MAX)
+                    }
+                    "subnet" => crate::TotalSubnetStake::<Test>::insert(subnet_id, u128::MAX),
+                    "network" => crate::TotalStake::<Test>::put(u128::MAX),
+                    _ => unreachable!(),
+                }
+                let node_stake_before = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
+                let subnet_stake_before = crate::TotalSubnetStake::<Test>::get(subnet_id);
+                let total_stake_before = crate::TotalStake::<Test>::get();
+                let owner = SubnetOwner::<Test>::get(subnet_id).unwrap();
+                let owner_balance_before = Balances::free_balance(&owner);
+                let pool_balance_before = TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id);
+                let total_delegation_before = TotalDelegateStake::<Test>::get();
+                assert!(TotalSubnetDelegateStakeCirculatingShares::<Test>::get(subnet_id) > 0);
+                let rewards = RewardsData {
+                    overall_subnet_reward: 30_000,
+                    subnet_owner_reward: 10_000,
+                    subnet_rewards: 20_000,
+                    delegate_stake_rewards: 20_000,
+                    subnet_node_rewards: 0,
+                };
+
+                System::reset_events();
+                distribute_identity_gate_round_with_rewards(
+                    subnet_id,
+                    subnet_epoch,
+                    submission.clone(),
+                    rewards.clone(),
+                );
+
+                assert_eq!(
+                    NodeSubnetStake::<Test>::get(elected_node_id, subnet_id),
+                    node_stake_before
+                );
+                assert_eq!(
+                    crate::TotalSubnetStake::<Test>::get(subnet_id),
+                    subnet_stake_before
+                );
+                assert_eq!(crate::TotalStake::<Test>::get(), total_stake_before);
+                assert_eq!(
+                    Balances::free_balance(&owner),
+                    owner_balance_before + rewards.subnet_owner_reward
+                );
+                assert_eq!(
+                    TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id),
+                    pool_balance_before + rewards.delegate_stake_rewards
+                );
+                assert_eq!(
+                    TotalDelegateStake::<Test>::get(),
+                    total_delegation_before + rewards.delegate_stake_rewards
+                );
+                System::assert_has_event(RuntimeEvent::Network(Event::SubnetRewards {
+                    subnet_id,
+                    node_rewards: Vec::new(),
+                    delegate_stake_reward: rewards.delegate_stake_rewards,
+                    node_delegate_stake_rewards: Vec::new(),
+                    node_delegate_account_allocations: Vec::new(),
+                }));
+                assert!(Network::is_consensus_round_settled(subnet_id, subnet_epoch));
+
+                // Retrying this settled round cannot repeat the successful independent payouts.
+                let settled_state = sp_io::storage::root(sp_runtime::StateVersion::V1);
+                distribute_identity_gate_round_with_rewards(
+                    subnet_id,
+                    subnet_epoch,
+                    submission,
+                    rewards,
+                );
+                assert_eq!(
+                    sp_io::storage::root(sp_runtime::StateVersion::V1),
+                    settled_state
+                );
+            });
+        }
+    }
 }

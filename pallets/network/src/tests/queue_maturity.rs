@@ -1,10 +1,9 @@
 use super::mock::*;
 use crate::tests::test_utils::*;
 use crate::{
-    ChurnLimit, MinSubnetMinStake, PendingOwnerU32Update, PendingSubnetNodeQueueEpochs,
-    QueueImmunityEpochs, RegisteredSubnetNodesData, SubnetConsensusSubmission,
-    SubnetElectedValidator, SubnetName, SubnetNodeClass, SubnetNodeQueue, SubnetNodeQueueEpochs,
-    SubnetNodesData,
+    ChurnLimit, MinSubnetMinStake, PendingSubnetNodeQueueEpochs, PendingU32Update,
+    QueueImmunityEpochs, QueuedSubnetNodesData, SubnetConsensusSubmission, SubnetElectedValidator,
+    SubnetName, SubnetNodeClass, SubnetNodeQueue, SubnetNodeQueueEpochs, SubnetNodesData,
 };
 use frame_support::weights::WeightMeter;
 
@@ -35,7 +34,7 @@ fn default_queue_immunity_covers_activation_boundary() {
             stake_amount,
         );
         let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        build_registered_nodes_in_queue(
+        build_queued_subnet_nodes(
             subnet_id,
             initial_node_count,
             initial_node_count + 1,
@@ -46,6 +45,7 @@ fn default_queue_immunity_covers_activation_boundary() {
         let queue_epochs = SubnetNodeQueueEpochs::<Test>::get(subnet_id);
         let immunity_epochs = QueueImmunityEpochs::<Test>::get(subnet_id);
         assert_eq!(immunity_epochs, queue_epochs);
+        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
 
         let queued_node = SubnetNodeQueue::<Test>::get(subnet_id)
             .first()
@@ -60,19 +60,19 @@ fn default_queue_immunity_covers_activation_boundary() {
         set_block_to_subnet_slot_epoch(boundary_epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         assert_eq!(subnet_epoch, boundary_epoch);
-        Network::elect_validator(subnet_id, subnet_epoch, System::block_number());
+        Network::elect_validator(subnet_id, subnet_epoch);
         assert!(SubnetElectedValidator::<Test>::contains_key(
             subnet_id,
             subnet_epoch
         ));
-        run_subnet_consensus_step_v2(subnet_id, None, Some(queued_node.id));
+        run_subnet_consensus_step(subnet_id, None, Some(queued_node.id));
 
         let boundary_submission =
             SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap();
         assert_eq!(boundary_submission.remove_queue_node_id, None);
 
         Network::handle_registration_queue(&mut WeightMeter::new(), subnet_id, boundary_epoch);
-        assert!(RegisteredSubnetNodesData::<Test>::contains_key(
+        assert!(QueuedSubnetNodesData::<Test>::contains_key(
             subnet_id,
             queued_node.id
         ));
@@ -81,7 +81,7 @@ fn default_queue_immunity_covers_activation_boundary() {
             .any(|node| node.id == queued_node.id));
 
         // On the following epoch, queue processing runs in `on_initialize` before
-        // consensus extrinsics and activates the node at its first opportunity.
+        // consensus extrinsics and admits the node at its first opportunity.
         let eligible_epoch = boundary_epoch.saturating_add(1);
         set_block_to_subnet_slot_epoch(eligible_epoch, subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
@@ -89,22 +89,19 @@ fn default_queue_immunity_covers_activation_boundary() {
         // Run the real assigned-slot lifecycle: settle the boundary round, elect the
         // eligible-epoch validator, and then process queue maintenance. A direct election here
         // would correctly be suppressed while the prior round still awaits settlement.
-        Network::emission_step(
-            &mut WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
-            subnet_epoch,
-            subnet_id,
-        );
+        Network::emission_step(&mut WeightMeter::new(), subnet_epoch, subnet_id);
         assert!(!SubnetNodeQueue::<Test>::get(subnet_id)
             .iter()
             .any(|node| node.id == queued_node.id));
         let active_node = SubnetNodesData::<Test>::get(subnet_id, queued_node.id);
-        assert_eq!(active_node.classification.node_class, SubnetNodeClass::Idle);
+        assert_eq!(
+            active_node.classification.node_class,
+            SubnetNodeClass::Probation
+        );
 
         // Once activated, it cannot be selected as a queue removal even if a
         // validator supplies the old queue ID later in the epoch.
-        run_subnet_consensus_step_v2(subnet_id, None, Some(queued_node.id));
+        run_subnet_consensus_step(subnet_id, None, Some(queued_node.id));
         let eligible_submission =
             SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap();
         assert_eq!(eligible_submission.remove_queue_node_id, None);
@@ -127,7 +124,7 @@ fn registration_queue_processing_uses_duration_scheduled_for_evaluated_epoch() {
             stake_amount,
         );
         let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        build_registered_nodes_in_queue(
+        build_queued_subnet_nodes(
             subnet_id,
             initial_node_count,
             initial_node_count + 2,
@@ -146,7 +143,7 @@ fn registration_queue_processing_uses_duration_scheduled_for_evaluated_epoch() {
         let effective_subnet_epoch = start_epoch.saturating_add(3);
         PendingSubnetNodeQueueEpochs::<Test>::insert(
             subnet_id,
-            PendingOwnerU32Update {
+            PendingU32Update {
                 value: 3,
                 effective_subnet_epoch,
                 owner: account(1),

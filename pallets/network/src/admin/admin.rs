@@ -18,18 +18,41 @@ use frame_support::pallet_prelude::DispatchResultWithPostInfo;
 
 impl<T: Config> Pallet<T> {
     pub fn do_pause() -> DispatchResult {
-        if !TxPause::<T>::get() {
-            OverwatchTxPauseStartBlock::<T>::put(Self::get_current_block_as_u32());
+        if !NetworkPaused::<T>::get() {
+            NetworkPauseStartBlock::<T>::put(Self::get_current_block_as_u32());
         }
-        TxPause::<T>::put(true);
+        NetworkPaused::<T>::put(true);
         Self::deposit_event(Event::SetTxPause());
         Ok(())
     }
     pub fn do_unpause() -> DispatchResult {
-        if TxPause::<T>::get() {
-            if let Some(pause_start_block) = OverwatchTxPauseStartBlock::<T>::take() {
+        if NetworkPaused::<T>::get() {
+            // Hooks ran before this extrinsic. Every election at or before this block belongs
+            // to the old network session, even if the pause lasted less than one subnet epoch.
+            LastNetworkUnpauseBlock::<T>::put(Self::get_current_block_as_u32());
+            if let Some(pause_start_block) = NetworkPauseStartBlock::<T>::take() {
+                // Always grant an extra epoch so paused blocks within a partial epoch cannot
+                // consume the remaining window. This also covers same-block pause/unpause.
+                let paused_epochs = Self::get_current_epoch_as_u32()
+                    .saturating_sub(Self::get_current_epoch_with_block_as_u32(pause_start_block))
+                    .saturating_add(1);
+                // This map contains only pending registrations: activation and removal
+                // both clear it. Its cardinality is bounded by MaxPhysicalSubnetsUpperBound.
+                // Shift the shared anchor so activation, node admission, owner controls,
+                // maintenance, and RPC all observe the same extended windows.
+                SubnetRegistrationEpoch::<T>::translate::<u32, _>(|_, registered_epoch| {
+                    Some(registered_epoch.saturating_add(paused_epochs))
+                });
+                // Preserve the activation cooldown before capacity-based subnet removal,
+                // including when no subnet is currently in registration.
+                PrevSubnetActivationEpoch::<T>::mutate(|epoch| {
+                    *epoch = epoch.saturating_add(paused_epochs);
+                });
                 let pause_duration =
                     Self::get_current_block_as_u32().saturating_sub(pause_start_block);
+                TotalNetworkPausedBlocks::<T>::mutate(|total| {
+                    *total = total.saturating_add(pause_duration);
+                });
                 let resumed_start_block = OverwatchEpochStartBlock::<T>::mutate(|start_block| {
                     *start_block = (*start_block).saturating_add(pause_duration);
                     *start_block
@@ -40,7 +63,7 @@ impl<T: Config> Pallet<T> {
                 });
             }
         }
-        TxPause::<T>::put(false);
+        NetworkPaused::<T>::put(false);
         Self::deposit_event(Event::SetTxUnpause());
         Ok(())
     }
@@ -56,6 +79,26 @@ impl<T: Config> Pallet<T> {
 
         Ok(())
     }
+    pub fn do_set_subnet_reward_capacitor_release_percentage(value: u128) -> DispatchResult {
+        ensure!(
+            value <= Self::percentage_factor_as_u128(),
+            Error::<T>::InvalidPercent
+        );
+        SubnetRewardCapacitorReleasePercentage::<T>::put(value);
+        Self::deposit_event(Event::SetSubnetRewardCapacitorReleasePercentage(value));
+        Ok(())
+    }
+
+    pub fn do_set_max_subnet_node_consensus_weight(value: u128) -> DispatchResult {
+        ensure!(
+            value > 0 && value <= Self::percentage_factor_as_u128(),
+            Error::<T>::InvalidPercent
+        );
+        MaxSubnetNodeConsensusWeight::<T>::put(value);
+        Self::deposit_event(Event::SetMaxSubnetNodeConsensusWeight(value));
+        Ok(())
+    }
+
     pub fn do_set_max_subnets(value: u32) -> DispatchResult {
         // Account for designated general-chain work and the temporary rotation capacity.
         let available_slots = T::EpochLength::get()
@@ -94,15 +137,6 @@ impl<T: Config> Pallet<T> {
         MaxSubnetBootnodeAccess::<T>::set(value);
 
         Self::deposit_event(Event::SetMaxSubnetBootnodeAccess(value));
-
-        Ok(())
-    }
-    pub fn do_set_max_pause_epochs(value: u32) -> DispatchResult {
-        ensure!(value > 0, Error::<T>::InvalidMaxSubnetPauseEpochs);
-
-        MaxSubnetPauseEpochs::<T>::set(value);
-
-        Self::deposit_event(Event::SetMaxSubnetPauseEpochs(value));
 
         Ok(())
     }
@@ -184,20 +218,7 @@ impl<T: Config> Pallet<T> {
 
         Ok(())
     }
-    pub fn do_set_min_idle_classification_epochs(value: u32) -> DispatchResult {
-        MinIdleClassificationEpochs::<T>::set(value);
 
-        Self::deposit_event(Event::SetMinIdleClassificationEpochs(value));
-
-        Ok(())
-    }
-    pub fn do_set_max_idle_classification_epochs(value: u32) -> DispatchResult {
-        MaxIdleClassificationEpochs::<T>::set(value);
-
-        Self::deposit_event(Event::SetMaxIdleClassificationEpochs(value));
-
-        Ok(())
-    }
     pub fn do_set_subnet_activation_enactment_epochs(value: u32) -> DispatchResult {
         SubnetEnactmentEpochs::<T>::set(value);
 
@@ -205,13 +226,13 @@ impl<T: Config> Pallet<T> {
 
         Ok(())
     }
-    pub fn do_set_included_classification_epochs(min: u32, max: u32) -> DispatchResult {
-        ensure!(min < max, Error::<T>::InvalidValues);
+    pub fn do_set_probation_rounds(min: u32, max: u32) -> DispatchResult {
+        ensure!(min > 0 && min < max, Error::<T>::InvalidValues);
 
-        MinIncludedClassificationEpochs::<T>::set(min);
-        MaxIncludedClassificationEpochs::<T>::set(max);
+        MinProbationRounds::<T>::set(min);
+        MaxProbationRounds::<T>::set(max);
 
-        Self::deposit_event(Event::SetIncludedClassificationEpochs(min, max));
+        Self::deposit_event(Event::SetProbationRounds(min, max));
 
         Ok(())
     }
@@ -298,33 +319,13 @@ impl<T: Config> Pallet<T> {
 
         Ok(())
     }
-    pub fn do_set_validator_delegate_stake_slash_config(
-        threshold: u128,
-        base_percentage: u128,
-        max_amount: u128,
-    ) -> DispatchResult {
-        let percentage_factor = Self::percentage_factor_as_u128();
-        let config_disabled = base_percentage == 0 && max_amount == 0;
-        let config_enabled = base_percentage > 0 && max_amount > 0;
-
+    pub fn do_set_strong_rejection_threshold(threshold: u128) -> DispatchResult {
         ensure!(
-            threshold > 0
-                && threshold < T::MinAttestationPercentage::get()
-                && base_percentage <= percentage_factor
-                && (config_disabled || config_enabled),
-            Error::<T>::InvalidValidatorDelegateStakeSlashConfig
+            threshold > 0 && threshold < T::MinAttestationPercentage::get(),
+            Error::<T>::InvalidStrongRejectionThreshold
         );
-
-        ValidatorDelegateStakeSlashThreshold::<T>::set(threshold);
-        BaseValidatorDelegateStakeSlashPercentage::<T>::set(base_percentage);
-        MaxValidatorDelegateStakeSlashAmount::<T>::set(max_amount);
-
-        Self::deposit_event(Event::SetValidatorDelegateStakeSlashConfig {
-            threshold,
-            base_percentage,
-            max_amount,
-        });
-
+        StrongRejectionThreshold::<T>::set(threshold);
+        Self::deposit_event(Event::SetStrongRejectionThreshold { threshold });
         Ok(())
     }
     pub fn do_set_network_max_stake_balance(value: u128) -> DispatchResult {
@@ -516,23 +517,7 @@ impl<T: Config> Pallet<T> {
 
         Ok(())
     }
-    pub fn do_set_min_subnet_delegate_stake_factor(value: u128) -> DispatchResult {
-        ensure!(
-            value <= Self::percentage_factor_as_u128(),
-            Error::<T>::InvalidPercent
-        );
-
-        MinSubnetDelegateStakeFactor::<T>::set(value);
-
-        Self::deposit_event(Event::SetMinSubnetDelegateStakeFactor(value));
-
-        Ok(())
-    }
     pub fn do_collective_remove_subnet(subnet_id: u32) -> DispatchResultWithPostInfo {
-        ensure!(
-            !PendingConsensusRoundSettlementEpoch::<T>::contains_key(subnet_id),
-            Error::<T>::ConsensusRoundPendingSettlement
-        );
         let _ = Self::do_remove_subnet(subnet_id, SubnetRemovalReason::Council);
         // Keep the declared benchmark weight. The manual cleanup accumulator does not include
         // proof-size or the complete variable-prefix model and is not safe as a refund value.
@@ -540,10 +525,10 @@ impl<T: Config> Pallet<T> {
     }
     pub fn do_collective_remove_subnet_node(subnet_id: u32, subnet_node_id: u32) -> DispatchResult {
         Self::deposit_event(Event::CollectiveRemoveSubnetNode(subnet_id, subnet_node_id));
-        Self::do_remove_subnet_node_v2(subnet_id, subnet_node_id)
+        Self::do_remove_subnet_node(subnet_id, subnet_node_id)
     }
     pub fn do_collective_remove_overwatch_node(overwatch_node_id: u32) -> DispatchResult {
-        Self::perform_remove_overwatch_node(overwatch_node_id)?;
+        Self::perform_disqualify_overwatch_node(overwatch_node_id)?;
         Self::deposit_event(Event::CollectiveRemoveOverwatchNode(overwatch_node_id));
         Ok(())
     }
@@ -673,14 +658,6 @@ impl<T: Config> Pallet<T> {
             activation_cooldown_epochs,
             check_interval_epochs,
         ));
-
-        Ok(())
-    }
-    pub fn do_set_subnet_pause_cooldown_epochs(value: u32) -> DispatchResult {
-        ensure!(value > 0, Error::<T>::InvalidSubnetPauseCooldownEpochs);
-        SubnetPauseCooldownEpochs::<T>::put(value);
-
-        Self::deposit_event(Event::SetSubnetPauseCooldownEpochs(value));
 
         Ok(())
     }
@@ -815,19 +792,6 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    pub fn do_set_max_pause_epochs_subnet_reputation_factor(value: u128) -> DispatchResult {
-        ensure!(
-            value <= Self::percentage_factor_as_u128(),
-            Error::<T>::InvalidPercent
-        );
-
-        MaxPauseEpochsSubnetReputationFactor::<T>::put(value);
-
-        Self::deposit_event(Event::SetMaxPauseEpochsSubnetReputationFactor(value));
-
-        Ok(())
-    }
-
     pub fn do_set_less_than_min_nodes_subnet_reputation_factor(value: u128) -> DispatchResult {
         ensure!(
             value <= Self::percentage_factor_as_u128(),
@@ -882,42 +846,6 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    pub fn do_set_max_emergency_validator_epochs_multiplier(value: u128) -> DispatchResult {
-        // Must be greater than or equal to 1.0
-        ensure!(
-            value >= Self::percentage_factor_as_u128(),
-            Error::<T>::InvalidPercent
-        );
-
-        MaxEmergencyValidatorEpochsMultiplier::<T>::put(value);
-
-        Self::deposit_event(Event::SetMaxEmergencyValidatorEpochsMultiplier(value));
-
-        Ok(())
-    }
-
-    pub fn do_set_max_emergency_subnet_nodes(value: u32) -> DispatchResult {
-        ensure!(
-            value >= MinSubnetNodes::<T>::get()
-                && value <= T::MaxEmergencySubnetNodesUpperBound::get(),
-            Error::<T>::InvalidMaxEmergencySubnetNodes
-        );
-
-        MaxEmergencySubnetNodes::<T>::put(value);
-
-        Self::deposit_event(Event::SetMaxEmergencySubnetNodes(value));
-
-        Ok(())
-    }
-
-    pub fn do_set_emergency_validator_cooldown_epochs(value: u32) -> DispatchResult {
-        EmergencyValidatorCooldownEpochs::<T>::put(value);
-
-        Self::deposit_event(Event::SetEmergencyValidatorCooldownEpochs(value));
-
-        Ok(())
-    }
-
     pub fn do_set_overwatch_stake_weight_factor(value: u128) -> DispatchResult {
         let max_value = Self::percentage_factor_as_u128();
 
@@ -941,7 +869,7 @@ impl<T: Config> Pallet<T> {
             .saturating_add(value.net_flow);
 
         ensure!(
-            sum <= Self::percentage_factor_as_u128(),
+            sum == Self::percentage_factor_as_u128(),
             Error::<T>::InvalidPercent
         );
 
@@ -952,16 +880,49 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    pub fn do_set_subnet_net_flow_smoothing_alpha(value: u128) -> DispatchResult {
+    pub fn do_set_subnet_delegate_stake_smoothing_alpha(value: u128) -> DispatchResult {
         ensure!(
-            value <= Self::percentage_factor_as_u128(),
+            value > 0 && value < Self::percentage_factor_as_u128(),
             Error::<T>::InvalidPercent
         );
+        let block = Self::get_current_block_as_u32();
+        let old_alpha = SubnetDelegateStakeSmoothingAlpha::<T>::get();
+        // Physical subnet capacity bounds this scan, including registering/ineligible pools.
+        // Finish every old-policy interval before publishing the new coefficient.
+        for subnet_id in SubnetsData::<T>::iter_keys() {
+            let checkpoint = Self::read_subnet_delegate_stake_ema(
+                subnet_id,
+                TotalSubnetDelegateStakeBalance::<T>::get(subnet_id),
+                block,
+                old_alpha,
+            );
+            SubnetDelegateStakeEmas::<T>::insert(subnet_id, checkpoint);
+        }
+        SubnetDelegateStakeSmoothingAlpha::<T>::put(value);
+        Self::deposit_event(Event::SetSubnetDelegateStakeSmoothingAlpha(value));
+        Ok(())
+    }
 
+    pub fn do_set_subnet_net_flow_smoothing_alpha(value: u128) -> DispatchResult {
+        ensure!(
+            value > 0 && value <= Self::percentage_factor_as_u128(),
+            Error::<T>::InvalidPercent
+        );
+        let epoch = Self::get_current_block_as_u32() / T::EpochLength::get().max(1);
+        let old_alpha = SubnetNetFlowSmoothingAlpha::<T>::get();
+        for subnet_id in SubnetsData::<T>::iter_keys() {
+            let checkpoint = Self::read_subnet_net_flow(subnet_id, epoch, old_alpha);
+            SubnetNetFlows::<T>::insert(subnet_id, checkpoint);
+        }
         SubnetNetFlowSmoothingAlpha::<T>::put(value);
-
         Self::deposit_event(Event::SetSubnetNetFlowSmoothingAlpha(value));
+        Ok(())
+    }
 
+    pub fn do_set_subnet_net_flow_k(value: u128) -> DispatchResult {
+        ensure!(value > 0, Error::<T>::InvalidSubnetNetFlowK);
+        SubnetNetFlowK::<T>::put(value);
+        Self::deposit_event(Event::SetSubnetNetFlowK(value));
         Ok(())
     }
 

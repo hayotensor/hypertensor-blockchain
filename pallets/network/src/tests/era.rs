@@ -1,6 +1,6 @@
 use super::mock::*;
 use crate::tests::test_utils::{
-    insert_overwatch_node_v2, insert_subnet, make_commit, manual_insert_validator,
+    account, insert_overwatch_node, insert_subnet, make_commit, manual_insert_validator,
     queue_overwatch_settlement, set_overwatch_epoch, set_overwatch_node_stake, test_percent,
 };
 use crate::{
@@ -10,14 +10,13 @@ use crate::{
     InConsensusSubnetReputationFactor, LastFinalizedOverwatchEpoch, LatestEffectiveOverwatchSignal,
     LatestFinalizedOverwatchSignalInputs, NotInConsensusSubnetReputationFactor, OverwatchCommit,
     OverwatchCommitCutoffPercent, OverwatchCommits, OverwatchEpochLengthMultiplier,
-    OverwatchEpochSettlementSnapshots, OverwatchEpochStartBlock, OverwatchNodeWeights,
-    OverwatchReveal, OverwatchReveals, OverwatchSubnetWeights, PendingOverwatchSettlement,
-    SubnetElectedValidator, SubnetNodeElectionSlots,
-    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeValidatorId,
-    SubnetReputationFactorSchedules, SubnetReputationFactors, SubnetSlot, SubnetState,
+    OverwatchEpochSnapshots, OverwatchEpochStartBlock, OverwatchNodeWeights, OverwatchReveal,
+    OverwatchReveals, OverwatchSubnetWeights, PendingOverwatchSettlement, SubnetElectedValidator,
+    SubnetNodeElectionSlots, SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeValidatorId,
+    SubnetReputationFactors, SubnetReputationFactorsConfig, SubnetSlot, SubnetState,
     NETWORK_OVERWATCH_SETTLEMENT_SLOT, NETWORK_SUBNET_EMISSION_SLOT,
 };
-use frame_support::{assert_ok, traits::OnInitialize};
+use frame_support::{assert_noop, assert_ok, traits::OnInitialize};
 
 #[test]
 fn test_get_current_subnet_epoch_as_u32() {
@@ -98,11 +97,13 @@ fn validator_election_snapshots_policy_against_later_governance_changes() {
         let elected_subnet_reputation_decrease = Network::percent_div(11, 100);
         let elected_min_weight_threshold = Network::percent_div(12, 100);
 
+        super::test_utils::ensure_test_subnet(subnet_id);
+
         SubnetNodeElectionSlots::<Test>::insert(subnet_id, vec![subnet_node_id]);
         SubnetNodeValidatorId::<Test>::insert(subnet_id, subnet_node_id, validator_id);
         BaseSlashPercentage::<Test>::put(elected_slash_percentage);
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            schedule.current = elected_reputation_factors;
+        SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+            *schedule = elected_reputation_factors;
         });
         InConsensusSubnetReputationFactor::<Test>::put(elected_subnet_reputation_increase);
         NotInConsensusSubnetReputationFactor::<Test>::put(elected_subnet_reputation_decrease);
@@ -111,10 +112,10 @@ fn validator_election_snapshots_policy_against_later_governance_changes() {
             elected_min_weight_threshold,
         );
 
-        Network::elect_validator(subnet_id, subnet_epoch, 0);
+        Network::elect_validator(subnet_id, subnet_epoch);
         BaseSlashPercentage::<Test>::put(Network::percent_div(9, 100));
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            schedule.current = SubnetReputationFactors {
+        SubnetReputationFactorsConfig::<Test>::mutate(subnet_id, |schedule| {
+            *schedule = SubnetReputationFactors {
                 absent_decrease: Network::percent_div(21, 100),
                 included_increase: Network::percent_div(22, 100),
                 below_min_weight_decrease: Network::percent_div(23, 100),
@@ -155,6 +156,148 @@ fn validator_election_snapshots_policy_against_later_governance_changes() {
 }
 
 #[test]
+fn owner_configuration_changes_apply_at_the_next_election_without_rewriting_rounds() {
+    use crate::{
+        ConsensusValidatorNodeCountDecay, ConsensusValidatorStakeWeightPower,
+        MinMinSubnetNodeReputation, MinSubnetNodeReputation, ProbationRounds, QueueImmunityEpochs,
+        SubnetDelegateStakeRewardsPercentage, SubnetDelegateStakeRewardsUpdatePeriod, SubnetOwner,
+        SubnetReputationFactorUpdates,
+    };
+
+    // Cover an update in the election block (after on_initialize) and just before the next slot.
+    for offset in [0, EpochLength::get() - 1] {
+        new_test_ext().execute_with(|| {
+            let subnet_id = 1;
+            let node_id = 10;
+            let slot = 3;
+            let epoch =
+                SubnetDelegateStakeRewardsUpdatePeriod::<Test>::get() / EpochLength::get() + 2;
+            let start = slot + epoch * EpochLength::get();
+            let owner = account(1);
+            super::test_utils::ensure_test_subnet(subnet_id);
+            SubnetSlot::<Test>::insert(subnet_id, slot);
+            SubnetOwner::<Test>::insert(subnet_id, &owner);
+            SubnetNodeElectionSlots::<Test>::insert(subnet_id, vec![node_id]);
+            SubnetNodeValidatorId::<Test>::insert(subnet_id, node_id, 20);
+            System::set_block_number(start);
+            Network::elect_validator(subnet_id, epoch);
+            let original = SubnetElectedValidator::<Test>::get(subnet_id, epoch).unwrap();
+            let original_weights =
+                crate::SubnetConsensusAttestorWeights::<Test>::get(subnet_id, epoch);
+            System::set_block_number(start + offset);
+
+            let mut expected = original.policy.clone();
+            expected.min_subnet_node_reputation = MinMinSubnetNodeReputation::<Test>::get();
+            expected.min_weight_decrease_reputation_threshold = 1;
+            expected.probation_rounds += 1;
+            expected.queue_immunity_epochs += 1;
+            expected.subnet_delegate_stake_rewards_percentage += 1;
+            expected.consensus_validator_node_count_decay = test_percent(1, 2);
+            expected.consensus_validator_stake_weight_power = test_percent(1, 2);
+            expected.reputation_factors.absent_decrease = test_percent(1, 5);
+
+            assert_ok!(Network::owner_update_min_subnet_node_reputation(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.min_subnet_node_reputation
+            ));
+            assert_ok!(
+                Network::owner_update_subnet_node_min_weight_decrease_reputation_threshold(
+                    RuntimeOrigin::signed(owner.clone()),
+                    subnet_id,
+                    expected.min_weight_decrease_reputation_threshold
+                )
+            );
+            assert_ok!(Network::owner_update_probation_rounds(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.probation_rounds
+            ));
+            assert_ok!(Network::owner_update_queue_immunity_epochs(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.queue_immunity_epochs
+            ));
+            assert_ok!(Network::owner_update_delegate_stake_percentage(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.subnet_delegate_stake_rewards_percentage
+            ));
+            assert_ok!(Network::owner_update_consensus_validator_node_count_decay(
+                RuntimeOrigin::signed(owner.clone()),
+                subnet_id,
+                expected.consensus_validator_node_count_decay
+            ));
+            assert_ok!(
+                Network::owner_update_consensus_validator_stake_weight_power(
+                    RuntimeOrigin::signed(owner.clone()),
+                    subnet_id,
+                    expected.consensus_validator_stake_weight_power
+                )
+            );
+            assert_ok!(Network::owner_update_reputation_factors(
+                RuntimeOrigin::signed(owner),
+                subnet_id,
+                SubnetReputationFactorUpdates {
+                    absent_decrease: Some(expected.reputation_factors.absent_decrease),
+                    ..Default::default()
+                }
+            ));
+
+            assert_eq!(
+                MinSubnetNodeReputation::<Test>::get(subnet_id),
+                expected.min_subnet_node_reputation
+            );
+            assert_eq!(
+                ProbationRounds::<Test>::get(subnet_id),
+                expected.probation_rounds
+            );
+            assert_eq!(
+                QueueImmunityEpochs::<Test>::get(subnet_id),
+                expected.queue_immunity_epochs
+            );
+            assert_eq!(
+                SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
+                expected.subnet_delegate_stake_rewards_percentage
+            );
+            assert_eq!(
+                ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id),
+                expected.consensus_validator_node_count_decay
+            );
+            assert_eq!(
+                ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
+                expected.consensus_validator_stake_weight_power
+            );
+            assert_eq!(Network::consensus_policy_snapshot(subnet_id), expected);
+            assert_eq!(
+                SubnetElectedValidator::<Test>::get(subnet_id, epoch),
+                Some(original.clone())
+            );
+            assert_eq!(
+                crate::SubnetConsensusAttestorWeights::<Test>::get(subnet_id, epoch),
+                original_weights
+            );
+
+            // Complete the old round and elect its immediate successor; no extra epoch or idle
+            // processing is needed to activate the owner configuration.
+            Network::finalize_consensus_round(subnet_id, epoch);
+            System::set_block_number(start + EpochLength::get());
+            Network::elect_validator(subnet_id, epoch + 1);
+            assert_eq!(
+                SubnetElectedValidator::<Test>::get(subnet_id, epoch + 1)
+                    .unwrap()
+                    .policy,
+                expected
+            );
+            assert_eq!(
+                SubnetElectedValidator::<Test>::get(subnet_id, epoch),
+                Some(original)
+            );
+        });
+    }
+}
+
+#[test]
 fn validator_election_snapshots_collective_identity_attestation_percentage() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
@@ -163,16 +306,18 @@ fn validator_election_snapshots_collective_identity_attestation_percentage() {
         let old_value = Network::percent_div(1, 2);
         let pending_value = Network::percent_div(3, 4);
 
+        super::test_utils::ensure_test_subnet(subnet_id);
+
         SubnetNodeElectionSlots::<Test>::insert(subnet_id, vec![subnet_node_id]);
         SubnetNodeValidatorId::<Test>::insert(subnet_id, subnet_node_id, validator_id);
         ConsensusValidatorIdentityAttestationPercentage::<Test>::put(old_value);
 
-        Network::elect_validator(subnet_id, 3, 0);
+        Network::elect_validator(subnet_id, 3);
         ConsensusValidatorIdentityAttestationPercentage::<Test>::put(pending_value);
         // A subnet may have only one unsettled consensus round. Complete the prior round's
         // lifecycle before electing its successor, as production does during epoch settlement.
-        let _ = Network::finalize_consensus_round_slash_liability(subnet_id, 3);
-        Network::elect_validator(subnet_id, 4, EpochLength::get());
+        let _ = Network::finalize_consensus_round(subnet_id, 3);
+        Network::elect_validator(subnet_id, 4);
 
         assert_eq!(
             SubnetElectedValidator::<Test>::get(subnet_id, 3)
@@ -311,6 +456,7 @@ fn test_delayed_overwatch_boundary_realigns_before_settlement() {
         OverwatchEpochLengthMultiplier::<Test>::put(1);
         ActiveOverwatchEpochLengthMultiplier::<Test>::put(1);
         CurrentOverwatchEpoch::<Test>::put(3);
+        super::test_utils::snapshot_overwatch_epoch();
         OverwatchEpochStartBlock::<Test>::put(epoch_start);
 
         // A delayed boundary is intentionally one block after a general epoch boundary. It must
@@ -367,7 +513,7 @@ fn test_overwatch_settlement_waits_for_reserved_slot_one() {
 }
 
 #[test]
-fn partial_reveal_close_snapshots_only_revealed_records_and_participants() {
+fn rejected_partial_reveal_close_preserves_opening_cohort_without_records() {
     new_test_ext().execute_with(|| {
         OverwatchEpochLengthMultiplier::<Test>::put(1);
         ActiveOverwatchEpochLengthMultiplier::<Test>::put(1);
@@ -381,11 +527,12 @@ fn partial_reveal_close_snapshots_only_revealed_records_and_participants() {
 
         manual_insert_validator(1, 101, 201);
         manual_insert_validator(2, 102, 202);
-        let revealing_node_id = insert_overwatch_node_v2(1);
-        let commit_only_node_id = insert_overwatch_node_v2(2);
+        let revealing_node_id = insert_overwatch_node(1, None);
+        let commit_only_node_id = insert_overwatch_node(2, None);
         set_overwatch_node_stake(revealing_node_id, 100);
         set_overwatch_node_stake(commit_only_node_id, 200);
 
+        super::test_utils::snapshot_overwatch_epoch();
         let revealed_weight = test_percent(3, 5);
         let revealed_salt = b"partial-reveal".to_vec();
         let unrevealed_salt = b"unrevealed-subnet".to_vec();
@@ -395,11 +542,23 @@ fn partial_reveal_close_snapshots_only_revealed_records_and_participants() {
             vec![
                 OverwatchCommit {
                     subnet_id: revealed_subnet_id,
-                    weight: make_commit(revealed_weight, revealed_salt.clone()),
+                    weight: make_commit(
+                        revealing_node_id,
+                        revealed_subnet_id,
+                        epoch,
+                        revealed_weight,
+                        revealed_salt.clone(),
+                    ),
                 },
                 OverwatchCommit {
                     subnet_id: commit_only_subnet_id,
-                    weight: make_commit(test_percent(1, 4), unrevealed_salt),
+                    weight: make_commit(
+                        revealing_node_id,
+                        commit_only_subnet_id,
+                        epoch,
+                        test_percent(1, 4),
+                        unrevealed_salt,
+                    ),
                 },
             ],
         ));
@@ -407,19 +566,28 @@ fn partial_reveal_close_snapshots_only_revealed_records_and_participants() {
             commit_only_node_id,
             vec![OverwatchCommit {
                 subnet_id: revealed_subnet_id,
-                weight: make_commit(test_percent(1, 2), commit_only_salt),
+                weight: make_commit(
+                    commit_only_node_id,
+                    revealed_subnet_id,
+                    epoch,
+                    test_percent(1, 2),
+                    commit_only_salt,
+                ),
             }],
         ));
-        assert_ok!(Network::perform_reveal_overwatch_subnet_weights(
-            revealing_node_id,
-            vec![OverwatchReveal {
-                subnet_id: revealed_subnet_id,
-                weight: revealed_weight,
-                salt: revealed_salt.try_into().unwrap(),
-            }],
-        ));
+        assert_noop!(
+            Network::perform_reveal_overwatch_subnet_weights(
+                revealing_node_id,
+                vec![OverwatchReveal {
+                    subnet_id: revealed_subnet_id,
+                    weight: revealed_weight,
+                    salt: revealed_salt.try_into().unwrap(),
+                }],
+            ),
+            crate::Error::<Test>::RevealSetMismatch
+        );
 
-        assert_eq!(ActiveOverwatchRevealStats::<Test>::get().records, 1);
+        assert_eq!(ActiveOverwatchRevealStats::<Test>::get().records, 0);
         let close_block = OverwatchEpochStartBlock::<Test>::get() + EpochLength::get();
         System::set_block_number(close_block);
         Network::advance_overwatch_epoch(close_block);
@@ -427,19 +595,22 @@ fn partial_reveal_close_snapshots_only_revealed_records_and_participants() {
         let pending = PendingOverwatchSettlement::<Test>::get()
             .expect("a successful close must publish a pending settlement");
         assert_eq!(pending.epoch, epoch);
-        assert_eq!(pending.reveal_records, 1);
-        let snapshot = OverwatchEpochSettlementSnapshots::<Test>::get(epoch)
-            .expect("a successful close must publish its participant snapshot");
-        assert_eq!(snapshot.nodes.len(), 1);
+        assert_eq!(pending.reveal_records, 0);
+        let snapshot = OverwatchEpochSnapshots::<Test>::get(epoch)
+            .expect("a successful close must retain its opening snapshot");
+        assert_eq!(snapshot.nodes.len(), 2);
         assert_eq!(snapshot.nodes.get(&revealing_node_id).unwrap().stake, 100);
-        assert!(!snapshot.nodes.contains_key(&commit_only_node_id));
+        assert!(snapshot.nodes.contains_key(&commit_only_node_id));
         assert!(OverwatchCommits::<Test>::get(epoch, revealing_node_id).is_empty());
         assert!(OverwatchCommits::<Test>::get(epoch, commit_only_node_id).is_empty());
         assert_eq!(
             OverwatchReveals::<Test>::get(epoch, revealing_node_id).get(&revealed_subnet_id),
-            Some(&revealed_weight)
+            None
         );
         assert!(OverwatchReveals::<Test>::get(epoch, commit_only_node_id).is_empty());
+        assert!(crate::OverwatchEpochRevealEligibility::<Test>::get(epoch)
+            .unwrap()
+            .is_empty());
         assert_eq!(ActiveOverwatchRevealStats::<Test>::get().records, 0);
 
         Network::calculate_overwatch_rewards();
@@ -448,7 +619,7 @@ fn partial_reveal_close_snapshots_only_revealed_records_and_participants() {
         assert_eq!(LastFinalizedOverwatchEpoch::<Test>::get(), Some(epoch));
         assert_eq!(
             OverwatchSubnetWeights::<Test>::get(epoch, revealed_subnet_id),
-            Some(revealed_weight)
+            None
         );
         assert_eq!(
             OverwatchSubnetWeights::<Test>::get(epoch, commit_only_subnet_id),
@@ -456,7 +627,7 @@ fn partial_reveal_close_snapshots_only_revealed_records_and_participants() {
         );
         assert_eq!(
             OverwatchNodeWeights::<Test>::get(epoch, revealing_node_id),
-            Some(Network::percentage_factor_as_u128())
+            None
         );
         assert_eq!(
             OverwatchNodeWeights::<Test>::get(epoch, commit_only_node_id),
@@ -467,23 +638,18 @@ fn partial_reveal_close_snapshots_only_revealed_records_and_participants() {
         let retained = LatestFinalizedOverwatchSignalInputs::<Test>::get()
             .expect("finalization must retain the latest reproducible inputs");
         assert_eq!(retained.source_epoch, epoch);
-        assert_eq!(retained.nodes.len(), 1);
-        assert_eq!(
-            retained
-                .nodes
-                .get(&revealing_node_id)
-                .unwrap()
-                .reveals
-                .get(&revealed_subnet_id),
-            Some(&revealed_weight)
-        );
-        assert!(!retained.nodes.contains_key(&commit_only_node_id));
+        assert!(retained.nodes.is_empty());
         let effective = LatestEffectiveOverwatchSignal::<Test>::get().unwrap();
         assert!(effective.valid);
         assert_eq!(effective.source_epoch, epoch);
+        assert!(effective.subnet_weights.is_empty());
         assert_eq!(
-            effective.subnet_weights.get(&revealed_subnet_id),
-            Some(&revealed_weight)
+            crate::OverwatchNodeStakeBalance::<Test>::get(revealing_node_id),
+            100
+        );
+        assert_eq!(
+            crate::OverwatchNodeStakeBalance::<Test>::get(commit_only_node_id),
+            200
         );
     });
 }
@@ -499,16 +665,17 @@ fn pending_settlement_blocks_rollover_without_consuming_active_round_state() {
         let subnet_id = 1;
         insert_subnet(subnet_id, SubnetState::Active, 0);
         manual_insert_validator(1, 101, 201);
-        let node_id = insert_overwatch_node_v2(1);
+        let node_id = insert_overwatch_node(1, None);
         set_overwatch_node_stake(node_id, 100);
 
         let weight = test_percent(2, 5);
         let salt = b"retryable-rollover".to_vec();
+        super::test_utils::snapshot_overwatch_epoch();
         assert_ok!(Network::perform_commit_overwatch_subnet_weights(
             node_id,
             vec![OverwatchCommit {
                 subnet_id,
-                weight: make_commit(weight, salt.clone()),
+                weight: make_commit(node_id, subnet_id, active_epoch, weight, salt.clone(),),
             }],
         ));
         assert_ok!(Network::perform_reveal_overwatch_subnet_weights(
@@ -522,6 +689,7 @@ fn pending_settlement_blocks_rollover_without_consuming_active_round_state() {
 
         queue_overwatch_settlement(active_epoch - 1);
         let pending_before = PendingOverwatchSettlement::<Test>::get().unwrap();
+        let opening_before = OverwatchEpochSnapshots::<Test>::get(active_epoch);
         let commits_before = OverwatchCommits::<Test>::get(active_epoch, node_id);
         let reveals_before = OverwatchReveals::<Test>::get(active_epoch, node_id);
         let stats_before = ActiveOverwatchRevealStats::<Test>::get();
@@ -546,9 +714,10 @@ fn pending_settlement_blocks_rollover_without_consuming_active_round_state() {
             reveals_before
         );
         assert_eq!(ActiveOverwatchRevealStats::<Test>::get(), stats_before);
-        assert!(!OverwatchEpochSettlementSnapshots::<Test>::contains_key(
-            active_epoch
-        ));
+        assert_eq!(
+            OverwatchEpochSnapshots::<Test>::get(active_epoch),
+            opening_before
+        );
 
         // Once the older settlement is consumed, retrying the exact same boundary closes the
         // untouched active round and preserves its reveal for finalization.
@@ -590,6 +759,7 @@ fn test_global_pause_freezes_overwatch_round_before_unpause_edge() {
         OverwatchEpochLengthMultiplier::<Test>::put(1);
         ActiveOverwatchEpochLengthMultiplier::<Test>::put(1);
         CurrentOverwatchEpoch::<Test>::put(3);
+        super::test_utils::snapshot_overwatch_epoch();
         OverwatchEpochStartBlock::<Test>::put(0);
 
         // Pause in the reveal period.

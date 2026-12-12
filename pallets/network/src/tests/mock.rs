@@ -15,7 +15,6 @@
 
 use crate as pallet_network;
 use crate::*;
-use fp_account::EthereumSignature;
 use frame_support::weights::constants::WEIGHT_REF_TIME_PER_MILLIS;
 use frame_support::{
     derive_impl, parameter_types,
@@ -31,6 +30,7 @@ pub use frame_system::{EnsureRoot, EnsureRootWithSuccess};
 use sp_core::{ConstU128, ConstU32, ConstU64, H256, U256};
 use sp_runtime::traits::{AccountIdLookup, BlakeTwo256, IdentifyAccount, IdentityLookup, Verify};
 use sp_runtime::BuildStorage;
+use sp_runtime::MultiSignature;
 use sp_runtime::Perbill;
 use sp_runtime::Permill;
 
@@ -41,7 +41,9 @@ frame_support::construct_runtime!(
     pub enum Test
     {
     System: system,
-    InsecureRandomnessCollectiveFlip: pallet_insecure_randomness_collective_flip,
+    Timestamp: pallet_timestamp,
+    Babe: pallet_babe,
+    BabeRandomness: pallet_randomness,
     Balances: pallet_balances,
     Network: pallet_network,
     Collective: pallet_collective::<Instance1>,
@@ -98,9 +100,11 @@ parameter_types! {
 parameter_types! {
   pub const BlockHashCount: BlockNumber = 250;
   pub const SS58Prefix: u8 = 42;
+  pub static TestDbWeight: frame_support::weights::RuntimeDbWeight =
+      frame_support::weights::RuntimeDbWeight { read: 0, write: 0 };
 }
 
-pub type Signature = EthereumSignature;
+pub type Signature = MultiSignature;
 
 pub type AccountPublic = <Signature as Verify>::Signer;
 
@@ -114,7 +118,26 @@ pub type Balance = u128;
 
 pub const EXISTENTIAL_DEPOSIT: u128 = 500;
 
-impl pallet_insecure_randomness_collective_flip::Config for Test {}
+impl pallet_timestamp::Config for Test {
+    type Moment = u64;
+    type OnTimestampSet = Babe;
+    type MinimumPeriod = ConstU64<{ SLOT_DURATION / 2 }>;
+    type WeightInfo = ();
+}
+
+impl pallet_babe::Config for Test {
+    type EpochDuration = ConstU64<20>;
+    type ExpectedBlockTime = ConstU64<MILLISECS_PER_BLOCK>;
+    type EpochChangeTrigger = pallet_babe::SameAuthoritiesForever;
+    type DisabledValidators = ();
+    type WeightInfo = ();
+    type MaxAuthorities = ConstU32<32>;
+    type MaxNominators = ConstU32<256>;
+    type KeyOwnerProof = sp_session::MembershipProof;
+    type EquivocationReportSystem = ();
+}
+
+impl pallet_randomness::Config for Test {}
 
 #[derive_impl(pallet_balances::config_preludes::TestDefaultConfig)]
 impl pallet_balances::Config for Test {
@@ -129,7 +152,7 @@ impl frame_system::Config for Test {
     type BlockWeights = BlockWeights;
     type BlockLength = ();
     type Block = Block;
-    type DbWeight = ();
+    type DbWeight = TestDbWeight;
     type RuntimeOrigin = RuntimeOrigin;
     type RuntimeCall = RuntimeCall;
     type Nonce = u32;
@@ -205,6 +228,8 @@ impl pallet_treasury::Config for Test {
 // This ensures users can not arbitrage subnet rewards on slots
 parameter_types! {
     pub const EpochLength: u32 = EPOCH_LENGTH; // Testnet 600 blocks per erpoch / 69 mins per epoch, Local 10
+    // Mutable only in tests to exercise zero-epoch checkpoint recovery.
+    pub static NetworkEpochLength: u32 = EPOCH_LENGTH;
     pub const EpochsPerYear: u32 = EPOCHS_PER_YEAR; // Testnet 600 blocks per erpoch / 69 mins per epoch, Local 10
     pub const NetworkPalletId: PalletId = PalletId(*b"/network");
     pub const OverwatchEpochEmissions: u128 = OVERWATCH_EPOCH_EMISSIONS;
@@ -225,7 +250,7 @@ parameter_types! {
     pub const NetworkMaxRegisteredNodesUpperBound: u32 = 64;
     pub const NetworkMaxUnbondingsUpperBound: u32 = 256;
     pub const NetworkMaxSwapCallsPerBlockUpperBound: u32 = 1_000;
-    pub const NetworkMaxEmergencySubnetNodesUpperBound: u32 = 64;
+
     pub const DesignatedEpochSlots: u32 = crate::NETWORK_DESIGNATED_EPOCH_SLOTS;
     pub const NetworkMaxVectorLength: u32 = 1024;
     pub const NetworkMaxUrlLength: u32 = 1024;
@@ -233,6 +258,7 @@ parameter_types! {
     pub const NetworkValidatorArgsLimit: u32 = 4096;
     pub const NetworkMaxOverwatchRevealSaltLength: u32 = 64;
     pub const NetworkMaxSwapQueueLength: u32 = 1000;
+    pub const ConsensusOperationRetryPeriod: BlockNumber = 7 * DAYS;
 }
 
 impl Config for Test {
@@ -243,11 +269,12 @@ impl Config for Test {
         pallet_collective::EnsureProportionAtLeast<AccountId, CouncilCollective, 2, 3>;
     type SuperMajorityCollectiveOrigin =
         pallet_collective::EnsureProportionAtLeast<AccountId, CouncilCollective, 4, 5>;
-    type EpochLength = EpochLength;
+    type EpochLength = NetworkEpochLength;
+    type ConsensusOperationRetryPeriod = ConsensusOperationRetryPeriod;
     type EpochsPerYear = EpochsPerYear;
     type InitialTxRateLimit = ConstU32<0>;
-    type InitialMinSubnetDelegateStakeBalance = ConstU128<100_000_000_000_000_000_000>;
-    type Randomness = InsecureRandomnessCollectiveFlip;
+    type Economics = TestEconomics;
+    type Randomness = BabeRandomness;
     type PalletId = NetworkPalletId;
     type TreasuryAccount = TreasuryAccount;
     type OverwatchEpochEmissions = OverwatchEpochEmissions;
@@ -266,7 +293,7 @@ impl Config for Test {
     type MaxRegisteredNodesUpperBound = NetworkMaxRegisteredNodesUpperBound;
     type MaxUnbondingsUpperBound = NetworkMaxUnbondingsUpperBound;
     type MaxSwapCallsPerBlockUpperBound = NetworkMaxSwapCallsPerBlockUpperBound;
-    type MaxEmergencySubnetNodesUpperBound = NetworkMaxEmergencySubnetNodesUpperBound;
+
     type DesignatedEpochSlots = DesignatedEpochSlots;
     type MaxVectorLength = NetworkMaxVectorLength;
     type MaxUrlLength = NetworkMaxUrlLength;
@@ -277,10 +304,18 @@ impl Config for Test {
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {
-    frame_system::GenesisConfig::<Test>::default()
+    let mut storage = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
-        .unwrap()
-        .into()
+        .unwrap();
+    crate::GenesisConfig::<Test>::default()
+        .assimilate_storage(&mut storage)
+        .unwrap();
+    // Tests queue small swap principals; the runtime floor is tested in staking_queue.
+    storage.top.insert(
+        crate::MinQueuedSwapBalance::<Test>::hashed_key().to_vec(),
+        1u128.encode(),
+    );
+    storage.into()
 }
 
 pub(crate) fn network_events() -> Vec<crate::Event<Test>> {
@@ -295,4 +330,24 @@ pub(crate) fn network_events() -> Vec<crate::Event<Test>> {
             }
         })
         .collect()
+}
+
+parameter_types! {
+    pub const TestEconomics: crate::NetworkEconomics = crate::NetworkEconomics {
+        initial_annual_emissions: 100_000 * 1_000_000_000_000_000_000,
+        terminal_annual_emissions: 75_000 * 1_000_000_000_000_000_000,
+        annual_retention_percent: 90,
+        foundation_share_percent: 5,
+        subnet_min_stake: 100 * 1_000_000_000_000_000_000,
+        max_stake: 1000 * 1_000_000_000_000_000_000,
+        max_subnet_min_stake: 250 * 1_000_000_000_000_000_000,
+        min_subnet_delegate_stake: 100 * 1_000_000_000_000_000_000,
+        overwatch_min_stake: 100 * 1_000_000_000_000_000_000,
+        base_validator_reward: 1_000_000_000_000_000_000,
+        max_slash: 1_000_000_000_000_000_000,
+        base_node_burn: 10_000_000_000_000,
+        validator_registration_burn: 1_000_000_000_000_000_000,
+        initial_registration_cost: 1_000_000_000_000_000_000,
+        min_registration_cost: 100_000_000_000_000_000,
+    };
 }

@@ -22,11 +22,14 @@
 #![cfg(feature = "runtime-benchmarks")]
 use super::*;
 
-use crate::utilities::multiaddr::{encode_varint, Multiaddr, DNS4, IP4, P2P, TCP};
+mod capacity;
+mod pending_operations;
+mod promotions;
+
+use crate::utilities::multiaddr::{encode_varint, DNS4, IP4, P2P, TCP};
 #[allow(unused)]
 use crate::Pallet as Network;
 use crate::*;
-use fp_account::AccountId20;
 use frame_benchmarking::v2::*;
 use frame_support::{
     assert_noop, assert_ok,
@@ -38,10 +41,10 @@ use frame_support::{
 use frame_system::{limits::BlockWeights, pallet_prelude::BlockNumberFor, RawOrigin};
 pub use pallet::*;
 use pallet_collective::{Instance1, Members};
-use pallet_evm::{AddressMapping, IdentityAddressMapping};
 use pallet_treasury::Pallet as Treasury;
 use scale_info::prelude::{format, vec};
-use sp_core::{blake2_128, keccak_256, OpaquePeerId as PeerId, H160};
+use sp_core::OpaquePeerId as PeerId;
+use sp_io::hashing::blake2_128;
 use sp_runtime::{
     traits::{Hash, Header},
     SaturatedConversion, Vec,
@@ -114,11 +117,11 @@ fn funded_account<T: Config>(name: &'static str, index: u32) -> T::AccountId {
 
 fn funded_initializer<T: Config>(name: &'static str, index: u32) -> T::AccountId {
     let caller: T::AccountId = account(name, index, SEED);
-    // Give the account half of the maximum value of the `Balance` type.
-    // Otherwise some transfers will fail with an overflow error.
+    // Registration must leave the initializer account alive in the real runtime.
     let block_number = get_current_block_as_u32::<T>();
     let cost = Network::<T>::get_current_registration_cost(block_number)
-        .saturating_add(BENCHMARK_REGISTRATION_COST_BUFFER);
+        .saturating_add(BENCHMARK_REGISTRATION_COST_BUFFER)
+        .saturating_add(T::Currency::minimum_balance().saturated_into::<u128>());
     let alice = get_alice::<T>();
     assert_ok!(T::Currency::transfer(
         &alice, // alice
@@ -154,6 +157,7 @@ fn ensure_validator<T: Config>(validator_id: u32) -> (T::AccountId, T::AccountId
         let coldkey = validator_coldkey::<T>(id);
         let hotkey = validator_hotkey::<T>(id);
 
+        fund_validator_registration::<T>(&coldkey);
         assert_ok!(Network::<T>::register_validator(
             RawOrigin::Signed(coldkey.clone()).into(),
             hotkey.clone(),
@@ -193,7 +197,7 @@ fn prime_near_full_swap_queue<T: Config>() {
     let queued_items = max_queue_len
         .checked_sub(1)
         .expect("swap queue benchmark requires a non-zero queue bound");
-    let queued_at_block = get_current_block_as_u32::<T>();
+    let queued_at_running_block = Network::<T>::running_block_at(get_current_block_as_u32::<T>());
     let account_id = get_account::<T>("near_full_swap_queue_account", 0);
     let mut queue: SwapQueueIds<T> = BoundedVec::new();
 
@@ -208,9 +212,9 @@ fn prime_near_full_swap_queue<T: Config>() {
                     to_subnet_id: u32::MAX,
                     balance: 1,
                     min_shares_out: 1,
-                    execute_before_block: u32::MAX,
+                    execute_before_running_block: u32::MAX,
                 },
-                queued_at_block,
+                queued_at_running_block,
                 execute_after_blocks: T::EpochLength::get(),
             },
         );
@@ -230,6 +234,15 @@ fn prime_near_full_swap_queue<T: Config>() {
 
 fn fund_account<T: Config>(account: &T::AccountId, amount: u128) {
     T::Currency::deposit_creating(account, amount.try_into().ok().expect("REASON"));
+}
+
+fn fund_validator_registration<T: Config>(coldkey: &T::AccountId) {
+    let minimum_balance: u128 = T::Currency::minimum_balance().saturated_into();
+    let funding = T::Economics::get()
+        .validator_registration_burn
+        .checked_add(minimum_balance)
+        .expect("registration funding fits in u128");
+    fund_account::<T>(coldkey, funding);
 }
 
 /// Fill one account's unbonding ledger to the configured protocol bound while retaining the
@@ -519,19 +532,25 @@ fn build_activated_subnet<T: Config>(
             register_benchmark_subnet_node::<T>(subnet_id, validator_id, _n, amount, None);
 
         let subnet_node_data = SubnetNodesData::<T>::try_get(subnet_id, subnet_node_id).unwrap();
+        let subnet_node_data_metadata =
+            crate::SubnetNodeMetadata::<T>::get(subnet_id, subnet_node_id).unwrap_or_default();
         assert_eq!(subnet_node_data.validator_id, validator_id);
 
         assert_eq!(
-            subnet_node_data.peer_info.as_ref().unwrap().peer_id,
+            subnet_node_data_metadata
+                .peer_info
+                .as_ref()
+                .unwrap()
+                .peer_id,
             peer_info.peer_id.clone()
         );
 
-        // --- Is ``Validator`` if registered before subnet activation
+        // --- Bootstrap nodes are Active before subnet activation
         assert_eq!(
             subnet_node_data.classification.node_class,
-            SubnetNodeClass::Validator
+            SubnetNodeClass::Active
         );
-        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Validator, subnet_epoch));
+        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Active, subnet_epoch));
 
         let peer_subnet_node_account =
             PeerIdSubnetNodeId::<T>::get(subnet_id, peer_info.peer_id.clone());
@@ -555,26 +574,27 @@ fn build_activated_subnet<T: Config>(
             .contains(&subnet_node_id))
     }
 
-    let active_nodes = TotalActiveSubnetNodes::<T>::get(subnet_id);
-    assert_eq!(active_nodes, initial_end - start);
+    let admitted_nodes = TotalAdmittedSubnetNodes::<T>::get(subnet_id);
+    assert_eq!(admitted_nodes, initial_end - start);
 
     let slot_list = SubnetNodeElectionSlots::<T>::get(subnet_id);
-    assert_eq!(slot_list.len(), active_nodes as usize);
+    assert_eq!(slot_list.len(), admitted_nodes as usize);
 
     let total_subnet_stake = TotalSubnetStake::<T>::get(subnet_id);
     assert_eq!(total_subnet_stake, amount_staked);
 
-    // Use an unfunded destination because the transfer below creates the account. Minting funds
-    // after calculating this issuance-based minimum would leave the pool just below that minimum.
+    // Use an unfunded destination because the transfer below creates the account.
     let delegate_staker_account: T::AccountId = get_account::<T>("delegate_staker", 1);
-    let min_subnet_delegate_stake = Network::<T>::get_min_subnet_delegate_stake_balance(subnet_id)
+    let min_subnet_delegate_stake = MinSubnetDelegateStakeBalance::<T>::get()
         + (1000e+18 as u128 * subnets.saturating_add(1) as u128);
     // --- Add the minimum required delegate stake balance to activate the subnet
 
     assert_ok!(T::Currency::transfer(
         &alice, // alice
         &delegate_staker_account.clone(),
-        (min_subnet_delegate_stake + 500)
+        min_subnet_delegate_stake
+            .saturating_add(T::Currency::minimum_balance().saturated_into::<u128>())
+            .saturating_add(500)
             .try_into()
             .ok()
             .expect("REASON"),
@@ -615,9 +635,9 @@ fn build_activated_subnet<T: Config>(
             register_benchmark_subnet_node::<T>(subnet_id, validator_id, node_index, amount, None);
         amount_staked = amount_staked.saturating_add(amount);
 
-        let queued_node = RegisteredSubnetNodesData::<T>::get(subnet_id, subnet_node_id);
+        let queued_node = QueuedSubnetNodesData::<T>::get(subnet_id, subnet_node_id);
         let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-        assert!(Network::<T>::do_activate_subnet_node(
+        assert!(Network::<T>::do_admit_subnet_node(
             &mut WeightMeter::new(),
             subnet_id,
             SubnetState::Active,
@@ -628,19 +648,15 @@ fn build_activated_subnet<T: Config>(
         SubnetNodeQueue::<T>::mutate(subnet_id, |queue| {
             queue.retain(|node| node.id != subnet_node_id)
         });
-        assert!(Network::<T>::graduate_class(
+        assert!(Network::<T>::promote_probation_node_to_active(
             subnet_id,
             subnet_node_id,
             current_subnet_epoch,
-        ));
-        assert!(Network::<T>::graduate_to_validator_class(
-            subnet_id,
-            subnet_node_id,
-            current_subnet_epoch,
+            &Default::default(),
         ));
     }
 
-    assert_eq!(TotalActiveSubnetNodes::<T>::get(subnet_id), end - start);
+    assert_eq!(TotalAdmittedSubnetNodes::<T>::get(subnet_id), end - start);
     assert_eq!(TotalSubnetNodes::<T>::get(subnet_id), end - start);
     assert_eq!(
         SubnetNodeElectionSlots::<T>::get(subnet_id).len() as u32,
@@ -648,23 +664,6 @@ fn build_activated_subnet<T: Config>(
     );
     assert_eq!(SubnetNodeQueue::<T>::get(subnet_id).len(), 0);
     assert_eq!(TotalSubnetStake::<T>::get(subnet_id), amount_staked);
-}
-
-/// Move a benchmark to the first local subnet epoch in which an owner pause is valid.
-///
-/// Activation and unpause can occur on either side of the subnet's assigned slot, so deriving
-/// this from the current global epoch can leave the fixture one local epoch early. Advancing by
-/// whole chain epochs preserves the current slot phase while advancing the subnet epoch exactly.
-fn advance_to_subnet_pause_eligibility<T: Config>(subnet_id: u32) {
-    let subnet = SubnetsData::<T>::get(subnet_id).expect("benchmark subnet must exist");
-    let consensus_eligible_from_subnet_epoch = subnet
-        .consensus_eligible_from_subnet_epoch
-        .expect("benchmark subnet must be active");
-    let pause_epoch =
-        consensus_eligible_from_subnet_epoch.saturating_add(SubnetPauseCooldownEpochs::<T>::get());
-    let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-
-    increase_epochs::<T>(pause_epoch.saturating_sub(current_subnet_epoch));
 }
 
 fn build_registered_subnet<T: Config>(
@@ -726,19 +725,25 @@ fn build_registered_subnet<T: Config>(
             register_benchmark_subnet_node::<T>(subnet_id, validator_id, _n, amount, None);
 
         let subnet_node_data = SubnetNodesData::<T>::try_get(subnet_id, subnet_node_id).unwrap();
+        let subnet_node_data_metadata =
+            crate::SubnetNodeMetadata::<T>::get(subnet_id, subnet_node_id).unwrap_or_default();
         assert_eq!(subnet_node_data.validator_id, validator_id);
 
         assert_eq!(
-            subnet_node_data.peer_info.as_ref().unwrap().peer_id,
+            subnet_node_data_metadata
+                .peer_info
+                .as_ref()
+                .unwrap()
+                .peer_id,
             peer_info.peer_id.clone()
         );
 
-        // --- Is ``Validator`` if registered before subnet activation
+        // --- Bootstrap nodes are Active before subnet activation
         assert_eq!(
             subnet_node_data.classification.node_class,
-            SubnetNodeClass::Validator
+            SubnetNodeClass::Active
         );
-        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Validator, subnet_epoch));
+        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Active, subnet_epoch));
 
         let peer_subnet_node_account =
             PeerIdSubnetNodeId::<T>::get(subnet_id, peer_info.peer_id.clone());
@@ -762,17 +767,17 @@ fn build_registered_subnet<T: Config>(
             .contains(&subnet_node_id))
     }
 
-    let active_nodes = TotalActiveSubnetNodes::<T>::get(subnet_id);
-    assert_eq!(active_nodes, end - start);
+    let admitted_nodes = TotalAdmittedSubnetNodes::<T>::get(subnet_id);
+    assert_eq!(admitted_nodes, end - start);
 
     let slot_list = SubnetNodeElectionSlots::<T>::get(subnet_id);
-    assert_eq!(slot_list.len(), active_nodes as usize);
+    assert_eq!(slot_list.len(), admitted_nodes as usize);
 
     let total_subnet_stake = TotalSubnetStake::<T>::get(subnet_id);
     assert_eq!(total_subnet_stake, amount_staked);
 
-    let min_subnet_delegate_stake = Network::<T>::get_min_subnet_delegate_stake_balance(subnet_id)
-        + (1000e+18 as u128 * subnets as u128);
+    let min_subnet_delegate_stake =
+        MinSubnetDelegateStakeBalance::<T>::get() + (1000e+18 as u128 * subnets as u128);
     // --- Add the minimum required delegate stake balance to activate the subnet
 
     let delegate_staker_account: T::AccountId = funded_account::<T>("delegate_staker", 1);
@@ -803,7 +808,7 @@ fn build_registered_subnet<T: Config>(
     assert_eq!(subnet.state, SubnetState::Registered);
 }
 
-fn build_registered_subnet_nodes<T: Config>(
+fn build_queued_subnet_nodes<T: Config>(
     subnet_id: u32,
     start: u32,
     mut end: u32,
@@ -838,21 +843,27 @@ fn build_registered_subnet_nodes<T: Config>(
             register_benchmark_subnet_node::<T>(subnet_id, validator_id, _n, amount, None);
 
         let subnet_node_data =
-            RegisteredSubnetNodesData::<T>::try_get(subnet_id, subnet_node_id).unwrap();
+            QueuedSubnetNodesData::<T>::try_get(subnet_id, subnet_node_id).unwrap();
+        let subnet_node_data_metadata =
+            crate::SubnetNodeMetadata::<T>::get(subnet_id, subnet_node_id).unwrap_or_default();
         assert_eq!(subnet_node_data.validator_id, validator_id);
 
         assert_eq!(
-            subnet_node_data.peer_info.as_ref().unwrap().peer_id,
+            subnet_node_data_metadata
+                .peer_info
+                .as_ref()
+                .unwrap()
+                .peer_id,
             peer_info.peer_id.clone()
         );
 
-        // --- Is ``Validator`` if registered before subnet activation
+        // --- Newcomers remain Queued until admission
         assert_eq!(
             subnet_node_data.classification.node_class,
-            SubnetNodeClass::Registered
+            SubnetNodeClass::Queued
         );
         assert!(subnet_node_data
-            .has_classification(&SubnetNodeClass::Registered, subnet_epoch.saturating_add(1),));
+            .has_classification(&SubnetNodeClass::Queued, subnet_epoch.saturating_add(1),));
 
         let peer_subnet_node_account =
             PeerIdSubnetNodeId::<T>::get(subnet_id, peer_info.peer_id.clone());
@@ -904,8 +915,7 @@ pub fn get_multiaddr<T: Config>(
     encode_varint(peer.0.len() as u64, &mut bytes);
     bytes.extend_from_slice(&peer.0);
 
-    let ma = Multiaddr::verify(&bytes).unwrap();
-    let _ = ma.to_vec().unwrap();
+    multiaddr::verify(&bytes).unwrap();
 
     Some(bytes.try_into().expect("multiaddr too long"))
 }
@@ -972,26 +982,69 @@ pub fn submit_overwatch_reveal<T: Config>(
     });
 }
 
+fn seed_overwatch_reveal_eligibility<T: Config>(epoch: u32) {
+    let eligible = OverwatchReveals::<T>::iter_prefix(epoch)
+        .filter_map(|(node_id, reveals)| (!reveals.is_empty()).then_some(node_id))
+        .collect::<BTreeSet<_>>();
+    OverwatchEpochRevealEligibility::<T>::insert(
+        epoch,
+        frame_support::BoundedBTreeSet::<u32, T::MaxOverwatchNodesUpperBound>::try_from(eligible)
+            .expect("benchmark completed cohort fits its runtime bound"),
+    );
+}
+
 fn benchmark_overwatch_settlement_snapshot<T: Config>(
     overwatch_nodes: &[(u32, u128)],
     epoch_length_multiplier: u32,
     stake_weight_factor: u128,
-) -> OverwatchEpochSettlementSnapshot<T> {
-    let nodes = overwatch_nodes
+) -> OverwatchEpochSnapshot<T> {
+    let mut nodes = overwatch_nodes
         .iter()
-        .map(|&(node_id, stake)| (node_id, OverwatchNodeSettlementSnapshot { stake }))
-        .collect::<BTreeMap<_, _>>()
+        .map(|&(node_id, stake)| (node_id, OverwatchNodeStakeSnapshot { stake }))
+        .collect::<BTreeMap<_, _>>();
+    // Opening eligibility is independent of later reveal coverage. Even an empty settlement
+    // can decode the full 64-node snapshot, including members that exited without revealing.
+    for node_id in 1..=T::MaxOverwatchNodesUpperBound::get() {
+        nodes.entry(node_id).or_insert(OverwatchNodeStakeSnapshot {
+            stake: OverwatchMinStakeBalance::<T>::get(),
+        });
+    }
+    let nodes = nodes
         .try_into()
         .expect("benchmark settlement node map fits its runtime bound");
     let reward_budget = T::OverwatchEpochEmissions::get()
         .checked_mul(epoch_length_multiplier as u128)
         .expect("benchmark settlement reward budget fits u128");
 
-    OverwatchEpochSettlementSnapshot::<T> {
+    OverwatchEpochSnapshot::<T> {
         stake_weight_factor,
         reward_budget,
         nodes,
     }
+}
+
+fn seed_max_overwatch_opening_snapshot<T: Config>() {
+    let nodes = (1..=T::MaxOverwatchNodesUpperBound::get())
+        .map(|id| {
+            (
+                id,
+                OverwatchNodeStakeSnapshot {
+                    stake: OverwatchMinStakeBalance::<T>::get(),
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>()
+        .try_into()
+        .unwrap();
+    OverwatchEpochSnapshots::<T>::insert(
+        CurrentOverwatchEpoch::<T>::get(),
+        OverwatchEpochSnapshot::<T> {
+            nodes,
+            stake_weight_factor: OverwatchStakeWeightFactor::<T>::get(),
+            reward_budget: T::OverwatchEpochEmissions::get()
+                .saturating_mul(ActiveOverwatchEpochLengthMultiplier::<T>::get() as u128),
+        },
+    );
 }
 
 /// Seed the maximum latest-only signal value that a subsequent finalization must overwrite.
@@ -999,7 +1052,7 @@ fn seed_max_prior_overwatch_signal<T: Config>(source_epoch: u32) {
     let max_nodes = T::MaxOverwatchNodesUpperBound::get();
     let max_subnets = T::MaxPhysicalSubnetsUpperBound::get();
     assert_eq!(max_nodes, MAX_OVERWATCH_NODES_BENCHMARK_DOMAIN);
-    assert_eq!(max_subnets, MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN);
+    assert!(max_subnets <= MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN);
 
     let percentage_factor = Network::<T>::percentage_factor_as_u128();
     let base_stake = OverwatchMinStakeBalance::<T>::get();
@@ -1070,11 +1123,17 @@ fn seed_max_effective_overwatch_cache<T: Config>(
     });
 }
 
+fn overwatch_benchmark_subnet_rating<T: Config>(subnet_index: usize) -> u128 {
+    // Exercise low, middle, and high agreement without making reward credit depend on quality.
+    let tenths = [1, 5, 9][subnet_index % 3];
+    Network::<T>::percentage_factor_as_u128() * tenths / 10
+}
+
 /// Seed a closed Overwatch epoch with an exact, reachable reveal cardinality.
 ///
-/// `reveal_records` is deliberately kept as the only independent component. The node and subnet
-/// counts are selected by each piecewise benchmark so the fixture never measures an impossible
-/// Cartesian combination of records, revealers and subnets.
+/// `reveal_records` is the production model's independent component. The node and subnet counts
+/// are selected by each benchmark so the fixture never measures an impossible Cartesian
+/// combination of records, revealers and subnets.
 fn prepare_overwatch_reward_benchmark<T: Config>(
     reveal_records: u32,
     revealing_nodes: u32,
@@ -1086,9 +1145,6 @@ fn prepare_overwatch_reward_benchmark<T: Config>(
     assert!(revealing_nodes <= T::MaxOverwatchNodesUpperBound::get());
     assert!(revealed_subnets <= T::MaxPhysicalSubnetsUpperBound::get());
     assert!(reveal_records <= revealing_nodes.saturating_mul(revealed_subnets));
-
-    let end = MinSubnetNodes::<T>::get();
-    NewRegistrationCostMultiplier::<T>::set(Network::<T>::percentage_factor_as_u128());
 
     // Exercise the configured 0.9 diminishing-return path, rather than the cheaper exact-linear
     // endpoint. Stakes use the runtime's 18-decimal denomination and increase per node so the
@@ -1103,18 +1159,15 @@ fn prepare_overwatch_reward_benchmark<T: Config>(
     let base_stake = OverwatchMinStakeBalance::<T>::get();
     assert_eq!(base_stake, 100u128.saturating_mul(percentage_factor));
 
-    let mut subnet_ids = Vec::with_capacity(revealed_subnets as usize);
-    for subnet_index in 0..revealed_subnets {
-        let path: Vec<u8> = format!("overwatch-reward-subnet-{subnet_index}").into();
-        build_activated_subnet::<T>(
-            path.clone(),
-            0,
-            end,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        subnet_ids.push(
-            SubnetName::<T>::get(path).expect("reward benchmark subnet must be indexed by name"),
+    // Settlement consumes frozen reveals and stakes; it only checks that each subnet still
+    // exists. Seed bare subnet records: registration fees and activation are unrelated work.
+    let subnet_ids = (1..=revealed_subnets)
+        .map(|offset| T::InitialSubnetUid::get().checked_add(offset).unwrap())
+        .collect::<Vec<_>>();
+    for subnet_id in subnet_ids.iter() {
+        SubnetsData::<T>::insert(
+            subnet_id,
+            new_subnet_data::<T>(*subnet_id, SubnetState::Active, 0),
         );
     }
 
@@ -1162,7 +1215,7 @@ fn prepare_overwatch_reward_benchmark<T: Config>(
             overwatch_epoch,
             subnet_id,
             node_id,
-            Network::<T>::percentage_factor_as_u128() / 2,
+            overwatch_benchmark_subnet_rating::<T>(subnet_index as usize),
         );
     }
 
@@ -1181,11 +1234,12 @@ fn prepare_overwatch_reward_benchmark<T: Config>(
     });
     let reveal_stats = ActiveOverwatchRevealStats::<T>::take();
     let epoch_length_multiplier = ActiveOverwatchEpochLengthMultiplier::<T>::get();
+    seed_overwatch_reveal_eligibility::<T>(overwatch_epoch);
     PendingOverwatchSettlement::<T>::put(PendingOverwatchSettlementData {
         epoch: overwatch_epoch,
         reveal_records: reveal_stats.records,
     });
-    OverwatchEpochSettlementSnapshots::<T>::insert(
+    OverwatchEpochSnapshots::<T>::insert(
         overwatch_epoch,
         benchmark_overwatch_settlement_snapshot::<T>(
             &overwatch_nodes,
@@ -1205,7 +1259,7 @@ fn assert_overwatch_reward_benchmark_result<T: Config>(
     subnet_ids: &[u32],
 ) {
     assert!(PendingOverwatchSettlement::<T>::get().is_none());
-    assert!(!OverwatchEpochSettlementSnapshots::<T>::contains_key(
+    assert!(!OverwatchEpochRevealEligibility::<T>::contains_key(
         overwatch_epoch
     ));
     assert_eq!(
@@ -1231,32 +1285,55 @@ fn assert_overwatch_reward_benchmark_result<T: Config>(
     assert!(normalized_score_sum <= percentage_factor);
     assert!(percentage_factor.saturating_sub(normalized_score_sum) < overwatch_nodes.len() as u128);
 
-    for &subnet_id in subnet_ids {
+    for (subnet_index, &subnet_id) in subnet_ids.iter().enumerate() {
         let subnet_weight = OverwatchSubnetWeights::<T>::get(overwatch_epoch, subnet_id)
             .expect("every seeded subnet receives an aggregate weight");
-        // Every reveal is exactly 0.5. A normalized subset of revealer stake cannot aggregate
-        // above that submitted value, even when the settlement does not contain every node/subnet
-        // pair.
-        assert!(subnet_weight > 0 && subnet_weight <= percentage_factor / 2);
+        // Agreement stays at 0.1, 0.5, or 0.9 regardless of other subnets' coverage.
+        // Each revealer can lose less than two units through fixed-point flooring.
+        let expected = overwatch_benchmark_subnet_rating::<T>(subnet_index);
+        assert!(subnet_weight <= expected);
+        assert!(expected - subnet_weight < 2 * overwatch_nodes.len() as u128);
     }
 }
 
 pub fn insert_subnet<T: Config>(id: u32, state: SubnetState, epoch: u32) {
     let data = new_subnet_data::<T>(id, state, epoch);
     SubnetsData::<T>::insert(id, data);
+    SubnetNetFlows::<T>::insert(
+        id,
+        SubnetNetFlow {
+            epoch: (get_current_block_as_u32::<T>()) / T::EpochLength::get().max(1),
+            ..Default::default()
+        },
+    );
+    SubnetDelegateStakeEmas::<T>::insert(
+        id,
+        SubnetDelegateStakeEma {
+            last_updated_block: get_current_block_as_u32::<T>(),
+            ..Default::default()
+        },
+    );
+}
+
+/// Seed nonzero signed flow and EMA to exercise completion and skipped-epoch decay.
+fn seed_subnet_net_flow_checkpoint<T: Config>(subnet_id: u32, epochs_ago: u32) {
+    let current_epoch = Network::<T>::get_current_epoch_as_u32();
+    assert!(epochs_ago > 0 && current_epoch >= epochs_ago);
+    let amount = TotalSubnetDelegateStakeBalance::<T>::get(subnet_id);
+    SubnetNetFlows::<T>::insert(
+        subnet_id,
+        SubnetNetFlow {
+            epoch: current_epoch - epochs_ago,
+            flow: SignedNetFlow::from_amount(true, amount),
+            ema: SignedNetFlow::from_amount(false, amount / 2),
+        },
+    );
 }
 
 pub fn new_subnet_data<T: Config>(id: u32, state: SubnetState, epoch: u32) -> SubnetData {
-    let (consensus_eligible_from_subnet_epoch, pause) = match state {
-        SubnetState::Registered => (None, None),
-        SubnetState::Active => (Some(epoch), None),
-        SubnetState::Paused => (
-            None,
-            Some(SubnetPauseData {
-                started_global_epoch: epoch,
-                started_subnet_epoch: epoch,
-            }),
-        ),
+    let consensus_eligible_from_subnet_epoch = match state {
+        SubnetState::Registered => None,
+        SubnetState::Active => Some(epoch),
     };
 
     SubnetData {
@@ -1269,7 +1346,6 @@ pub fn new_subnet_data<T: Config>(id: u32, state: SubnetState, epoch: u32) -> Su
         consensus_mechanism: Default::default(),
         state,
         consensus_eligible_from_subnet_epoch,
-        pause,
     }
 }
 
@@ -1368,38 +1444,6 @@ fn seed_live_subnet_delegate_stake_cohort<T: Config>(
     subnet_ids
 }
 
-/// Populate every non-target physical slot from the maximal removal fixture as a live subnet.
-/// This makes `activate_subnet` cover the same bounded delegation scan that it invokes through
-/// `can_subnet_be_active` before entering its maximal expired-enactment cleanup branch.
-fn seed_live_delegation_peers_for_activation<T: Config>(target_subnet_id: u32) -> Vec<u32> {
-    let assigned_slots = AssignedSlots::<T>::get();
-    assert_eq!(
-        assigned_slots.len() as u32,
-        T::MaxPhysicalSubnetsUpperBound::get()
-    );
-
-    let mut peer_ids = Vec::with_capacity(assigned_slots.len().saturating_sub(1));
-    for slot in assigned_slots.iter().copied() {
-        let subnet_id = SlotAssignment::<T>::get(slot)
-            .expect("every assigned benchmark slot has a reverse assignment");
-        if subnet_id == target_subnet_id {
-            continue;
-        }
-        assert!(!SubnetsData::<T>::contains_key(subnet_id));
-        insert_live_benchmark_subnet::<T>(subnet_id, slot, DEFAULT_DELEGATE_STAKE_TO_BE_ADDED);
-        peer_ids.push(subnet_id);
-    }
-
-    assert_eq!(
-        peer_ids.len() as u32,
-        T::MaxPhysicalSubnetsUpperBound::get().saturating_sub(1)
-    );
-    TotalSubnets::<T>::put(T::MaxPhysicalSubnetsUpperBound::get());
-    TotalActiveSubnets::<T>::put(peer_ids.len() as u32);
-
-    peer_ids
-}
-
 fn maximum_valid_benchmark_multiaddr<T: Config>() -> NetworkBytes<T> {
     let maximum_length = T::MaxVectorLength::get().min(T::MaxUrlLength::get()) as usize;
     let peer_payload = vec![1u8; 32];
@@ -1414,7 +1458,7 @@ fn maximum_valid_benchmark_multiaddr<T: Config>() -> NetworkBytes<T> {
         encode_varint(P2P, &mut bytes);
         encode_varint(peer_payload.len() as u64, &mut bytes);
         bytes.extend_from_slice(&peer_payload);
-        if bytes.len() <= maximum_length && Multiaddr::verify(&bytes).is_ok() {
+        if bytes.len() <= maximum_length && multiaddr::verify(&bytes).is_ok() {
             return bytes
                 .try_into()
                 .expect("maximum valid multiaddr fits NetworkBytes");
@@ -1422,33 +1466,6 @@ fn maximum_valid_benchmark_multiaddr<T: Config>() -> NetworkBytes<T> {
     }
 
     panic!("configured network byte bound cannot hold a valid multiaddr")
-}
-
-fn max_fill_emergency_subnet_election_data<T: Config>(subnet_id: u32) {
-    MaxEmergencySubnetNodes::<T>::set(T::MaxEmergencySubnetNodesUpperBound::get());
-    let maximum_reputation_factors = SubnetReputationFactors {
-        absent_decrease: u128::MAX,
-        included_increase: u128::MAX,
-        below_min_weight_decrease: u128::MAX,
-        non_attestor_decrease: u128::MAX,
-        non_consensus_attestor_decrease: u128::MAX,
-        validator_absent_decrease: u128::MAX,
-        validator_non_consensus_decrease: u128::MAX,
-    };
-    EmergencySubnetNodeElectionData::<T>::insert(
-        subnet_id,
-        EmergencySubnetValidatorData {
-            subnet_node_ids: (1..=T::MaxEmergencySubnetNodesUpperBound::get()).collect(),
-            target_emergency_validators_epochs: u32::MAX,
-            max_emergency_validators_epoch: u32::MAX,
-            total_epochs: u32::MAX,
-            activated: true,
-            started_subnet_epoch: Network::<T>::get_current_subnet_epoch_as_u32(subnet_id),
-            reputation_factors: maximum_reputation_factors,
-            min_subnet_node_reputation: u128::MAX,
-            min_weight_decrease_reputation_threshold: u128::MAX,
-        },
-    );
 }
 
 fn maximum_benchmark_bootnodes<T: Config>() -> BTreeMap<PeerId, NetworkBytes<T>> {
@@ -1469,9 +1486,138 @@ fn maximum_benchmark_bootnodes<T: Config>() -> BTreeMap<PeerId, NetworkBytes<T>>
 }
 
 /// Fill the variable-size keyed values removed by `do_remove_subnet` independently of its node
-/// prefix dimensions. `include_emergency` is false for the Registered lifecycle, where emergency
-/// election state is unreachable, and true for a maximal Paused lifecycle fixture.
-fn max_fill_remove_subnet_keyed_state<T: Config>(subnet_id: u32, include_emergency: bool) {
+/// prefix dimensions, including maximum bootnode and initial-validator records.
+/// Opaque-value deletion fixture. Keys are canonically encoded; value lengths conservatively
+/// bound the protocol's maximum encodings. Cleanup must succeed without decoding any old value.
+fn removed_subnet_cleanup_fixture<T: Config>(stage: RemovedSubnetCleanupStage) -> Vec<u8> {
+    use RemovedSubnetCleanupStage::*;
+    let bytes: NetworkBytes<T> = vec![0xff; T::MaxVectorLength::get() as usize]
+        .try_into()
+        .unwrap();
+    let peer_id = PeerId(vec![0xff; 128]);
+    let key = match stage {
+        ChurnLimit => crate::ChurnLimit::<T>::hashed_key_for(7).to_vec(),
+        ChurnLimitMultiplier => crate::ChurnLimitMultiplier::<T>::hashed_key_for(7).to_vec(),
+        SubnetNodeQueueEpochs => crate::SubnetNodeQueueEpochs::<T>::hashed_key_for(7).to_vec(),
+        PendingSubnetNodeQueueEpochs => {
+            crate::PendingSubnetNodeQueueEpochs::<T>::hashed_key_for(7).to_vec()
+        }
+        ProbationRounds => crate::ProbationRounds::<T>::hashed_key_for(7).to_vec(),
+
+        SubnetMinStakeBalance => crate::SubnetMinStakeBalance::<T>::hashed_key_for(7).to_vec(),
+        SubnetMaxStakeBalance => crate::SubnetMaxStakeBalance::<T>::hashed_key_for(7).to_vec(),
+        SubnetDelegateStakeRewardsPercentage => {
+            crate::SubnetDelegateStakeRewardsPercentage::<T>::hashed_key_for(7).to_vec()
+        }
+
+        LastSubnetDelegateStakeRewardsUpdate => {
+            crate::LastSubnetDelegateStakeRewardsUpdate::<T>::hashed_key_for(7).to_vec()
+        }
+        NodeRegistrationInitialValidatorIds => {
+            crate::NodeRegistrationInitialValidatorIds::<T>::hashed_key_for(7).to_vec()
+        }
+        InitialValidatorData => crate::InitialValidatorData::<T>::hashed_key_for(7).to_vec(),
+        MaxRegisteredNodes => crate::MaxRegisteredNodes::<T>::hashed_key_for(7).to_vec(),
+        TargetNodeRegistrationsPerEpoch => {
+            crate::TargetNodeRegistrationsPerEpoch::<T>::hashed_key_for(7).to_vec()
+        }
+        NodeBurnRateAlpha => crate::NodeBurnRateAlpha::<T>::hashed_key_for(7).to_vec(),
+        CurrentNodeBurnRate => crate::CurrentNodeBurnRate::<T>::hashed_key_for(7).to_vec(),
+        QueueImmunityEpochs => crate::QueueImmunityEpochs::<T>::hashed_key_for(7).to_vec(),
+
+        ConsensusValidatorNodeCountDecay => {
+            crate::ConsensusValidatorNodeCountDecay::<T>::hashed_key_for(7).to_vec()
+        }
+
+        LastConsensusValidatorNodeCountDecayUpdate => {
+            crate::LastConsensusValidatorNodeCountDecayUpdate::<T>::hashed_key_for(7).to_vec()
+        }
+        ConsensusValidatorStakeWeightPower => {
+            crate::ConsensusValidatorStakeWeightPower::<T>::hashed_key_for(7).to_vec()
+        }
+
+        LastConsensusValidatorStakeWeightPowerUpdate => {
+            crate::LastConsensusValidatorStakeWeightPowerUpdate::<T>::hashed_key_for(7).to_vec()
+        }
+        SubnetBootnodeAccess => crate::SubnetBootnodeAccess::<T>::hashed_key_for(7).to_vec(),
+        SubnetBootnodes => crate::SubnetBootnodes::<T>::hashed_key_for(7).to_vec(),
+        SubnetReputation => crate::SubnetReputation::<T>::hashed_key_for(7).to_vec(),
+        MinSubnetNodeReputation => crate::MinSubnetNodeReputation::<T>::hashed_key_for(7).to_vec(),
+
+        NodeRegistrationsThisEpoch => {
+            crate::NodeRegistrationsThisEpoch::<T>::hashed_key_for(7).to_vec()
+        }
+        SubnetNodeMinWeightDecreaseReputationThreshold => {
+            crate::SubnetNodeMinWeightDecreaseReputationThreshold::<T>::hashed_key_for(7).to_vec()
+        }
+
+        SubnetReputationFactorsConfig => {
+            crate::SubnetReputationFactorsConfig::<T>::hashed_key_for(7).to_vec()
+        }
+        SubnetNetFlows => crate::SubnetNetFlows::<T>::hashed_key_for(7).to_vec(),
+        SubnetDelegateStakeEmas => crate::SubnetDelegateStakeEmas::<T>::hashed_key_for(7).to_vec(),
+        SubnetRewardCapacitor => crate::SubnetRewardCapacitor::<T>::hashed_key_for(7).to_vec(),
+        TotalSubnetNodeUids => crate::TotalSubnetNodeUids::<T>::hashed_key_for(7).to_vec(),
+        SubnetNodeElectionSlots => crate::SubnetNodeElectionSlots::<T>::hashed_key_for(7).to_vec(),
+        SubnetNodeQueue => crate::SubnetNodeQueue::<T>::hashed_key_for(7).to_vec(),
+        PendingAdmittedNodeRemovals => {
+            crate::PendingAdmittedNodeRemovals::<T>::hashed_key_for(7).to_vec()
+        }
+        PendingQueuedNodeRemovals => {
+            crate::PendingQueuedNodeRemovals::<T>::hashed_key_for(7).to_vec()
+        }
+        ConsensusHistoryPruneCursor => {
+            crate::ConsensusHistoryPruneCursor::<T>::hashed_key_for(7).to_vec()
+        }
+        Nodes => crate::SubnetNodesData::<T>::hashed_key_for(7, 1),
+        QueuedNodes => crate::QueuedSubnetNodesData::<T>::hashed_key_for(7, 1),
+        NodeMetadata => crate::SubnetNodeMetadata::<T>::hashed_key_for(7, 1),
+        Peers => crate::PeerIdSubnetNodeId::<T>::hashed_key_for(7, &peer_id),
+        BootnodePeers => crate::BootnodePeerIdSubnetNodeId::<T>::hashed_key_for(7, &peer_id),
+        ClientPeers => crate::ClientPeerIdSubnetNodeId::<T>::hashed_key_for(7, &peer_id),
+        Multiaddrs => crate::MultiaddrSubnetNodeId::<T>::hashed_key_for(7, &bytes),
+        UniqueParams => crate::UniqueParamSubnetNodeId::<T>::hashed_key_for(7, &bytes),
+        NodeHotkeys => crate::SubnetNodeIdHotkey::<T>::hashed_key_for(7, 1),
+        NodeReputations => crate::SubnetNodeReputation::<T>::hashed_key_for(7, 1),
+        NodeProbationProgress => crate::SubnetNodeProbationProgress::<T>::hashed_key_for(7, 1),
+        OverwatchPeers => crate::PeerIdOverwatchNodeId::<T>::hashed_key_for(7, &peer_id),
+        NodeElectionIndexes => crate::NodeElectionSlotIndex::<T>::hashed_key_for(7, 1),
+        Attestations => crate::SubnetConsensusAttestationData::<T>::hashed_key_for((7, 1, 1)),
+        Submissions => crate::SubnetConsensusSubmission::<T>::hashed_key_for(7, 1),
+        SubmissionMaxItems => crate::SubnetConsensusSubmissionMaxItems::<T>::hashed_key_for(7, 1),
+        ProposalArgs => crate::SubnetConsensusProposalArgs::<T>::hashed_key_for(7, 1),
+        AttestorWeights => crate::SubnetConsensusAttestorWeights::<T>::hashed_key_for(7, 1),
+        SettlementStatus => crate::ConsensusRoundSettlementStatus::<T>::hashed_key_for(7, 1),
+        Elections => crate::SubnetElectedValidator::<T>::hashed_key_for(7, 1),
+    };
+    let nodes = T::MaxSubnetNodesUpperBound::get() as usize;
+    let queued = T::MaxRegisteredNodesUpperBound::get() as usize;
+    let vector = T::MaxVectorLength::get() as usize;
+    let size = match stage {
+        SubnetBootnodes => T::MaxBootnodesUpperBound::get() as usize * (vector + 128 + 12) + 5,
+        SubnetBootnodeAccess => {
+            T::MaxSubnetBootnodeAccessUpperBound::get() as usize
+                * <T::AccountId as codec::MaxEncodedLen>::max_encoded_len()
+                + 5
+        }
+        NodeRegistrationInitialValidatorIds | InitialValidatorData => queued * 8 + 5,
+        SubnetNodeElectionSlots | PendingAdmittedNodeRemovals => nodes * 4 + 5,
+        PendingQueuedNodeRemovals => queued * 4 + 5,
+        SubnetNodeQueue => queued * 32 + 5,
+        NodeMetadata => 3 * (128 + vector + 12) + 2 * (vector + 6),
+        Attestations | ProposalArgs => T::ValidatorArgsLimit::get() as usize + 5,
+        Submissions | AttestorWeights | Elections => {
+            128 * nodes + 1024 + T::ValidatorArgsLimit::get() as usize + 5
+        }
+        // The largest remaining fixed-size value is the two-generation reputation policy.
+        _ => 512,
+    };
+    sp_io::storage::set(&key, &vec![0xff; size]);
+    key
+}
+
+fn max_fill_remove_subnet_keyed_state<T: Config>(subnet_id: u32) {
+    max_fill_benchmark_subnet_data::<T>(subnet_id);
     MaxBootnodes::<T>::set(T::MaxBootnodesUpperBound::get());
     SubnetBootnodes::<T>::insert(subnet_id, maximum_benchmark_bootnodes::<T>());
 
@@ -1484,10 +1630,6 @@ fn max_fill_remove_subnet_keyed_state<T: Config>(subnet_id: u32, include_emergen
         T::MaxSubnetBootnodeAccessUpperBound::get()
     );
     SubnetBootnodeAccess::<T>::insert(subnet_id, bootnode_access);
-
-    if include_emergency {
-        max_fill_emergency_subnet_election_data::<T>(subnet_id);
-    }
 
     // `free_slot_of_subnet` decodes and rewrites the complete physical-slot set. Retain the
     // target's real assignment and fill every other reachable slot with coherent reverse indexes.
@@ -1555,8 +1697,8 @@ fn max_fill_overwatch_node_index<T: Config>(overwatch_node_id: u32) {
 /// Seed every bounded lifecycle surface touched by owner and collective Overwatch removal.
 ///
 /// The target is the unique maximum-stake participant and submits a different raw weight from
-/// the rest of the 64-node by 17-subnet cohort. Removing it therefore forces a full globally
-/// normalized effective-signal recomputation in addition to current and pending row cleanup.
+/// the rest of the 64-node by 17-subnet cohort. Removing it therefore forces full per-subnet
+/// normalization in addition to current and pending row cleanup.
 /// `sole_pending` also forces explicit empty-epoch finalization after the shared removal.
 fn seed_max_overwatch_removal_lifecycle<T: Config>(
     target_node_id: u32,
@@ -1565,7 +1707,7 @@ fn seed_max_overwatch_removal_lifecycle<T: Config>(
     let max_nodes = T::MaxOverwatchNodesUpperBound::get();
     let max_subnets = T::MaxPhysicalSubnetsUpperBound::get();
     assert_eq!(max_nodes, MAX_OVERWATCH_NODES_BENCHMARK_DOMAIN);
-    assert_eq!(max_subnets, MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN);
+    assert!(max_subnets <= MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN);
 
     let source_epoch = 0u32;
     let pending_epoch = 1u32;
@@ -1625,8 +1767,8 @@ fn seed_max_overwatch_removal_lifecycle<T: Config>(
             .expect("maximum removal total stake fits u128");
         if !sole_pending || node_id == target_node_id {
             OverwatchReveals::<T>::insert(pending_epoch, node_id, reveals.clone());
-            snapshot_nodes.insert(node_id, OverwatchNodeSettlementSnapshot { stake });
         }
+        snapshot_nodes.insert(node_id, OverwatchNodeStakeSnapshot { stake });
         retained_nodes.insert(
             node_id,
             LatestOverwatchNodeSignalInput::<T> { stake, reveals },
@@ -1634,6 +1776,7 @@ fn seed_max_overwatch_removal_lifecycle<T: Config>(
     }
 
     CurrentOverwatchEpoch::<T>::put(active_epoch);
+    seed_max_overwatch_opening_snapshot::<T>();
     TotalOverwatchNodeUids::<T>::set(max_nodes);
     TotalOverwatchNodes::<T>::set(max_nodes);
     TotalOverwatchNodeStakeBalance::<T>::set(total_live_stake);
@@ -1647,6 +1790,7 @@ fn seed_max_overwatch_removal_lifecycle<T: Config>(
             .try_into()
             .expect("maximum removal subnet counts fit their runtime bound"),
     });
+    seed_overwatch_reveal_eligibility::<T>(pending_epoch);
     PendingOverwatchSettlement::<T>::put(PendingOverwatchSettlementData {
         epoch: pending_epoch,
         reveal_records: if sole_pending {
@@ -1655,9 +1799,9 @@ fn seed_max_overwatch_removal_lifecycle<T: Config>(
             max_nodes.saturating_mul(max_subnets)
         },
     });
-    OverwatchEpochSettlementSnapshots::<T>::insert(
+    OverwatchEpochSnapshots::<T>::insert(
         pending_epoch,
-        OverwatchEpochSettlementSnapshot::<T> {
+        OverwatchEpochSnapshot::<T> {
             stake_weight_factor: DefaultOverwatchStakeWeightFactor::get(),
             reward_budget: T::OverwatchEpochEmissions::get(),
             nodes: snapshot_nodes
@@ -1708,7 +1852,7 @@ fn assert_max_overwatch_removal_lifecycle<T: Config>(
     assert_eq!(cache.subnet_weights, derived.subnet_weights);
     if sole_pending {
         assert!(PendingOverwatchSettlement::<T>::get().is_none());
-        assert!(OverwatchEpochSettlementSnapshots::<T>::get(pending_epoch).is_none());
+        assert!(OverwatchEpochSnapshots::<T>::get(pending_epoch).is_none());
         assert_eq!(retained.source_epoch, pending_epoch);
         assert!(retained.nodes.is_empty());
         assert_eq!(cache.source_epoch, pending_epoch);
@@ -1719,7 +1863,7 @@ fn assert_max_overwatch_removal_lifecycle<T: Config>(
             initial_revision.saturating_add(2)
         );
     } else {
-        assert!(!OverwatchEpochSettlementSnapshots::<T>::get(pending_epoch)
+        assert!(!OverwatchEpochSnapshots::<T>::get(pending_epoch)
             .expect("pending snapshot remains for the surviving cohort")
             .nodes
             .contains_key(&target_node_id));
@@ -1728,6 +1872,23 @@ fn assert_max_overwatch_removal_lifecycle<T: Config>(
             initial_revision.saturating_add(1)
         );
     }
+}
+
+fn prepare_departed_overwatch_disqualification<T: Config>(
+    sole_pending: bool,
+) -> (u32, u32, u32, u64, u32) {
+    let (id, coldkey) = register_benchmark_overwatch_node::<T>(1, DEFAULT_SUBNET_NODE_STAKE);
+    max_fill_overwatch_node_index::<T>(id);
+    let (active, pending, revision) = seed_max_overwatch_removal_lifecycle::<T>(id, sole_pending);
+    assert_ok!(Network::<T>::perform_remove_overwatch_node(id));
+    OverwatchValidatorWhitelist::<T>::insert(1, ());
+    fund_account::<T>(&coldkey, DEFAULT_SUBNET_NODE_STAKE + DEFAULT_DEPOSIT_AMOUNT);
+    assert_ok!(Network::<T>::register_overwatch_node(
+        RawOrigin::Signed(coldkey).into(),
+        DEFAULT_SUBNET_NODE_STAKE
+    ));
+    let replacement = ValidatorOverwatchNodeId::<T>::get(1).unwrap();
+    (id, active, pending, revision, replacement)
 }
 
 pub fn insert_subnet_node<T: Config>(
@@ -1746,114 +1907,93 @@ pub fn insert_subnet_node<T: Config>(
         multiaddr: get_multiaddr::<T>(Some(subnet_id), Some(node_id), None),
     };
 
-    SubnetNodesData::<T>::insert(
+    SubnetNodeMetadata::<T>::insert(
         subnet_id,
         node_id,
-        SubnetNode::<T> {
-            id: node_id,
-            validator_id,
+        NodeMetadata {
             peer_info: Some(peer_info),
             bootnode_peer_info: None,
             client_peer_info: None,
-            classification: SubnetNodeClassification {
-                node_class: class,
-                start_epoch,
-            },
             unique: Some(BoundedVec::new()),
             non_unique: Some(BoundedVec::new()),
         },
     );
+    SubnetNodesData::<T>::insert(
+        subnet_id,
+        node_id,
+        SubnetNode {
+            id: node_id,
+            validator_id,
+            classification: SubnetNodeClassification {
+                node_class: class,
+                start_epoch,
+            },
+        },
+    );
     SubnetNodeValidatorId::<T>::insert(subnet_id, node_id, validator_id);
     SubnetNodeIdHotkey::<T>::insert(subnet_id, node_id, hotkey);
-    TotalActiveSubnetNodes::<T>::mutate(subnet_id, |n: &mut u32| *n += 1);
-    TotalActiveNodes::<T>::mutate(|n: &mut u32| *n += 1);
+    TotalAdmittedSubnetNodes::<T>::mutate(subnet_id, |n: &mut u32| *n += 1);
+    TotalAdmittedNodes::<T>::mutate(|n: &mut u32| *n += 1);
+}
+
+// Exercise the synchronous fallback in removal benchmarks. The deferred branch retains
+// their CPU/proof envelope and separately accounts for queue bookkeeping.
+fn fill_node_metadata_cleanup_queue<T: Config>() {
+    NodeMetadataCleanupQueue::<T>::put(
+        BoundedVec::<(u32, u32), frame_support::traits::ConstU32<64>>::try_from(
+            (0..64).map(|id| (u32::MAX, id)).collect::<Vec<_>>(),
+        )
+        .unwrap(),
+    );
 }
 
 fn seed_common_remove_subnet_node_state<T: Config>(
     subnet_id: u32,
     subnet_node_id: u32,
-    active: bool,
+    admitted: bool,
 ) -> NetworkBytes<T> {
-    fn max_bytes<T: Config>(subnet_id: u32, node_id: u32, role: u8) -> NetworkBytes<T> {
-        let mut bytes = vec![role; T::MaxVectorLength::get() as usize];
-        let identity = subnet_id
-            .to_le_bytes()
-            .into_iter()
-            .chain(node_id.to_le_bytes());
-        for (slot, byte) in bytes.iter_mut().zip(identity) {
-            *slot = byte;
-        }
-        bytes.try_into().expect("bounded benchmark payload")
-    }
-
-    fn max_peer(subnet_id: u32, node_id: u32, role: u8) -> PeerId {
-        let mut bytes = vec![role; 128];
-        let identity = subnet_id
-            .to_le_bytes()
-            .into_iter()
-            .chain(node_id.to_le_bytes());
-        for (slot, byte) in bytes.iter_mut().zip(identity) {
-            *slot = byte;
-        }
-        PeerId(bytes)
-    }
-
-    let mut subnet_node = if active {
-        SubnetNodesData::<T>::get(subnet_id, subnet_node_id)
+    assert!(if admitted {
+        SubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id)
     } else {
-        RegisteredSubnetNodesData::<T>::get(subnet_id, subnet_node_id)
-    };
+        QueuedSubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id)
+    });
+    let mut metadata = SubnetNodeMetadata::<T>::get(subnet_id, subnet_node_id).unwrap_or_default();
+    if let Some(unique) = &metadata.unique {
+        UniqueParamSubnetNodeId::<T>::remove(subnet_id, unique);
+    }
 
     // Remove the compact registration keys before replacing them with maximum-sized distinct
     // payloads; otherwise the cleanup prefix would contain impossible duplicate indexes.
-    if let Some(peer_info) = &subnet_node.peer_info {
+    if let Some(peer_info) = &metadata.peer_info {
         PeerIdSubnetNodeId::<T>::remove(subnet_id, &peer_info.peer_id);
         if let Some(multiaddr) = &peer_info.multiaddr {
             MultiaddrSubnetNodeId::<T>::remove(subnet_id, multiaddr);
         }
     }
-    if let Some(peer_info) = &subnet_node.bootnode_peer_info {
+    if let Some(peer_info) = &metadata.bootnode_peer_info {
         BootnodePeerIdSubnetNodeId::<T>::remove(subnet_id, &peer_info.peer_id);
         if let Some(multiaddr) = &peer_info.multiaddr {
             MultiaddrSubnetNodeId::<T>::remove(subnet_id, multiaddr);
         }
     }
-    if let Some(peer_info) = &subnet_node.client_peer_info {
+    if let Some(peer_info) = &metadata.client_peer_info {
         ClientPeerIdSubnetNodeId::<T>::remove(subnet_id, &peer_info.peer_id);
         if let Some(multiaddr) = &peer_info.multiaddr {
             MultiaddrSubnetNodeId::<T>::remove(subnet_id, multiaddr);
         }
     }
 
-    let peer_info = PeerInfo::<T> {
-        peer_id: max_peer(subnet_id, subnet_node_id, 1),
-        multiaddr: Some(max_bytes::<T>(subnet_id, subnet_node_id, 11)),
-    };
-    let bootnode_peer_info = PeerInfo::<T> {
-        peer_id: max_peer(subnet_id, subnet_node_id, 2),
-        multiaddr: Some(max_bytes::<T>(subnet_id, subnet_node_id, 12)),
-    };
-    let client_peer_info = PeerInfo::<T> {
-        peer_id: max_peer(subnet_id, subnet_node_id, 3),
-        multiaddr: Some(max_bytes::<T>(subnet_id, subnet_node_id, 13)),
-    };
-    let unique = max_bytes::<T>(subnet_id, subnet_node_id, 21);
-    subnet_node.peer_info = Some(peer_info.clone());
-    subnet_node.bootnode_peer_info = Some(bootnode_peer_info.clone());
-    subnet_node.client_peer_info = Some(client_peer_info.clone());
-    subnet_node.unique = Some(unique.clone());
-    subnet_node.non_unique = Some(max_bytes::<T>(subnet_id, subnet_node_id, 22));
+    let peer_info = capacity::max_node_peer::<T>(subnet_id, subnet_node_id, 1);
+    let bootnode_peer_info = capacity::max_node_peer::<T>(subnet_id, subnet_node_id, 2);
+    let client_peer_info = capacity::max_node_peer::<T>(subnet_id, subnet_node_id, 3);
+    let unique = capacity::max_node_bytes::<T>(subnet_id, subnet_node_id, 21);
+    metadata.peer_info = Some(peer_info.clone());
+    metadata.bootnode_peer_info = Some(bootnode_peer_info.clone());
+    metadata.client_peer_info = Some(client_peer_info.clone());
+    metadata.unique = Some(unique.clone());
+    metadata.non_unique = Some(capacity::max_node_bytes::<T>(subnet_id, subnet_node_id, 22));
 
-    if active {
-        SubnetNodesData::<T>::insert(subnet_id, subnet_node_id, &subnet_node);
-    } else {
-        RegisteredSubnetNodesData::<T>::insert(subnet_id, subnet_node_id, &subnet_node);
-        SubnetNodeQueue::<T>::mutate(subnet_id, |queue| {
-            if let Some(queued_node) = queue.iter_mut().find(|node| node.id == subnet_node_id) {
-                *queued_node = subnet_node.clone();
-            }
-        });
-    }
+    SubnetNodeMetadata::<T>::insert(subnet_id, subnet_node_id, &metadata);
 
     PeerIdSubnetNodeId::<T>::insert(subnet_id, &peer_info.peer_id, subnet_node_id);
     BootnodePeerIdSubnetNodeId::<T>::insert(subnet_id, &bootnode_peer_info.peer_id, subnet_node_id);
@@ -1870,8 +2010,12 @@ fn seed_common_remove_subnet_node_state<T: Config>(
         subnet_node_id,
     );
     UniqueParamSubnetNodeId::<T>::insert(subnet_id, &unique, subnet_node_id);
-    SubnetNodeIdleConsecutiveEpochs::<T>::insert(subnet_id, subnet_node_id, 1);
-    SubnetNodeConsecutiveIncludedEpochs::<T>::insert(subnet_id, subnet_node_id, 1);
+
+    if SubnetNodesData::<T>::try_get(subnet_id, subnet_node_id)
+        .is_ok_and(|node| node.classification.node_class == SubnetNodeClass::Probation)
+    {
+        SubnetNodeProbationProgress::<T>::insert(subnet_id, subnet_node_id, 1);
+    }
 
     unique
 }
@@ -1927,13 +2071,135 @@ fn seed_validator_owned_nodes<T: Config>(
     ValidatorNodeDelegateStakeWeights::<T>::insert(validator_id, weights);
 }
 
-fn seed_active_remove_subnet_node_state<T: Config>(
+/// Conservative election envelope: every accessed validator value is filled to its independent
+/// ownership bound, even though the global subnet capacity prevents all those maxima coexisting.
+/// The shared-identity variant additionally exercises node-count decay for the full candidate set.
+fn prepare_election_weight_fixture<T: Config>(x: u32, shared_identities: bool) -> (u32, u32) {
+    MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+    build_activated_subnet::<T>(
+        DEFAULT_SUBNET_NAME.into(),
+        0,
+        x,
+        DEFAULT_DEPOSIT_AMOUNT,
+        DEFAULT_SUBNET_NODE_STAKE,
+    );
+    let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
+    assert_eq!(TotalAdmittedSubnetNodes::<T>::get(subnet_id), x);
+    let identity_count = if shared_identities { (x / 2).max(3) } else { x };
+    let factor = Network::<T>::percentage_factor_as_u128();
+    let mut identity_nodes: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for node_id in 1..=x {
+        let validator_id = (node_id - 1) % identity_count + 1;
+        SubnetNodeValidatorId::<T>::insert(subnet_id, node_id, validator_id);
+        SubnetNodesData::<T>::mutate(subnet_id, node_id, |node| {
+            node.validator_id = validator_id;
+        });
+        identity_nodes
+            .entry(validator_id)
+            .or_default()
+            .insert(node_id);
+        ValidatorSubnetNodes::<T>::remove(node_id);
+        ValidatorNodeDelegateStakeWeights::<T>::remove(node_id);
+        TotalValidatorNodes::<T>::remove(node_id);
+    }
+    for (validator_id, target_nodes) in identity_nodes {
+        let node_count = target_nodes.len() as u128;
+        let first_node = *target_nodes.first().unwrap();
+        let mut allocations = BTreeMap::new();
+        for node_id in &target_nodes {
+            allocations.insert(
+                (subnet_id, *node_id),
+                factor / node_count
+                    + if *node_id == first_node {
+                        factor % node_count
+                    } else {
+                        0
+                    },
+            );
+        }
+        let target_count = target_nodes.len() as u32;
+        let mut owned = BTreeMap::from([(subnet_id, target_nodes)]);
+        let external_subnets = T::MaxPhysicalSubnetsUpperBound::get()
+            .saturating_sub(1)
+            .max(1);
+        for index in 0..T::MaxValidatorNodesUpperBound::get().saturating_sub(target_count) {
+            let external_subnet = 20_000 + index % external_subnets;
+            let external_node = validator_id * T::MaxValidatorNodesUpperBound::get() + index;
+            owned
+                .entry(external_subnet)
+                .or_default()
+                .insert(external_node);
+            allocations.insert((external_subnet, external_node), 0);
+        }
+        assert_eq!(
+            allocations.len() as u32,
+            T::MaxValidatorNodesUpperBound::get()
+        );
+        assert_eq!(allocations.values().copied().sum::<u128>(), factor);
+        ValidatorSubnetNodes::<T>::insert(validator_id, owned);
+        ValidatorNodeDelegateStakeWeights::<T>::insert(validator_id, allocations);
+        TotalValidatorNodes::<T>::insert(validator_id, T::MaxValidatorNodesUpperBound::get());
+        ValidatorDelegateStakeBalance::<T>::insert(
+            validator_id,
+            DEFAULT_DELEGATE_STAKE_TO_BE_ADDED,
+        );
+    }
+    // Canonicalization must sort a nontrivial insertion/removal ordering.
+    let slots: Vec<_> = (1..=x).rev().collect();
+    for (index, node) in slots.iter().enumerate() {
+        NodeElectionSlotIndex::<T>::insert(subnet_id, node, index as u32);
+    }
+    SubnetNodeElectionSlots::<T>::insert(subnet_id, slots);
+    // A power of 0.5 takes libm's sqrt shortcut. Use non-special fractional exponents
+    // for both the node-count penalty (2/3) and normalized stake power (1/3).
+    ConsensusValidatorNodeCountDecay::<T>::insert(subnet_id, factor / 3);
+    ConsensusValidatorStakeWeightPower::<T>::insert(subnet_id, factor / 3);
+    // Measure populated owner configuration, including the full reputation-factor record.
+    // Each election reads these values directly; no pending-policy entries are consulted.
+    MinSubnetNodeReputation::<T>::insert(subnet_id, factor / 2);
+    SubnetNodeMinWeightDecreaseReputationThreshold::<T>::insert(subnet_id, factor / 100);
+    ProbationRounds::<T>::insert(subnet_id, 2);
+    QueueImmunityEpochs::<T>::insert(subnet_id, 2);
+    SubnetDelegateStakeRewardsPercentage::<T>::insert(subnet_id, factor / 10);
+    SubnetReputationFactorsConfig::<T>::insert(subnet_id, SubnetReputationFactors::default());
+    BaseSlashPercentage::<T>::set(factor / 10);
+    MaxSlashAmount::<T>::set(DEFAULT_DEPOSIT_AMOUNT);
+    (
+        subnet_id,
+        Network::<T>::get_current_subnet_epoch_as_u32(subnet_id),
+    )
+}
+
+fn verify_election_weight_fixture<T: Config>(subnet_id: u32, epoch: u32, x: u32) {
+    let round =
+        SubnetElectedValidator::<T>::get(subnet_id, epoch).expect("benchmark election exists");
+    let snapshot = SubnetConsensusAttestorWeights::<T>::get(subnet_id, epoch)
+        .expect("election persists its complete weight snapshot");
+    assert_eq!(
+        round.policy,
+        Network::<T>::consensus_policy_snapshot(subnet_id)
+    );
+    assert_eq!(snapshot.weights.len() as u32, x);
+    assert!(snapshot
+        .weights
+        .contains_key(&round.validator_subnet_node_id));
+    assert!(snapshot.weights.values().all(|weight| *weight > 0));
+    assert_eq!(
+        snapshot.weights.values().copied().sum::<u128>(),
+        snapshot.total_weight
+    );
+
+    assert_eq!(
+        ConsensusRoundSettlementStatus::<T>::get(subnet_id, epoch),
+        Some(false)
+    );
+}
+
+fn seed_admitted_remove_subnet_node_state<T: Config>(
     n: u32,
     e: u32,
-    m: u32,
 ) -> (u32, u32, u32, NetworkBytes<T>) {
     assert!((3..=T::MaxSubnetNodesUpperBound::get()).contains(&e));
-    assert!((MinSubnetNodes::<T>::get()..=e).contains(&m));
 
     NewRegistrationCostMultiplier::<T>::set(1_000_000_000_000_000_000);
     MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
@@ -1948,10 +2214,8 @@ fn seed_active_remove_subnet_node_state<T: Config>(
     );
     let subnet_id = SubnetName::<T>::get(path).unwrap();
 
-    // Emergency validator IDs are sorted by production validation. Use the lowest node ID as the
-    // target so retaining it forces maximum compaction, while arranging the independently stored
-    // election slots with that same target second-last. Such slot permutations are reachable via
-    // swap-removals followed by later insertions.
+    // Arrange election slots with the target second-last. Such permutations are reachable
+    // through swap-removals followed by later insertions.
     let subnet_node_id = 1;
     let mut election_slots: Vec<u32> = (2..e).collect();
     election_slots.push(subnet_node_id);
@@ -1959,29 +2223,17 @@ fn seed_active_remove_subnet_node_state<T: Config>(
     assert_eq!(election_slots.len() as u32, e);
     SubnetNodeElectionSlots::<T>::insert(subnet_id, &election_slots);
     for (index, node_id) in election_slots.iter().copied().enumerate() {
-        NodeSlotIndex::<T>::insert(subnet_id, node_id, index as u32);
+        NodeElectionSlotIndex::<T>::insert(subnet_id, node_id, index as u32);
     }
 
     let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id).unwrap();
     let unique = seed_common_remove_subnet_node_state::<T>(subnet_id, subnet_node_id, true);
     seed_validator_owned_nodes::<T>(validator_id, subnet_id, subnet_node_id, n);
 
-    let emergency_node_ids: Vec<u32> = (1..=m).collect();
-    EmergencySubnetNodeElectionData::<T>::insert(
-        subnet_id,
-        EmergencySubnetValidatorData {
-            subnet_node_ids: emergency_node_ids,
-            target_emergency_validators_epochs: 0,
-            max_emergency_validators_epoch: 0,
-            total_epochs: 0,
-            ..Default::default()
-        },
-    );
-
     (subnet_id, subnet_node_id, validator_id, unique)
 }
 
-fn seed_registered_remove_subnet_node_state<T: Config>(
+fn seed_queued_remove_subnet_node_state<T: Config>(
     n: u32,
     r: u32,
 ) -> (u32, u32, u32, NetworkBytes<T>) {
@@ -1996,7 +2248,7 @@ fn seed_registered_remove_subnet_node_state<T: Config>(
     );
     let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
 
-    build_registered_subnet_nodes::<T>(
+    build_queued_subnet_nodes::<T>(
         subnet_id,
         MinSubnetNodes::<T>::get() + 1,
         MinSubnetNodes::<T>::get() + 1 + r,
@@ -2011,9 +2263,9 @@ fn seed_registered_remove_subnet_node_state<T: Config>(
     // entry additionally compacts every survivor and is the reachable worst case.
     let remove_subnet_node_id = queue_before
         .first()
-        .expect("registered queue is non-empty")
+        .expect("registration queue is non-empty")
         .id;
-    assert!(RegisteredSubnetNodesData::<T>::contains_key(
+    assert!(QueuedSubnetNodesData::<T>::contains_key(
         subnet_id,
         remove_subnet_node_id
     ));
@@ -2040,8 +2292,8 @@ fn seed_registered_remove_subnet_node_state<T: Config>(
 
 fn seed_remove_subnet_cleanup_state<T: Config>(
     subnet_id: u32,
-    active_nodes: u32,
-    registered_nodes: u32,
+    admitted_nodes: u32,
+    queued_nodes: u32,
     overwatch_nodes: u32,
 ) {
     let mut subnet = SubnetsData::<T>::get(subnet_id).expect("benchmark subnet must exist");
@@ -2059,12 +2311,12 @@ fn seed_remove_subnet_cleanup_state<T: Config>(
         .map(|(node_id, node)| (node.validator_id, node_id))
         .collect();
     target_nodes.extend(
-        RegisteredSubnetNodesData::<T>::iter_prefix(subnet_id)
+        QueuedSubnetNodesData::<T>::iter_prefix(subnet_id)
             .map(|(node_id, node)| (node.validator_id, node_id)),
     );
     assert_eq!(
         target_nodes.len() as u32,
-        active_nodes.saturating_add(registered_nodes)
+        admitted_nodes.saturating_add(queued_nodes)
     );
 
     // Exercise every optional node prefix cleared by clean_subnet_nodes, in addition to the peer,
@@ -2073,7 +2325,7 @@ fn seed_remove_subnet_cleanup_state<T: Config>(
         seed_common_remove_subnet_node_state::<T>(
             subnet_id,
             *node_id,
-            (index as u32) < active_nodes,
+            (index as u32) < admitted_nodes,
         );
     }
 
@@ -2114,6 +2366,40 @@ fn register_benchmark_overwatch_node<T: Config>(
         stake_to_be_added,
     ));
     (TotalOverwatchNodeUids::<T>::get(), coldkey)
+}
+
+/// Maximum payload and opening snapshot for conservative rejection-path measurements.
+fn overwatch_submission_fixture<T: Config>() -> (
+    u32,
+    T::AccountId,
+    Vec<OverwatchCommit<T::Hash>>,
+    Vec<OverwatchReveal<T>>,
+) {
+    let (id, _) = register_benchmark_overwatch_node::<T>(1, DEFAULT_SUBNET_NODE_STAKE);
+    seed_max_overwatch_opening_snapshot::<T>();
+    let hotkey = Network::<T>::get_overwatch_node_associated_hotkey(id).unwrap();
+    let epoch = CurrentOverwatchEpoch::<T>::get();
+    let salt: OverwatchRevealSalt<T> = vec![0xff; T::MaxOverwatchRevealSaltLength::get() as usize]
+        .try_into()
+        .unwrap();
+    let mut commits = Vec::new();
+    let mut reveals = Vec::new();
+    MaxSubnets::<T>::put(T::MaxPhysicalSubnetsUpperBound::get() - SUBNET_ROTATION_ALLOWANCE);
+    for subnet_id in 1..=T::MaxPhysicalSubnetsUpperBound::get() {
+        insert_subnet::<T>(subnet_id, SubnetState::Active, 0);
+        max_fill_benchmark_subnet_data::<T>(subnet_id);
+        commits.push(OverwatchCommit {
+            subnet_id,
+            weight: Network::<T>::hash_overwatch_commitment(id, subnet_id, epoch, 1, &salt),
+        });
+        reveals.push(OverwatchReveal {
+            subnet_id,
+            weight: 1,
+            salt: salt.clone(),
+        });
+    }
+    set_block_to_overwatch_commit_block::<T>(epoch);
+    (id, hotkey, commits, reveals)
 }
 
 // fn get_subnet_node_data(start: u32, end: u32) -> Vec<SubnetNodeConsensusData> {
@@ -2216,7 +2502,7 @@ pub fn get_initial_validator_ids(
 
 /// Build a registration whitelist for `start..end` without exceeding the bounded identity
 /// domain. Per-identity registration allowances let a Registered subnet still reach the full
-/// active-node ceiling.
+/// admitted-node ceiling.
 fn bounded_initial_validator_ids<T: Config>(start: u32, end: u32) -> BTreeMap<u32, u32> {
     let node_count = end.saturating_sub(start);
     let identity_count = node_count.min(T::MaxRegisteredNodesUpperBound::get());
@@ -2258,15 +2544,12 @@ pub fn get_simulated_consensus_data<T: Config>(
     let mut attests = BTreeMap::new();
     let mut data = Vec::new();
 
-    let max_subnet_nodes = MaxSubnetNodes::<T>::get();
-
     let block_number = get_current_block_as_u32::<T>();
     let epoch_length = T::EpochLength::get();
     let epoch = get_current_block_as_u32::<T>() / epoch_length;
 
     for n in 0..node_count {
-        // let node_id = subnet_id*max_subnet_nodes+n+1;
-        let node_id = subnet_id * max_subnet_nodes - max_subnet_nodes + n + 1;
+        let node_id = n + 1;
 
         // Simulate some score and block number
         let score = 1e+18 as u128;
@@ -2286,29 +2569,18 @@ pub fn get_simulated_consensus_data<T: Config>(
         });
     }
 
-    let included_subnet_nodes: Vec<ConsensusSubnetNode> =
-        Network::<T>::get_active_classified_subnet_nodes(
+    let admitted_subnet_nodes: Vec<ConsensusSubnetNode> =
+        Network::<T>::get_admitted_classified_subnet_nodes(
             subnet_id,
-            &SubnetNodeClass::Included,
+            &SubnetNodeClass::Probation,
             epoch,
         )
         .iter()
         .map(ConsensusSubnetNode::from)
         .collect();
 
-    let (validator_ids, emergency_active) =
-        Network::<T>::effective_consensus_validator_ids(subnet_id, epoch);
-    let emergency = if emergency_active {
-        EmergencySubnetNodeElectionData::<T>::get(subnet_id).map(|emergency_validator_data| {
-            Network::<T>::emergency_consensus_snapshot(
-                &emergency_validator_data,
-                validator_ids.clone(),
-            )
-        })
-    } else {
-        None
-    };
-    let validator_identity_ids = validator_ids
+    let validator_ids = Network::<T>::effective_consensus_validator_ids(subnet_id);
+    let validator_identity_ids: BTreeMap<u32, u32> = validator_ids
         .iter()
         .filter_map(|subnet_node_id| {
             SubnetNodeValidatorId::<T>::get(subnet_id, *subnet_node_id)
@@ -2316,8 +2588,15 @@ pub fn get_simulated_consensus_data<T: Config>(
         })
         .collect();
 
+    let weight_sum = data.iter().map(|entry| entry.score).sum();
+    let eligible_validator_identity_count = validator_identity_ids
+        .values()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .len() as u32;
+
     ConsensusData::<T> {
-        validator_id: subnet_id * max_subnet_nodes,
+        validator_id: 1,
         block: block_number,
         validator_epoch_progress: 0,
         validator_reward_factor: Network::<T>::percentage_factor_as_u128(),
@@ -2327,9 +2606,11 @@ pub fn get_simulated_consensus_data<T: Config>(
         data,
         prioritize_queue_node_id: None,
         remove_queue_node_id: None,
-        subnet_nodes: included_subnet_nodes,
+        subnet_nodes: admitted_subnet_nodes,
         args: None,
-        emergency,
+
+        weight_sum,
+        eligible_validator_identity_count,
     }
 }
 
@@ -2376,7 +2657,7 @@ pub fn run_subnet_consensus_step<T: Config>(
         if SubnetNodeReputation::<T>::get(subnet_id, _n).is_some() {
             let is_validator = match SubnetNodesData::<T>::try_get(subnet_id, _n) {
                 Ok(subnet_node) => {
-                    subnet_node.has_classification(&SubnetNodeClass::Validator, subnet_epoch)
+                    subnet_node.has_classification(&SubnetNodeClass::Active, subnet_epoch)
                 }
                 Err(()) => false,
             };
@@ -2410,7 +2691,7 @@ pub fn run_subnet_consensus_step<T: Config>(
         if SubnetNodeReputation::<T>::get(subnet_id, _n).is_some() {
             let is_validator = match SubnetNodesData::<T>::try_get(subnet_id, _n) {
                 Ok(subnet_node) => {
-                    subnet_node.has_classification(&SubnetNodeClass::Validator, subnet_epoch)
+                    subnet_node.has_classification(&SubnetNodeClass::Active, subnet_epoch)
                 }
                 Err(()) => false,
             };
@@ -2439,33 +2720,6 @@ pub fn run_subnet_consensus_step<T: Config>(
     }
 }
 
-fn to_bounded<Len: frame_support::traits::Get<u32>>(s: &str) -> BoundedVec<u8, Len> {
-    BoundedVec::try_from(s.as_bytes().to_vec()).expect("String too long")
-}
-
-fn benchmark_identity<T: Config>() -> IdentityData<T> {
-    IdentityData::<T> {
-        name: Some(to_bounded::<<T as Config>::MaxVectorLength>(
-            "benchmark-validator",
-        )),
-        url: Some(to_bounded::<<T as Config>::MaxUrlLength>(
-            "https://hypertensor.example",
-        )),
-        image: None,
-        discord: Some(to_bounded::<<T as Config>::MaxSocialIdLength>("validator")),
-        x: None,
-        telegram: None,
-        github: Some(to_bounded::<<T as Config>::MaxUrlLength>(
-            "https://github.com/hypertensor",
-        )),
-        hugging_face: None,
-        description: Some(to_bounded::<<T as Config>::MaxVectorLength>(
-            "benchmark identity",
-        )),
-        misc: None,
-    }
-}
-
 fn build_owner_benchmark_subnet<T: Config>() -> (u32, T::AccountId) {
     let end = MinSubnetNodes::<T>::get();
     build_activated_subnet::<T>(
@@ -2480,15 +2734,11 @@ fn build_owner_benchmark_subnet<T: Config>() -> (u32, T::AccountId) {
     (subnet_id, owner)
 }
 
-pub fn make_commit<T: Config>(weight: u128, salt: Vec<u8>) -> T::Hash {
-    T::Hashing::hash_of(&(weight, salt))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AlternateEmissionMode {
     Missing,
     Rejected,
-    Emergency,
+    Accepted,
 }
 
 struct AlternateEmissionContext {
@@ -2527,34 +2777,8 @@ fn max_emission_identity<T: Config>() -> IdentityData<T> {
 }
 
 fn max_fill_emission_queue<T: Config>(subnet_id: u32) {
-    let max_bytes: NetworkBytes<T> = vec![9; T::MaxVectorLength::get() as usize]
-        .try_into()
-        .expect("maximum queue payload fits its configured bound");
-    SubnetNodeQueue::<T>::mutate(subnet_id, |queue| {
-        for node in queue.iter_mut() {
-            let peer_info = node
-                .peer_info
-                .clone()
-                .expect("registered benchmark queue node has peer information");
-            node.peer_info = Some(PeerInfo {
-                peer_id: peer_info.peer_id.clone(),
-                multiaddr: Some(max_bytes.clone()),
-            });
-            node.bootnode_peer_info = Some(PeerInfo {
-                peer_id: peer_info.peer_id.clone(),
-                multiaddr: Some(max_bytes.clone()),
-            });
-            node.client_peer_info = Some(PeerInfo {
-                peer_id: peer_info.peer_id,
-                multiaddr: Some(max_bytes.clone()),
-            });
-            node.unique = Some(max_bytes.clone());
-            node.non_unique = Some(max_bytes.clone());
-        }
-    });
-
     for node in SubnetNodeQueue::<T>::get(subnet_id) {
-        RegisteredSubnetNodesData::<T>::insert(subnet_id, node.id, node);
+        seed_common_remove_subnet_node_state::<T>(subnet_id, node.id, false);
     }
 }
 
@@ -2565,23 +2789,23 @@ fn prepare_accepted_queue_mutations<T: Config>(
     assert!((1..=T::MaxRegisteredNodesUpperBound::get()).contains(&q));
     NewRegistrationCostMultiplier::<T>::set(1_000_000_000_000_000_000);
     MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-    // A full active set prevents the operational queue from consuming these registrations while
+    // A full admitted set prevents the operational queue from consuming these registrations while
     // they age through the proposal-removal immunity period. Registered capacity is independent,
     // so the reachable total is `MaxSubnetNodes + q` (at most 576).
-    let active_nodes = T::MaxSubnetNodesUpperBound::get();
+    let admitted_nodes = T::MaxSubnetNodesUpperBound::get();
     build_activated_subnet::<T>(
         DEFAULT_SUBNET_NAME.into(),
         0,
-        active_nodes,
+        admitted_nodes,
         DEFAULT_DEPOSIT_AMOUNT,
         DEFAULT_SUBNET_NODE_STAKE,
     );
     let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
     MaxRegisteredNodes::<T>::insert(subnet_id, q);
-    build_registered_subnet_nodes::<T>(
+    build_queued_subnet_nodes::<T>(
         subnet_id,
-        active_nodes,
-        active_nodes.saturating_add(q),
+        admitted_nodes,
+        admitted_nodes.saturating_add(q),
         DEFAULT_DEPOSIT_AMOUNT,
         DEFAULT_SUBNET_NODE_STAKE,
         true,
@@ -2594,10 +2818,13 @@ fn prepare_accepted_queue_mutations<T: Config>(
 
     let queue = SubnetNodeQueue::<T>::get(subnet_id);
     assert_eq!(queue.len() as u32, q);
-    assert_eq!(TotalActiveSubnetNodes::<T>::get(subnet_id), active_nodes);
+    assert_eq!(
+        TotalAdmittedSubnetNodes::<T>::get(subnet_id),
+        admitted_nodes
+    );
     assert_eq!(
         TotalSubnetNodes::<T>::get(subnet_id),
-        active_nodes.saturating_add(q)
+        admitted_nodes.saturating_add(q)
     );
     assert!(queue
         .iter()
@@ -2628,11 +2855,11 @@ fn prepare_accepted_queue_mutations<T: Config>(
         policy: ConsensusPolicySnapshot::default(),
         validator_subnet_node_id: 0,
         validator_node_stake_balance: 0,
-        validator_delegate_stake_balance: 0,
         validator_epoch_progress: 0,
         validator_reward_factor: 0,
         attestation_ratio: Network::<T>::percentage_factor_as_u128(),
-        identity_attestation_ratio: 0,
+        // Queue mutations require the distinct-identity supermajority too.
+        identity_attestation_ratio: Network::<T>::percentage_factor_as_u128(),
         identity_attestation_count: 0,
         eligible_validator_identity_count: 0,
         weight_sum: 0,
@@ -2642,7 +2869,6 @@ fn prepare_accepted_queue_mutations<T: Config>(
         subnet_nodes: Vec::new(),
         prioritize_queue_node_id: Some(prioritize_queue_node_id),
         remove_queue_node_id: Some(remove_queue_node_id),
-        emergency: None,
     };
     (
         subnet_id,
@@ -2653,19 +2879,15 @@ fn prepare_accepted_queue_mutations<T: Config>(
 }
 
 /// Build a reachable alternate settlement step. Historical work is parameterized by `h`, every
-/// snapshotted node remains live, and the active/electable counters and indexes describe exactly
-/// those `h` records. The subnet is paused before the timed call so settlement is measured without
-/// mixing in independently benchmarked current-election and ready-queue work.
+/// snapshotted node remains live, and the admitted/electable counters and indexes describe exactly
+/// those `h` records. The timed call measures settlement directly, without including
+/// independently benchmarked current-election and ready-queue work.
 fn prepare_alternate_emission_step<T: Config>(
     h: u32,
     mode: AlternateEmissionMode,
 ) -> AlternateEmissionContext {
     let max_h = T::MaxSubnetNodesUpperBound::get();
-    let emergency_nodes = T::MaxEmergencySubnetNodesUpperBound::get().min(h);
     assert!((3..=max_h).contains(&h));
-    if mode == AlternateEmissionMode::Emergency {
-        assert_eq!(emergency_nodes, T::MaxEmergencySubnetNodesUpperBound::get());
-    }
 
     NewRegistrationCostMultiplier::<T>::set(1_000_000_000_000_000_000);
     MaxSubnetNodes::<T>::set(max_h);
@@ -2697,7 +2919,7 @@ fn prepare_alternate_emission_step<T: Config>(
                 account_id: delegate_account,
                 rate: percentage.saturating_div(10),
             });
-            validator.identity = Some(identity.clone());
+            ValidatorMetadata::<T>::insert(validator_id, identity.clone());
         });
         SubnetNodeReputation::<T>::insert(subnet_id, subnet_node_id, percentage);
     }
@@ -2709,15 +2931,13 @@ fn prepare_alternate_emission_step<T: Config>(
     let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, validator_subnet_node_id)
         .expect("benchmark proposer has a validator identity");
 
-    let mut policy = Network::<T>::consensus_policy_snapshot(subnet_id, previous_subnet_epoch);
+    let mut policy = Network::<T>::consensus_policy_snapshot(subnet_id);
     policy.min_attestation_percentage = percentage;
     policy.super_majority_attestation_ratio = percentage;
     policy.validator_identity_attestation_percentage = percentage;
     policy.base_slash_percentage = percentage;
     policy.max_slash_amount = u128::MAX;
-    policy.validator_delegate_stake_slash_threshold = percentage;
-    policy.base_validator_delegate_stake_slash_percentage = percentage;
-    policy.max_validator_delegate_stake_slash_amount = u128::MAX;
+    policy.strong_rejection_threshold = percentage;
     policy.validator_absent_subnet_reputation_factor = percentage;
     policy.not_in_consensus_subnet_reputation_factor = percentage;
     policy.min_subnet_node_reputation = percentage;
@@ -2727,11 +2947,7 @@ fn prepare_alternate_emission_step<T: Config>(
     policy.reputation_factors.validator_absent_decrease = percentage;
     policy.reputation_factors.validator_non_consensus_decrease = percentage;
 
-    let eligible_count = if mode == AlternateEmissionMode::Emergency {
-        emergency_nodes
-    } else {
-        h
-    };
+    let eligible_count = h;
     let eligible_subnet_node_ids: Vec<u32> = (1..=eligible_count).collect();
     let eligible_validator_identity_ids: BTreeMap<u32, u32> = eligible_subnet_node_ids
         .iter()
@@ -2750,25 +2966,22 @@ fn prepare_alternate_emission_step<T: Config>(
         ElectedConsensusRound {
             validator_subnet_node_id,
             validator_id,
-            emergency: (mode == AlternateEmissionMode::Emergency).then(|| {
-                EmergencyConsensusSnapshot {
-                    subnet_node_ids: eligible_subnet_node_ids.clone(),
-                    reputation_factors: policy.reputation_factors,
-                    min_subnet_node_reputation: policy.min_subnet_node_reputation,
-                    min_weight_decrease_reputation_threshold: policy
-                        .min_weight_decrease_reputation_threshold,
-                }
-            }),
             eligible_subnet_node_ids: eligible_subnet_node_ids.clone(),
             eligible_validator_identity_ids: eligible_validator_identity_ids.clone(),
             validator_node_stake_balance: NodeSubnetStake::<T>::get(
                 validator_subnet_node_id,
                 subnet_id,
             ),
-            validator_delegate_stake_balance: delegate_pool,
             policy,
         },
     );
+
+    let snapshot = Network::<T>::snapshot_consensus_attestor_weights(
+        subnet_id,
+        &policy,
+        &eligible_validator_identity_ids,
+    );
+    SubnetConsensusAttestorWeights::<T>::insert(subnet_id, previous_subnet_epoch, snapshot);
 
     if mode != AlternateEmissionMode::Missing {
         let attest_count = if mode == AlternateEmissionMode::Rejected {
@@ -2802,27 +3015,6 @@ fn prepare_alternate_emission_step<T: Config>(
             })
             .collect();
 
-        let emergency = if mode == AlternateEmissionMode::Emergency {
-            let emergency_data = EmergencySubnetValidatorData {
-                subnet_node_ids: eligible_subnet_node_ids.clone(),
-                target_emergency_validators_epochs: 1,
-                max_emergency_validators_epoch: u32::MAX,
-                total_epochs: 0,
-                activated: true,
-                started_subnet_epoch: previous_subnet_epoch,
-                reputation_factors: policy.reputation_factors,
-                min_subnet_node_reputation: policy.min_subnet_node_reputation,
-                min_weight_decrease_reputation_threshold: u128::MAX,
-            };
-            EmergencySubnetNodeElectionData::<T>::insert(subnet_id, emergency_data.clone());
-            Some(Network::<T>::emergency_consensus_snapshot(
-                &emergency_data,
-                eligible_subnet_node_ids.clone(),
-            ))
-        } else {
-            None
-        };
-
         SubnetConsensusSubmission::<T>::insert(
             subnet_id,
             previous_subnet_epoch,
@@ -2832,6 +3024,12 @@ fn prepare_alternate_emission_step<T: Config>(
                 validator_epoch_progress: 0,
                 validator_reward_factor: percentage,
                 validator_ids: eligible_subnet_node_ids.clone(),
+                eligible_validator_identity_count: eligible_validator_identity_ids
+                    .values()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                    .len() as u32,
+                weight_sum: h as u128,
                 validator_identity_ids: eligible_validator_identity_ids,
                 attests,
                 subnet_nodes,
@@ -2839,25 +3037,12 @@ fn prepare_alternate_emission_step<T: Config>(
                 remove_queue_node_id: None,
                 data,
                 args: None,
-                emergency,
             },
         );
         SubnetConsensusSubmissionMaxItems::<T>::insert(subnet_id, previous_subnet_epoch, h);
-        SubnetConsensusAttestorWeights::<T>::insert(
-            subnet_id,
-            previous_subnet_epoch,
-            ConsensusAttestorWeightSnapshot {
-                weights: eligible_subnet_node_ids
-                    .iter()
-                    .map(|node_id| (*node_id, 1))
-                    .collect(),
-                total_weight: eligible_count as u128,
-            },
-        );
     } else {
         SubnetConsensusSubmission::<T>::remove(subnet_id, previous_subnet_epoch);
         SubnetConsensusSubmissionMaxItems::<T>::remove(subnet_id, previous_subnet_epoch);
-        SubnetConsensusAttestorWeights::<T>::remove(subnet_id, previous_subnet_epoch);
     }
 
     increase_epochs::<T>(1);
@@ -2870,20 +3055,8 @@ fn prepare_alternate_emission_step<T: Config>(
     );
 
     // Mirror the live election lifecycle so every alternate settlement benchmark measures the
-    // exact-once fence and both slash-liability release paths, not only a hand-built round.
+    // exact-once settlement fence and immutable allocation.
     ConsensusRoundSettlementStatus::<T>::insert(subnet_id, previous_subnet_epoch, false);
-    PendingConsensusRoundSettlementEpoch::<T>::insert(subnet_id, previous_subnet_epoch);
-    ConsensusRoundSettlementEmissionEpoch::<T>::insert(
-        subnet_id,
-        previous_subnet_epoch,
-        current_epoch,
-    );
-    NodeStakePendingSlashLiabilityCount::<T>::insert(subnet_id, validator_subnet_node_id, 1);
-    ValidatorDelegateStakePendingSlashLiabilityCount::<T>::insert(validator_id, 1);
-    let nominal_unlock_block =
-        Network::<T>::get_current_block_as_u32().saturating_add(T::EpochLength::get());
-    NodeStakeSlashLockUntil::<T>::insert(subnet_id, validator_subnet_node_id, nominal_unlock_block);
-    ValidatorDelegateStakeSlashLockUntil::<T>::insert(validator_id, nominal_unlock_block);
 
     // A validator slot vector may have any insertion/removal order. Put the rejected attestors at
     // the tail so each of the bounded removal operations scans the largest reachable prefix while
@@ -2891,7 +3064,7 @@ fn prepare_alternate_emission_step<T: Config>(
     if mode == AlternateEmissionMode::Rejected {
         let election_slots: Vec<u32> = (1..=h).rev().collect();
         for (index, subnet_node_id) in election_slots.iter().enumerate() {
-            NodeSlotIndex::<T>::insert(subnet_id, subnet_node_id, index as u32);
+            NodeElectionSlotIndex::<T>::insert(subnet_id, subnet_node_id, index as u32);
         }
         SubnetNodeElectionSlots::<T>::insert(subnet_id, election_slots);
         TotalSubnetElectableNodes::<T>::insert(subnet_id, h);
@@ -2908,17 +3081,10 @@ fn prepare_alternate_emission_step<T: Config>(
             subnet_weights,
         },
     );
+    SubnetRewardCapacitor::<T>::insert(subnet_id, DEFAULT_SCORE);
     max_fill_benchmark_subnet_data::<T>(subnet_id);
-    SubnetsData::<T>::mutate(subnet_id, |maybe_subnet| {
-        let subnet = maybe_subnet.as_mut().expect("benchmark subnet must exist");
-        subnet.state = SubnetState::Paused;
-        subnet.pause = Some(SubnetPauseData {
-            started_global_epoch: current_epoch,
-            started_subnet_epoch: current_subnet_epoch,
-        });
-    });
 
-    assert_eq!(TotalActiveSubnetNodes::<T>::get(subnet_id), h);
+    assert_eq!(TotalAdmittedSubnetNodes::<T>::get(subnet_id), h);
     assert_eq!(TotalSubnetNodes::<T>::get(subnet_id), h);
     assert_eq!(TotalSubnetElectableNodes::<T>::get(subnet_id), h);
     assert!(SubnetNodeQueue::<T>::get(subnet_id).is_empty());
@@ -3038,18 +3204,22 @@ fn prepare_mixed_swap_benchmark<T: Config>(
                 ),
                 rate: u128::MAX,
             });
-            validator.identity = Some(max_emission_identity::<T>());
+            ValidatorMetadata::<T>::insert(validator_id, max_emission_identity::<T>());
         });
     }
 
-    let queued_at_block = get_current_block_as_u32::<T>();
+    let queued_at_running_block = get_current_block_as_u32::<T>();
     let execute_after_blocks = T::EpochLength::get();
-    let block_number = queued_at_block.saturating_add(execute_after_blocks);
+    let block_number = queued_at_running_block.saturating_add(execute_after_blocks);
     assert_eq!(
-        block_number.saturating_sub(queued_at_block),
+        block_number.saturating_sub(queued_at_running_block),
         execute_after_blocks
     );
     frame_system::Pallet::<T>::set_block_number(u32_to_block::<T>(block_number));
+
+    for subnet_id in subnet_ids.iter().copied() {
+        seed_subnet_net_flow_checkpoint::<T>(subnet_id, 1);
+    }
 
     let missing_subnet_id = u32::MAX;
     assert!(!SubnetsData::<T>::contains_key(missing_subnet_id));
@@ -3070,7 +3240,7 @@ fn prepare_mixed_swap_benchmark<T: Config>(
                     to_validator_id: validator_id,
                     balance,
                     min_shares_out: 1,
-                    execute_before_block: u32::MAX,
+                    execute_before_running_block: u32::MAX,
                 }
             }
             MixedSwapBranch::Subnet => {
@@ -3081,7 +3251,7 @@ fn prepare_mixed_swap_benchmark<T: Config>(
                     to_subnet_id,
                     balance,
                     min_shares_out: 1,
-                    execute_before_block: u32::MAX,
+                    execute_before_running_block: u32::MAX,
                 }
             }
             MixedSwapBranch::Refund => {
@@ -3093,7 +3263,7 @@ fn prepare_mixed_swap_benchmark<T: Config>(
                     to_subnet_id: missing_subnet_id,
                     balance,
                     min_shares_out: 1,
-                    execute_before_block: u32::MAX,
+                    execute_before_running_block: u32::MAX,
                 }
             }
         };
@@ -3102,7 +3272,7 @@ fn prepare_mixed_swap_benchmark<T: Config>(
             QueuedSwapItem {
                 id: queue_id,
                 call,
-                queued_at_block,
+                queued_at_running_block,
                 execute_after_blocks,
             },
         );
@@ -3232,28 +3402,393 @@ where
     ));
 }
 
+/// Keep the full live/queued metadata present outside the measured metadata setter.
+fn node_metadata_update_fixture<T: Config>(queued: bool, create: bool) -> (u32, u32, T::AccountId) {
+    let active = MinSubnetNodes::<T>::get();
+    build_activated_subnet::<T>(
+        DEFAULT_SUBNET_NAME.into(),
+        0,
+        active,
+        DEFAULT_DEPOSIT_AMOUNT,
+        DEFAULT_SUBNET_NODE_STAKE,
+    );
+    let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
+    let node_id = if queued {
+        let count = T::MaxRegisteredNodesUpperBound::get();
+        MaxRegisteredNodes::<T>::insert(subnet_id, count);
+        build_queued_subnet_nodes::<T>(
+            subnet_id,
+            active,
+            active + count,
+            DEFAULT_DEPOSIT_AMOUNT,
+            DEFAULT_SUBNET_NODE_STAKE,
+            true,
+        );
+        for id in active + 1..=active + count {
+            capacity::max_fill_node::<T>(subnet_id, id);
+        }
+        active + count
+    } else {
+        capacity::max_fill_node::<T>(subnet_id, active);
+        active
+    };
+    if create {
+        assert_ok!(Network::<T>::do_update_node_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_bootnode_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_client_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_unique(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_non_unique(
+            subnet_id, node_id, None
+        ));
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+    }
+    let coldkey = Network::<T>::get_subnet_node_associated_coldkey(subnet_id, node_id).unwrap();
+    frame_system::Pallet::<T>::reset_events();
+    (subnet_id, node_id, coldkey)
+}
+
 #[benchmarks]
 mod benchmarks {
     use super::*;
+
+    /// Two adjacent parameter values select the same case, so FRAME can analyze a fixed
+    /// scenario without its single-value regression error. Never fit time across case IDs.
+    #[benchmark(extra)]
+    fn capacity_promotion_settlement(c: Linear<0, { 2 * promotions::LAST_CASE + 1 }>) {
+        let fixture = promotions::fixture::<T>(promotions::case(c / 2));
+        frame_system::Pallet::<T>::reset_events();
+        #[block]
+        {
+            Network::<T>::emission_settlement_step(
+                &mut WeightMeter::new(),
+                fixture.round.epoch + 1,
+                fixture.round.subnet_id,
+            );
+        }
+        promotions::verify::<T>(&fixture, false);
+    }
+
+    /// Actual metered hook. Verification rejects fast samples caused by skipped admission.
+    #[benchmark(extra)]
+    fn capacity_promotion_on_initialize(c: Linear<0, { 2 * promotions::LAST_CASE + 1 }>) {
+        let fixture = promotions::fixture::<T>(promotions::case(c / 2));
+        let block = frame_system::Pallet::<T>::block_number();
+        frame_system::Pallet::<T>::reset_events();
+        let charged;
+        #[block]
+        {
+            charged = Network::<T>::on_initialize(block);
+        }
+        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
+        promotions::verify::<T>(&fixture, true);
+    }
+
+    /// Isolate the helper with an existing list of e candidates, including the final slot.
+    #[benchmark(extra)]
+    fn capacity_promotion_single(e: Linear<6, 1023>) {
+        let e = e / 2;
+        let fixture = promotions::fixture::<T>(promotions::Case {
+            nodes: e + 1,
+            probation: 1,
+            profile: 0,
+        });
+        let subnet = fixture.round.subnet_id;
+        frame_system::Pallet::<T>::reset_events();
+        let promoted;
+        #[block]
+        {
+            promoted = Network::<T>::promote_probation_node_to_active(
+                subnet,
+                e + 1,
+                fixture.round.epoch + 1,
+                &Default::default(),
+            );
+        }
+        assert!(promoted);
+        assert_eq!(
+            SubnetNodeElectionSlots::<T>::get(subnet).len(),
+            (e + 1) as usize
+        );
+        assert_eq!(NodeElectionSlotIndex::<T>::get(subnet, e + 1), Some(e));
+        assert!(!SubnetNodeProbationProgress::<T>::contains_key(
+            subnet,
+            e + 1
+        ));
+    }
+
+    /// Research only: isolate preparation of an immutable submitted round for settlement.
+    #[benchmark(extra)]
+    fn capacity_precheck(
+        h: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
+    ) {
+        let fixture = capacity::settlement_fixture::<T>(h);
+        frame_system::Pallet::<T>::reset_events();
+        let result;
+        #[block]
+        {
+            result = Network::<T>::precheck_subnet_consensus_submission(
+                fixture.subnet_id,
+                fixture.epoch,
+            )
+            .0;
+        }
+        let result = result.expect("capacity round must pass precheck");
+        assert_eq!(result.data.len() as u32, h);
+        assert_eq!(result.eligible_validator_identity_count, h);
+        assert_eq!(result.identity_attestation_count, h);
+        assert_eq!(
+            result.weight_sum,
+            result.data.iter().map(|entry| entry.score).sum::<u128>()
+        );
+    }
+
+    /// Research only: complete healthy settlement with circulating validator-pool shares.
+    /// Keep separate from weight generation so research cannot silently replace admission weights.
+    #[benchmark(extra)]
+    fn capacity_settlement(
+        h: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
+    ) {
+        let fixture = capacity::settlement_fixture::<T>(h);
+        frame_system::Pallet::<T>::reset_events();
+        #[block]
+        {
+            Network::<T>::emission_settlement_step(
+                &mut WeightMeter::new(),
+                Network::<T>::get_current_subnet_epoch_as_u32(fixture.subnet_id),
+                fixture.subnet_id,
+            );
+        }
+        capacity::verify_settlement::<T>(&fixture);
+    }
+
+    /// Research only: actual metered hook, including settlement, next election and maintenance.
+    /// Verification fails if weight admission silently skips either mandatory operation.
+    #[benchmark(extra)]
+    fn capacity_on_initialize(
+        h: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
+    ) {
+        let fixture = capacity::settlement_fixture::<T>(h);
+        let block = frame_system::Pallet::<T>::block_number();
+        frame_system::Pallet::<T>::reset_events();
+        #[block]
+        {
+            Network::<T>::on_initialize(block);
+        }
+        capacity::verify_settlement::<T>(&fixture);
+        let epoch = Network::<T>::get_current_subnet_epoch_as_u32(fixture.subnet_id);
+        assert!(SubnetElectedValidator::<T>::contains_key(
+            fixture.subnet_id,
+            epoch
+        ));
+        let snapshot = SubnetConsensusAttestorWeights::<T>::get(fixture.subnet_id, epoch)
+            .expect("the next election must persist weights inside the metered hook");
+        let round = SubnetElectedValidator::<T>::get(fixture.subnet_id, epoch).unwrap();
+        assert_eq!(snapshot.weights.len(), round.eligible_subnet_node_ids.len());
+    }
+
+    /// Accepted settlement with all three sequential reputation adjustments and real payouts.
+    #[benchmark(extra)]
+    fn capacity_settlement_reputation(h: Linear<64, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>) {
+        let fixture = capacity::settlement_fixture_with_reputation::<T>(h, true, true);
+        frame_system::Pallet::<T>::reset_events();
+        #[block]
+        {
+            Network::<T>::emission_settlement_step(
+                &mut WeightMeter::new(),
+                Network::<T>::get_current_subnet_epoch_as_u32(fixture.subnet_id),
+                fixture.subnet_id,
+            );
+        }
+        capacity::verify_settlement::<T>(&fixture);
+        capacity::verify_combined_reputation::<T>(&fixture);
+    }
+
+    /// Full hook with three attestors and the maximum reachable non-attestor population.
+    #[benchmark(extra)]
+    fn capacity_on_initialize_reputation(h: Linear<64, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>) {
+        let fixture = capacity::settlement_fixture_with_reputation::<T>(h, true, true);
+        let block = frame_system::Pallet::<T>::block_number();
+        frame_system::Pallet::<T>::reset_events();
+        #[block]
+        {
+            Network::<T>::on_initialize(block);
+        }
+        capacity::verify_settlement::<T>(&fixture);
+        capacity::verify_combined_reputation::<T>(&fixture);
+        let epoch = Network::<T>::get_current_subnet_epoch_as_u32(fixture.subnet_id);
+        assert!(SubnetElectedValidator::<T>::contains_key(
+            fixture.subnet_id,
+            epoch
+        ));
+        let snapshot = SubnetConsensusAttestorWeights::<T>::get(fixture.subnet_id, epoch)
+            .expect("the next election must persist weights inside the metered hook");
+        let round = SubnetElectedValidator::<T>::get(fixture.subnet_id, epoch).unwrap();
+        assert_eq!(snapshot.weights.len(), round.eligible_subnet_node_ids.len());
+    }
+
+    /// Research only: ordinary proposal with a full, maximum-metadata registration queue.
+    #[benchmark(extra)]
+    fn capacity_proposal(
+        h: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
+    ) {
+        let subnet_id = capacity::elected_fixture::<T>(h);
+        let (priority, remove) = capacity::max_queue::<T>(subnet_id, h);
+        let epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+        let proposer = SubnetElectedValidator::<T>::get(subnet_id, epoch)
+            .unwrap()
+            .validator_subnet_node_id;
+        let hotkey = Network::<T>::get_subnet_node_associated_hotkey(subnet_id, proposer).unwrap();
+        let data = get_subnet_node_consensus_data::<T>(subnet_id, h, 0, h);
+        let args: ValidatorArgs<T> = vec![0xff; T::ValidatorArgsLimit::get() as usize]
+            .try_into()
+            .unwrap();
+        frame_system::Pallet::<T>::reset_events();
+        #[block]
+        {
+            assert_ok!(Network::<T>::propose_attestation(
+                RawOrigin::Signed(hotkey).into(),
+                subnet_id,
+                data,
+                Some(priority),
+                Some(remove),
+                Some(args.clone()),
+                Some(args)
+            ));
+        }
+        let submission = SubnetConsensusSubmission::<T>::get(subnet_id, epoch).unwrap();
+        assert_eq!(submission.data.len(), h as usize);
+        assert_eq!(submission.prioritize_queue_node_id, Some(priority));
+        assert_eq!(submission.remove_queue_node_id, Some(remove));
+    }
+
+    /// Research only: the final explicit attestation rewrites the largest aggregate record.
+    #[benchmark(extra)]
+    fn capacity_attest_last(
+        h: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
+    ) {
+        let subnet_id = capacity::elected_fixture::<T>(h);
+        capacity::propose::<T>(subnet_id, h);
+        let epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+        let proposer = SubnetElectedValidator::<T>::get(subnet_id, epoch)
+            .unwrap()
+            .validator_subnet_node_id;
+        let last = (1..=h).rev().find(|id| *id != proposer).unwrap();
+        let args: ValidatorArgs<T> = vec![0xff; T::ValidatorArgsLimit::get() as usize]
+            .try_into()
+            .unwrap();
+        for id in (1..=h).filter(|id| *id != proposer && *id != last) {
+            let hotkey = Network::<T>::get_subnet_node_associated_hotkey(subnet_id, id).unwrap();
+            assert_ok!(Network::<T>::attest(
+                RawOrigin::Signed(hotkey).into(),
+                subnet_id,
+                id,
+                Some(args.clone())
+            ));
+        }
+        let hotkey = Network::<T>::get_subnet_node_associated_hotkey(subnet_id, last).unwrap();
+        frame_system::Pallet::<T>::reset_events();
+        #[block]
+        {
+            assert_ok!(Network::<T>::attest(
+                RawOrigin::Signed(hotkey).into(),
+                subnet_id,
+                last,
+                Some(args)
+            ));
+        }
+        assert_eq!(
+            SubnetConsensusSubmission::<T>::get(subnet_id, epoch)
+                .unwrap()
+                .attests
+                .len(),
+            h as usize
+        );
+    }
+
+    /// Research only: all h-1 explicit attestations, including repeated aggregate decoding.
+    /// This is not an atomic runtime call or an inclusion-throughput measurement.
+    #[benchmark(extra)]
+    fn capacity_attest_all(
+        h: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
+    ) {
+        let subnet_id = capacity::elected_fixture::<T>(h);
+        capacity::propose::<T>(subnet_id, h);
+        let epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+        let proposer = SubnetElectedValidator::<T>::get(subnet_id, epoch)
+            .unwrap()
+            .validator_subnet_node_id;
+        let signers: Vec<_> = (1..=h)
+            .filter(|id| *id != proposer)
+            .map(|id| {
+                (
+                    id,
+                    Network::<T>::get_subnet_node_associated_hotkey(subnet_id, id).unwrap(),
+                )
+            })
+            .collect();
+        let data: ValidatorArgs<T> = vec![0xff; T::ValidatorArgsLimit::get() as usize]
+            .try_into()
+            .unwrap();
+        frame_system::Pallet::<T>::reset_events();
+        #[block]
+        {
+            for (id, signer) in &signers {
+                assert_ok!(Network::<T>::attest(
+                    RawOrigin::Signed(signer.clone()).into(),
+                    subnet_id,
+                    *id,
+                    Some(data.clone())
+                ));
+            }
+        }
+        assert_eq!(
+            SubnetConsensusSubmission::<T>::get(subnet_id, epoch)
+                .unwrap()
+                .attests
+                .len(),
+            h as usize
+        );
+    }
 
     #[benchmark]
     fn register_validator() {
         let coldkey = get_account::<T>("benchmark_validator_coldkey", 0);
         let hotkey = get_account::<T>("benchmark_validator_hotkey", 0);
+        fund_validator_registration::<T>(&coldkey);
+        let balance_before = T::Currency::free_balance(&coldkey);
+        let issuance_before = T::Currency::total_issuance();
+        let burn = Network::<T>::u128_to_balance(T::Economics::get().validator_registration_burn)
+            .expect("registration burn fits the currency balance");
         let reward_rate = DEFAULT_VALIDATOR_REWARD_RATE;
+        let identity = max_emission_identity::<T>();
+        let delegate_account = DelegateAccount {
+            account_id: get_account::<T>("registration-beneficiary", 0),
+            rate: Network::<T>::percentage_factor_as_u128() / 10,
+        };
 
         #[extrinsic_call]
         register_validator(
             RawOrigin::Signed(coldkey.clone()),
             hotkey.clone(),
             reward_rate,
-            None,
-            None,
+            Some(delegate_account),
+            Some(identity.clone()),
         );
 
         let validator_id = ColdkeyValidatorId::<T>::get(&coldkey).unwrap();
+        assert_eq!(T::Currency::free_balance(&coldkey), balance_before - burn);
+        assert_eq!(T::Currency::total_issuance(), issuance_before - burn);
         assert_eq!(ValidatorColdkey::<T>::get(validator_id), Some(coldkey));
         assert_eq!(ValidatorIdHotkey::<T>::get(validator_id), Some(hotkey));
+        assert_eq!(ValidatorMetadata::<T>::get(validator_id), Some(identity));
     }
 
     #[benchmark]
@@ -3343,7 +3878,10 @@ mod benchmarks {
     fn update_validator_identity() {
         let validator_id = 1;
         let (coldkey, _hotkey) = ensure_validator::<T>(validator_id);
-        let identity = benchmark_identity::<T>();
+        let identity = max_emission_identity::<T>();
+        let mut previous_identity = identity.clone();
+        previous_identity.name.as_mut().unwrap()[0] = 0xff;
+        ValidatorMetadata::<T>::insert(validator_id, previous_identity);
 
         #[extrinsic_call]
         update_validator_identity(
@@ -3352,10 +3890,32 @@ mod benchmarks {
             Some(identity.clone()),
         );
 
-        assert_eq!(
-            ValidatorsData::<T>::get(validator_id).identity,
-            Some(identity)
+        assert_eq!(ValidatorMetadata::<T>::get(validator_id), Some(identity));
+    }
+
+    #[benchmark]
+    fn update_validator_identity_create() {
+        let validator_id = 1;
+        let (coldkey, _) = ensure_validator::<T>(validator_id);
+        ValidatorMetadata::<T>::remove(validator_id);
+        let identity = max_emission_identity::<T>();
+        #[extrinsic_call]
+        update_validator_identity(
+            RawOrigin::Signed(coldkey),
+            validator_id,
+            Some(identity.clone()),
         );
+        assert_eq!(ValidatorMetadata::<T>::get(validator_id), Some(identity));
+    }
+
+    #[benchmark]
+    fn update_validator_identity_clear() {
+        let validator_id = 1;
+        let (coldkey, _) = ensure_validator::<T>(validator_id);
+        ValidatorMetadata::<T>::insert(validator_id, max_emission_identity::<T>());
+        #[extrinsic_call]
+        update_validator_identity(RawOrigin::Signed(coldkey), validator_id, None);
+        assert!(!ValidatorMetadata::<T>::contains_key(validator_id));
     }
 
     #[benchmark]
@@ -3386,8 +3946,6 @@ mod benchmarks {
         register_subnet_data.bootnodes = maximum_benchmark_bootnodes::<T>();
         let expected_name = register_subnet_data.name.clone();
 
-        let current_block_number = get_current_block_as_u32::<T>();
-
         #[extrinsic_call]
         register_subnet(
             RawOrigin::Signed(funded_initializer.clone()),
@@ -3396,6 +3954,13 @@ mod benchmarks {
         );
 
         let subnet_id = SubnetName::<T>::get(&expected_name).unwrap();
+        assert_eq!(
+            SubnetNetFlows::<T>::get(subnet_id),
+            Some(SubnetNetFlow {
+                epoch: (get_current_block_as_u32::<T>()) / T::EpochLength::get().max(1),
+                ..Default::default()
+            }),
+        );
         let owner = SubnetOwner::<T>::get(subnet_id).unwrap();
         assert_eq!(owner, funded_initializer.clone());
 
@@ -3410,15 +3975,15 @@ mod benchmarks {
         // registration allowance. Distribute the full Registered-state node ceiling across the
         // bounded identity set so the removal-failure branch sees its reachable maximum.
         MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        let active_nodes = T::MaxSubnetNodesUpperBound::get();
+        let admitted_nodes = T::MaxSubnetNodesUpperBound::get();
         // A subnet cannot have post-activation queued registrations while it is still in the
         // Registered state. The activation failure branch therefore removes only the initial
         // validator set (plus the independent overwatch/physical-subnet cleanup state).
-        let registered_nodes = 0;
+        let queued_nodes = 0;
         build_registered_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
-            active_nodes,
+            admitted_nodes,
             DEFAULT_DEPOSIT_AMOUNT,
             DEFAULT_SUBNET_NODE_STAKE,
             false,
@@ -3428,11 +3993,11 @@ mod benchmarks {
 
         seed_remove_subnet_cleanup_state::<T>(
             subnet_id,
-            active_nodes,
-            registered_nodes,
+            admitted_nodes,
+            queued_nodes,
             T::MaxOverwatchNodesUpperBound::get(),
         );
-        max_fill_remove_subnet_keyed_state::<T>(subnet_id, false);
+        max_fill_remove_subnet_keyed_state::<T>(subnet_id);
 
         assert_eq!(
             NodeRegistrationInitialValidatorIds::<T>::get(subnet_id)
@@ -3453,138 +4018,41 @@ mod benchmarks {
                 .saturating_add(1),
         );
 
-        // `can_subnet_be_active` computes the shared minimum before this expired-enactment branch
-        // performs its maximal cleanup. Populate every other physical slot with a live subnet so
-        // the benchmark includes the complete bounded delegation scan.
-        MinSubnetDelegateStakeBalance::<T>::put(1);
-        MinSubnetDelegateStakeFactor::<T>::put(DefaultMinSubnetDelegateStakeFactor::get());
-        let live_peer_ids = seed_live_delegation_peers_for_activation::<T>(subnet_id);
-
         #[extrinsic_call]
         activate_subnet(RawOrigin::Signed(owner_coldkey.clone()), subnet_id);
 
         assert_eq!(SubnetsData::<T>::try_get(subnet_id), Err(()));
-        assert!(live_peer_ids
-            .iter()
-            .all(|peer_id| SubnetsData::<T>::contains_key(peer_id)));
     }
 
     #[benchmark]
-    fn owner_pause_subnet() {
-        SubnetPauseCooldownEpochs::<T>::set(1);
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
-        build_activated_subnet::<T>(
+    fn activate_subnet_success() {
+        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        let n = T::MaxSubnetNodesUpperBound::get();
+        build_registered_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
-            max_subnet_nodes,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-
-        let min_nodes = MinSubnetNodes::<T>::get();
-        let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
-
-        let owner_coldkey = subnet_owner::<T>(subnet_id);
-        advance_to_subnet_pause_eligibility::<T>(subnet_id);
-
-        #[extrinsic_call]
-        owner_pause_subnet(RawOrigin::Signed(owner_coldkey.clone()), subnet_id);
-
-        let subnet = SubnetsData::<T>::get(subnet_id).unwrap();
-        assert_eq!(subnet.state, SubnetState::Paused);
-        assert!(subnet.consensus_eligible_from_subnet_epoch.is_none());
-        assert!(subnet.pause.is_some());
-    }
-
-    #[benchmark]
-    fn owner_unpause_subnet() {
-        SubnetPauseCooldownEpochs::<T>::set(1);
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            max_subnet_nodes,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-
-        let min_nodes = MinSubnetNodes::<T>::get();
-        let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
-
-        // Unpause shifts every queued node in both the canonical registration map and the
-        // ordered queue copy. Populate the maximum configured queue so a future live benchmark
-        // measures that per-node path instead of the empty-queue fast path.
-        let max_registered_nodes = MaxRegisteredNodes::<T>::get(subnet_id);
-        let queued_start = max_subnet_nodes;
-        let queued_end = queued_start.saturating_add(max_registered_nodes);
-        build_registered_subnet_nodes::<T>(
-            subnet_id,
-            queued_start,
-            queued_end,
+            n,
             DEFAULT_DEPOSIT_AMOUNT,
             DEFAULT_SUBNET_NODE_STAKE,
             false,
         );
-        let original_queue_starts: BTreeMap<u32, u32> =
-            RegisteredSubnetNodesData::<T>::iter_prefix(subnet_id)
-                .map(|(node_id, node)| (node_id, node.classification.start_epoch))
-                .collect();
-        assert_eq!(original_queue_starts.len(), max_registered_nodes as usize);
-        assert_eq!(
-            SubnetNodeQueue::<T>::get(subnet_id).len(),
-            max_registered_nodes as usize
-        );
-
-        let owner_coldkey = subnet_owner::<T>(subnet_id);
-        advance_to_subnet_pause_eligibility::<T>(subnet_id);
-
-        assert_ok!(Network::<T>::owner_pause_subnet(
-            RawOrigin::Signed(owner_coldkey.clone()).into(),
-            subnet_id
-        ));
-
-        increase_epochs::<T>(1);
-
-        let subnet = SubnetsData::<T>::get(subnet_id).unwrap();
-        assert_eq!(subnet.state, SubnetState::Paused);
-        let pause_started_subnet_epoch = subnet.pause.unwrap().started_subnet_epoch;
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-        let queue_shift = current_subnet_epoch.saturating_sub(pause_started_subnet_epoch);
-
+        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
+        let owner = subnet_owner::<T>(subnet_id);
+        seed_remove_subnet_cleanup_state::<T>(subnet_id, n, 0, 1);
+        max_fill_remove_subnet_keyed_state::<T>(subnet_id);
+        TotalSubnetDelegateStakeBalance::<T>::insert(subnet_id, DEFAULT_DEPOSIT_AMOUNT);
+        increase_epochs::<T>(MinSubnetRegistrationEpochs::<T>::get());
         #[extrinsic_call]
-        owner_unpause_subnet(RawOrigin::Signed(owner_coldkey.clone()), subnet_id);
-
-        let subnet = SubnetsData::<T>::get(subnet_id).unwrap();
-        assert_eq!(subnet.state, SubnetState::Active);
+        activate_subnet(RawOrigin::Signed(owner), subnet_id);
         assert_eq!(
-            subnet.consensus_eligible_from_subnet_epoch,
-            Some(current_subnet_epoch.saturating_add(2))
+            SubnetsData::<T>::get(subnet_id).unwrap().state,
+            SubnetState::Active
         );
-        assert!(subnet.pause.is_none());
-
-        let shifted_queue: BTreeMap<u32, u32> = SubnetNodeQueue::<T>::get(subnet_id)
-            .into_iter()
-            .map(|node| (node.id, node.classification.start_epoch))
-            .collect();
-        assert_eq!(shifted_queue.len(), original_queue_starts.len());
-        for (node_id, original_start) in original_queue_starts {
-            let expected_start = original_start.saturating_add(queue_shift);
-            assert_eq!(
-                RegisteredSubnetNodesData::<T>::get(subnet_id, node_id)
-                    .classification
-                    .start_epoch,
-                expected_start
-            );
-            assert_eq!(shifted_queue.get(&node_id), Some(&expected_start));
-        }
     }
 
     #[benchmark]
     fn owner_deactivate_subnet() {
+        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         let max_subnet_nodes = MaxSubnetNodes::<T>::get();
         let max_registered_nodes = T::MaxRegisteredNodesUpperBound::get();
         build_activated_subnet::<T>(
@@ -3595,7 +4063,7 @@ mod benchmarks {
             DEFAULT_SUBNET_NODE_STAKE,
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        build_registered_subnet_nodes::<T>(
+        build_queued_subnet_nodes::<T>(
             subnet_id,
             max_subnet_nodes,
             max_subnet_nodes.saturating_add(max_registered_nodes),
@@ -3609,18 +4077,8 @@ mod benchmarks {
             max_registered_nodes,
             T::MaxOverwatchNodesUpperBound::get(),
         );
-        max_fill_remove_subnet_keyed_state::<T>(subnet_id, true);
-        let current_epoch = Network::<T>::get_current_epoch_as_u32();
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-        SubnetsData::<T>::mutate(subnet_id, |maybe_subnet| {
-            let subnet = maybe_subnet.as_mut().expect("benchmark subnet must exist");
-            subnet.state = SubnetState::Paused;
-            subnet.consensus_eligible_from_subnet_epoch = None;
-            subnet.pause = Some(SubnetPauseData {
-                started_global_epoch: current_epoch,
-                started_subnet_epoch: current_subnet_epoch,
-            });
-        });
+        max_fill_remove_subnet_keyed_state::<T>(subnet_id);
+        SubnetRewardCapacitor::<T>::insert(subnet_id, DEFAULT_SCORE);
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
@@ -3632,6 +4090,7 @@ mod benchmarks {
         owner_deactivate_subnet(RawOrigin::Signed(owner_coldkey.clone()), subnet_id);
 
         assert_eq!(SubnetsData::<T>::try_get(subnet_id), Err(()));
+        assert!(SubnetRewardCapacitor::<T>::contains_key(subnet_id));
     }
 
     #[benchmark]
@@ -3834,7 +4293,7 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn owner_update_idle_classification_epochs() {
+    fn owner_update_probation_rounds() {
         let max_subnet_nodes = MaxSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -3851,66 +4310,18 @@ mod benchmarks {
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
-        let current_value = IdleClassificationEpochs::<T>::get(subnet_id);
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+        let current_value = ProbationRounds::<T>::get(subnet_id);
 
         let new_value = current_value + 1;
 
         #[extrinsic_call]
-        owner_update_idle_classification_epochs(
+        owner_update_probation_rounds(
             RawOrigin::Signed(owner_coldkey.clone()),
             subnet_id,
             new_value,
         );
 
-        let value = IdleClassificationEpochs::<T>::get(subnet_id);
-        assert_eq!(value, current_value);
-        let pending = PendingIdleClassificationEpochs::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
-        );
-    }
-
-    #[benchmark]
-    fn owner_update_included_classification_epochs() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            max_subnet_nodes,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-
-        let min_nodes = MinSubnetNodes::<T>::get();
-        let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
-
-        let owner_coldkey = subnet_owner::<T>(subnet_id);
-
-        let current_value = IncludedClassificationEpochs::<T>::get(subnet_id);
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-
-        let new_value = current_value + 1;
-
-        #[extrinsic_call]
-        owner_update_included_classification_epochs(
-            RawOrigin::Signed(owner_coldkey.clone()),
-            subnet_id,
-            new_value,
-        );
-
-        let value = IncludedClassificationEpochs::<T>::get(subnet_id);
-        assert_eq!(value, current_value);
-        let pending = PendingIncludedClassificationEpochs::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
-        );
+        assert_eq!(ProbationRounds::<T>::get(subnet_id), new_value);
     }
 
     #[benchmark]
@@ -4100,11 +4511,10 @@ mod benchmarks {
             new_value,
         );
 
-        let active_value = SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id);
-        assert_eq!(active_value, current_value);
-        let pending_value = PendingSubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id)
-            .map(|pending| pending.value);
-        assert_eq!(pending_value, Some(new_value));
+        assert_eq!(
+            SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id),
+            new_value
+        );
     }
 
     #[benchmark]
@@ -4158,8 +4568,6 @@ mod benchmarks {
         let max_subnet_nodes = MaxSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
-
-        let current_value = MaxRegisteredNodes::<T>::get(subnet_id);
 
         let new_owner = funded_initializer::<T>("new_subnet_owner", 0);
 
@@ -4217,8 +4625,6 @@ mod benchmarks {
         let max_subnet_nodes = MaxSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
-
-        let current_value = MaxRegisteredNodes::<T>::get(subnet_id);
 
         let new_owner = funded_initializer::<T>("new_subnet_owner", 0);
 
@@ -4395,7 +4801,6 @@ mod benchmarks {
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
         let new_value = MinQueueEpochs::<T>::get();
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
         #[extrinsic_call]
         owner_update_queue_immunity_epochs(
@@ -4404,12 +4809,7 @@ mod benchmarks {
             new_value,
         );
 
-        let pending = PendingQueueImmunityEpochs::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
-        );
+        assert_eq!(QueueImmunityEpochs::<T>::get(subnet_id), new_value);
     }
 
     #[benchmark]
@@ -4431,7 +4831,6 @@ mod benchmarks {
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
         let new_value = 1;
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
         #[extrinsic_call]
         owner_update_subnet_node_min_weight_decrease_reputation_threshold(
@@ -4440,12 +4839,9 @@ mod benchmarks {
             new_value,
         );
 
-        let pending =
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
         assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
+            SubnetNodeMinWeightDecreaseReputationThreshold::<T>::get(subnet_id),
+            new_value
         );
     }
 
@@ -4468,8 +4864,6 @@ mod benchmarks {
     fn owner_update_min_subnet_node_reputation() {
         let (subnet_id, owner_coldkey) = build_owner_benchmark_subnet::<T>();
         let new_value = MinMinSubnetNodeReputation::<T>::get();
-        let current_value = MinSubnetNodeReputation::<T>::get(subnet_id);
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
         #[extrinsic_call]
         owner_update_min_subnet_node_reputation(
@@ -4478,13 +4872,7 @@ mod benchmarks {
             new_value,
         );
 
-        assert_eq!(MinSubnetNodeReputation::<T>::get(subnet_id), current_value);
-        let pending = PendingMinSubnetNodeReputation::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
-        );
+        assert_eq!(MinSubnetNodeReputation::<T>::get(subnet_id), new_value);
     }
 
     #[benchmark]
@@ -4507,50 +4895,8 @@ mod benchmarks {
             },
         );
 
-        let schedule = SubnetReputationFactorSchedules::<T>::get(subnet_id);
-        assert_eq!(schedule.pending.unwrap().factors.absent_decrease, new_value);
-    }
-
-    #[benchmark]
-    fn owner_set_emergency_validator_set() {
-        let (subnet_id, owner_coldkey) = build_owner_benchmark_subnet::<T>();
-        advance_to_subnet_pause_eligibility::<T>(subnet_id);
-        assert_ok!(Network::<T>::owner_pause_subnet(
-            RawOrigin::Signed(owner_coldkey.clone()).into(),
-            subnet_id
-        ));
-        let subnet_node_ids = SubnetNodeElectionSlots::<T>::get(subnet_id).to_vec();
-
-        #[extrinsic_call]
-        owner_set_emergency_validator_set(
-            RawOrigin::Signed(owner_coldkey.clone()),
-            subnet_id,
-            subnet_node_ids.clone(),
-        );
-
-        let emergency_data = EmergencySubnetNodeElectionData::<T>::get(subnet_id).unwrap();
-        assert_eq!(emergency_data.subnet_node_ids, subnet_node_ids);
-    }
-
-    #[benchmark]
-    fn owner_revert_emergency_validator_set() {
-        let (subnet_id, owner_coldkey) = build_owner_benchmark_subnet::<T>();
-        advance_to_subnet_pause_eligibility::<T>(subnet_id);
-        assert_ok!(Network::<T>::owner_pause_subnet(
-            RawOrigin::Signed(owner_coldkey.clone()).into(),
-            subnet_id
-        ));
-        let subnet_node_ids = SubnetNodeElectionSlots::<T>::get(subnet_id).to_vec();
-        assert_ok!(Network::<T>::owner_set_emergency_validator_set(
-            RawOrigin::Signed(owner_coldkey.clone()).into(),
-            subnet_id,
-            subnet_node_ids
-        ));
-
-        #[extrinsic_call]
-        owner_revert_emergency_validator_set(RawOrigin::Signed(owner_coldkey.clone()), subnet_id);
-
-        assert!(EmergencySubnetNodeElectionData::<T>::try_get(subnet_id).is_err());
+        let schedule = SubnetReputationFactorsConfig::<T>::get(subnet_id);
+        assert_eq!(schedule.absent_decrease, new_value);
     }
 
     #[benchmark]
@@ -4598,8 +4944,23 @@ mod benchmarks {
             DEFAULT_SUBNET_NODE_STAKE,
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
+        // Exercise queue registration after a completed global pause.
+        TotalNetworkPausedBlocks::<T>::put(T::EpochLength::get());
 
-        let validator_id = end + 1;
+        let queue_len = T::MaxRegisteredNodesUpperBound::get();
+        MaxRegisteredNodes::<T>::insert(subnet_id, queue_len);
+        build_queued_subnet_nodes::<T>(
+            subnet_id,
+            end,
+            end + queue_len - 1,
+            DEFAULT_DEPOSIT_AMOUNT,
+            DEFAULT_SUBNET_NODE_STAKE,
+            true,
+        );
+        for id in end + 1..end + queue_len {
+            capacity::max_fill_node::<T>(subnet_id, id);
+        }
+        let validator_id = TotalValidatorIds::<T>::get() + 1;
         let (coldkey, _validator_hotkey) = ensure_validator::<T>(validator_id);
 
         // Exercise the largest validator-wide ownership/allocation values accepted by the
@@ -4633,10 +4994,12 @@ mod benchmarks {
                 .saturating_add(DEFAULT_DEPOSIT_AMOUNT),
         );
 
-        let peer_info = benchmark_peer_info::<T>(subnet_id, end + 1, None);
-        let bootnode_peer_info = benchmark_peer_info::<T>(subnet_id, end + 1, Some(1));
-        let client_peer_info = benchmark_peer_info::<T>(subnet_id, end + 1, Some(2));
+        let candidate_id = TotalSubnetNodeUids::<T>::get(subnet_id) + 1;
+        let peer_info = capacity::max_node_peer::<T>(subnet_id, candidate_id, 1);
+        let bootnode_peer_info = capacity::max_node_peer::<T>(subnet_id, candidate_id, 2);
+        let client_peer_info = capacity::max_node_peer::<T>(subnet_id, candidate_id, 3);
 
+        frame_system::Pallet::<T>::reset_events();
         #[extrinsic_call]
         register_subnet_node(
             RawOrigin::Signed(coldkey.clone()),
@@ -4647,8 +5010,8 @@ mod benchmarks {
             Some(bootnode_peer_info),
             Some(client_peer_info),
             stake_to_be_added,
-            None,
-            None,
+            Some(capacity::max_node_bytes::<T>(subnet_id, candidate_id, 21)),
+            Some(capacity::max_node_bytes::<T>(subnet_id, candidate_id, 22)),
             u128::MAX,
         );
 
@@ -4657,8 +5020,14 @@ mod benchmarks {
             SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id),
             Some(validator_id)
         );
-        let registered_subnet_node = RegisteredSubnetNodesData::<T>::get(subnet_id, subnet_node_id);
-        assert_eq!(registered_subnet_node.peer_info, Some(peer_info));
+        let queued_subnet_node = QueuedSubnetNodesData::<T>::get(subnet_id, subnet_node_id);
+        assert_eq!(
+            queued_subnet_node.classification.start_epoch,
+            Network::<T>::queue_epoch_at(subnet_id, get_current_block_as_u32::<T>()) + 1
+        );
+        let queued_subnet_node_metadata =
+            crate::SubnetNodeMetadata::<T>::get(subnet_id, subnet_node_id).unwrap_or_default();
+        assert_eq!(queued_subnet_node_metadata.peer_info, Some(peer_info));
         assert!(SubnetNodeQueue::<T>::get(subnet_id)
             .iter()
             .any(|subnet_node| subnet_node.id == subnet_node_id));
@@ -4684,6 +5053,85 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn register_subnet_node_immediate() {
+        let max_nodes = T::MaxSubnetNodesUpperBound::get();
+        MaxSubnetNodes::<T>::set(max_nodes);
+        let initial = MinSubnetNodes::<T>::get();
+        build_registered_subnet::<T>(
+            DEFAULT_SUBNET_NAME.into(),
+            0,
+            initial,
+            DEFAULT_DEPOSIT_AMOUNT,
+            DEFAULT_SUBNET_NODE_STAKE,
+            true,
+        );
+        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
+        let validator_id = 1;
+        // A registering subnet may have all its live nodes owned by one whitelisted identity.
+        // This reaches both the live election-slot bound and the validator ownership bound.
+        for id in 2..=initial {
+            Network::<T>::remove_admitted_subnet_node(subnet_id, id).unwrap();
+        }
+        NodeRegistrationInitialValidatorIds::<T>::mutate(subnet_id, |map| {
+            map.as_mut().unwrap().insert(validator_id, max_nodes);
+        });
+        for index in initial + 1..initial + max_nodes - 1 {
+            register_benchmark_subnet_node::<T>(
+                subnet_id,
+                validator_id,
+                index,
+                DEFAULT_SUBNET_NODE_STAKE,
+                None,
+            );
+        }
+        assert_eq!(TotalAdmittedSubnetNodes::<T>::get(subnet_id), max_nodes - 1);
+        assert_eq!(TotalValidatorNodes::<T>::get(validator_id), max_nodes - 1);
+        let candidate = TotalSubnetNodeUids::<T>::get(subnet_id) + 1;
+        let (coldkey, _) = ensure_validator::<T>(validator_id);
+        fund_account::<T>(
+            &coldkey,
+            DEFAULT_DEPOSIT_AMOUNT
+                + DEFAULT_SUBNET_NODE_STAKE
+                + Network::<T>::calculate_burn_amount(subnet_id),
+        );
+        let peer = capacity::max_node_peer::<T>(subnet_id, candidate, 1);
+        let bootnode = capacity::max_node_peer::<T>(subnet_id, candidate, 2);
+        let client = capacity::max_node_peer::<T>(subnet_id, candidate, 3);
+        let unique = capacity::max_node_bytes::<T>(subnet_id, candidate, 21);
+        let non_unique = capacity::max_node_bytes::<T>(subnet_id, candidate, 22);
+        frame_system::Pallet::<T>::reset_events();
+        #[extrinsic_call]
+        register_subnet_node(
+            RawOrigin::Signed(coldkey),
+            validator_id,
+            subnet_id,
+            Some(get_account::<T>("immediate-node-hotkey", 0)),
+            Some(peer.clone()),
+            Some(bootnode),
+            Some(client),
+            DEFAULT_SUBNET_NODE_STAKE,
+            Some(unique),
+            Some(non_unique),
+            u128::MAX,
+        );
+        assert_eq!(TotalAdmittedSubnetNodes::<T>::get(subnet_id), max_nodes);
+        assert_eq!(TotalValidatorNodes::<T>::get(validator_id), max_nodes);
+        assert!(SubnetNodeQueue::<T>::get(subnet_id).is_empty());
+        assert_eq!(
+            SubnetNodesData::<T>::get(subnet_id, candidate)
+                .classification
+                .node_class,
+            SubnetNodeClass::Active
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, candidate)
+                .unwrap()
+                .peer_info,
+            Some(peer)
+        );
+    }
+
+    #[benchmark]
     fn remove_subnet_node() {
         let end = 4;
         build_activated_subnet::<T>(
@@ -4699,12 +5147,12 @@ mod benchmarks {
         let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id).unwrap();
         let coldkey = ValidatorColdkey::<T>::get(validator_id).unwrap();
 
-        // Benchmark only the signed/auth wrapper. The generated active/registered branch model is
+        // Benchmark only the signed/auth wrapper. The generated admitted/queued branch model is
         // added by the dispatch annotation, so retaining that work here would double-charge it.
         // Keep the ownership mapping needed by auth, but make the internal branch selector a
         // no-op; this also measures both presence checks performed by `perform_remove_subnet_node`.
         SubnetNodesData::<T>::remove(subnet_id, subnet_node_id);
-        assert!(!RegisteredSubnetNodesData::<T>::contains_key(
+        assert!(!QueuedSubnetNodesData::<T>::contains_key(
             subnet_id,
             subnet_node_id
         ));
@@ -4734,7 +5182,16 @@ mod benchmarks {
             DEFAULT_SUBNET_NODE_STAKE,
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        let subnet_node_id = end;
+        // A queued node exercises both liveness reads (the admitted lookup misses).
+        build_queued_subnet_nodes::<T>(
+            subnet_id,
+            end,
+            end + 1,
+            DEFAULT_DEPOSIT_AMOUNT,
+            DEFAULT_SUBNET_NODE_STAKE,
+            false,
+        );
+        let subnet_node_id = end + 1;
         let coldkey =
             Network::<T>::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id).unwrap();
         let new_hotkey = get_account::<T>("updated_node_hotkey", 0);
@@ -5024,6 +5481,8 @@ mod benchmarks {
         );
         let starting_delegator_balance = T::Currency::free_balance(&delegate_account.clone());
 
+        seed_subnet_net_flow_checkpoint::<T>(subnet_id, 1);
+
         #[extrinsic_call]
         add_subnet_delegate_stake(
             RawOrigin::Signed(delegate_account.clone()),
@@ -5061,6 +5520,7 @@ mod benchmarks {
 
     #[benchmark]
     fn swap_from_subnet_to_subnet() {
+        TotalNetworkPausedBlocks::<T>::put(1);
         let end = 4;
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -5115,6 +5575,8 @@ mod benchmarks {
         prime_near_full_swap_queue::<T>();
         let prev_next_id = NextSwapQueueId::<T>::get();
         let queued_principal_before = TotalQueuedSwapPrincipal::<T>::get();
+
+        seed_subnet_net_flow_checkpoint::<T>(from_subnet_id, 1);
 
         #[extrinsic_call]
         swap_from_subnet_to_subnet(
@@ -5285,6 +5747,8 @@ mod benchmarks {
             .expect("target claim block is seeded");
         let total_network_unbonding_before = TotalNetworkUnbondingBalance::<T>::get();
 
+        seed_subnet_net_flow_checkpoint::<T>(subnet_id, 1);
+
         #[extrinsic_call]
         remove_delegate_stake(
             RawOrigin::Signed(delegate_account.clone()),
@@ -5350,6 +5814,9 @@ mod benchmarks {
 
     #[benchmark]
     fn swap_from_validator_to_validator() {
+        TotalNetworkPausedBlocks::<T>::put(1);
+        // The queue minimum is an anti-spam floor; benchmark the queue path itself.
+        MinQueuedSwapBalance::<T>::put(0);
         let from_validator_id = 1;
         let to_validator_id = 2;
         ensure_validator::<T>(from_validator_id);
@@ -5531,6 +5998,9 @@ mod benchmarks {
 
     #[benchmark]
     fn swap_from_validator_to_subnet() {
+        TotalNetworkPausedBlocks::<T>::put(1);
+        // The queue minimum is an anti-spam floor; benchmark the queue path itself.
+        MinQueuedSwapBalance::<T>::put(0);
         let end = 4;
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -5615,6 +6085,7 @@ mod benchmarks {
 
     #[benchmark]
     fn swap_from_subnet_to_validator() {
+        TotalNetworkPausedBlocks::<T>::put(1);
         let end = 4;
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -5647,6 +6118,8 @@ mod benchmarks {
         prime_near_full_swap_queue::<T>();
         let prev_next_id = NextSwapQueueId::<T>::get();
         let queued_principal_before = TotalQueuedSwapPrincipal::<T>::get();
+
+        seed_subnet_net_flow_checkpoint::<T>(from_subnet_id, 1);
 
         #[extrinsic_call]
         swap_from_subnet_to_validator(
@@ -5742,6 +6215,7 @@ mod benchmarks {
 
     #[benchmark]
     fn propose_attestation() {
+        MaxSubnetNodeConsensusWeight::<T>::put(Network::<T>::percentage_factor_as_u128() / 2);
         MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         let max_subnet_nodes = MaxSubnetNodes::<T>::get();
         let end = max_subnet_nodes;
@@ -5753,11 +6227,20 @@ mod benchmarks {
             DEFAULT_SUBNET_NODE_STAKE,
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
+        TotalNetworkPausedBlocks::<T>::put(T::EpochLength::get());
 
         ConsensusValidatorStakeWeightPower::<T>::insert(
             subnet_id,
             Network::<T>::percentage_factor_as_u128() / 2,
         );
+        for subnet_node_id in 1..=end {
+            let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id)
+                .expect("proposal benchmark node has a validator identity");
+            ValidatorDelegateStakeBalance::<T>::insert(
+                validator_id,
+                DEFAULT_DELEGATE_STAKE_TO_BE_ADDED,
+            );
+        }
 
         let epoch_length = T::EpochLength::get();
         let epoch = get_current_block_as_u32::<T>() / epoch_length as u32;
@@ -5765,7 +6248,7 @@ mod benchmarks {
         set_block_to_subnet_slot_epoch::<T>(epoch, subnet_id);
         let subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::<T>::elect_validator(subnet_id, subnet_epoch, get_current_block_as_u32::<T>());
+        Network::<T>::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_id = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch as u32)
             .map(|round| round.validator_subnet_node_id);
@@ -5777,7 +6260,7 @@ mod benchmarks {
 
         // The regular proposal reads every submitted active node while filtering consensus data
         // and iterates the full values again to snapshot reward eligibility. Max-fill every live
-        // record; the active-emergency branch is measured independently below.
+        // record.
         for node_id in 1..=end {
             seed_common_remove_subnet_node_state::<T>(subnet_id, node_id, true);
         }
@@ -5791,43 +6274,22 @@ mod benchmarks {
                 .policy
                 .queue_immunity_epochs = 0;
         });
-        let queue_len = T::MaxRegisteredNodesUpperBound::get();
-        let mut queue = Vec::with_capacity(queue_len as usize);
-        for index in 0..queue_len {
-            let mut queued_node = SubnetNodesData::<T>::get(subnet_id, index + 1);
-            queued_node.id = 10_000 + index;
-            queued_node.classification = SubnetNodeClassification {
-                node_class: SubnetNodeClass::Registered,
-                start_epoch: 0,
-            };
-            queue.push(queued_node);
-        }
-        let remove_queue_node_id = queue
-            .get(queue.len().saturating_sub(2))
-            .expect("benchmark queue has at least two nodes")
-            .id;
-        let prioritize_queue_node_id = queue
-            .last()
-            .expect("benchmark queue has at least one node")
-            .id;
-        SubnetNodeQueue::<T>::insert(subnet_id, queue);
+        let (prioritize_queue_node_id, remove_queue_node_id) =
+            capacity::max_queue::<T>(subnet_id, end);
 
-        let subnet_node_data_vec =
+        let mut subnet_node_data_vec =
             get_subnet_node_consensus_data::<T>(subnet_id, max_subnet_nodes, 0, end);
-
-        for subnet_node_id in 1..=end {
-            if let Some(validator_id) = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id) {
-                ValidatorDelegateStakeBalance::<T>::insert(
-                    validator_id,
-                    DEFAULT_DELEGATE_STAKE_TO_BE_ADDED,
-                );
-            }
+        // Exercise full-width Q18 normalization without overflowing the canonical sum.
+        let score = u128::MAX / subnet_node_data_vec.len() as u128;
+        for entry in &mut subnet_node_data_vec {
+            entry.score = score;
         }
 
         let max_args: ValidatorArgs<T> = vec![0xff; T::ValidatorArgsLimit::get() as usize]
             .try_into()
             .expect("validator args benchmark payload must fit its configured bound");
 
+        frame_system::Pallet::<T>::reset_events();
         #[extrinsic_call]
         propose_attestation(
             RawOrigin::Signed(hotkey.clone()),
@@ -5877,98 +6339,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn propose_attestation_emergency() {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        let end = T::MaxSubnetNodesUpperBound::get();
-        let emergency_nodes = T::MaxEmergencySubnetNodesUpperBound::get();
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            end,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        ConsensusValidatorStakeWeightPower::<T>::insert(
-            subnet_id,
-            Network::<T>::percentage_factor_as_u128() / 2,
-        );
-
-        let epoch = get_current_block_as_u32::<T>() / T::EpochLength::get();
-        set_block_to_subnet_slot_epoch::<T>(epoch, subnet_id);
-        let subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-
-        // A live emergency set may coexist with the complete active reward snapshot, but queue
-        // mutations are forbidden on this path. Fill every active record and all 64 reachable
-        // emergency candidates before electing from that set.
-        for node_id in 1..=end {
-            seed_common_remove_subnet_node_state::<T>(subnet_id, node_id, true);
-        }
-        EmergencySubnetNodeElectionData::<T>::insert(
-            subnet_id,
-            EmergencySubnetValidatorData {
-                subnet_node_ids: (1..=emergency_nodes).rev().collect(),
-                target_emergency_validators_epochs: u32::MAX,
-                total_epochs: 0,
-                max_emergency_validators_epoch: u32::MAX,
-                activated: true,
-                started_subnet_epoch: subnet_epoch,
-                ..Default::default()
-            },
-        );
-        Network::<T>::elect_validator(subnet_id, subnet_epoch, get_current_block_as_u32::<T>());
-        let round = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch)
-            .expect("emergency benchmark election must persist");
-        assert!(round.emergency.is_some());
-        let elected_node_id = round.validator_subnet_node_id;
-        let hotkey = Network::<T>::get_subnet_node_associated_hotkey(subnet_id, elected_node_id)
-            .expect("elected emergency node has a hotkey");
-
-        let data = get_subnet_node_consensus_data::<T>(subnet_id, end, 0, end);
-        for subnet_node_id in 1..=emergency_nodes {
-            let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id)
-                .expect("emergency candidate has a validator identity");
-            ValidatorDelegateStakeBalance::<T>::insert(
-                validator_id,
-                DEFAULT_DELEGATE_STAKE_TO_BE_ADDED,
-            );
-        }
-        let max_args: ValidatorArgs<T> = vec![0xff; T::ValidatorArgsLimit::get() as usize]
-            .try_into()
-            .expect("validator args benchmark payload fits its configured bound");
-
-        #[extrinsic_call]
-        propose_attestation(
-            RawOrigin::Signed(hotkey),
-            subnet_id,
-            data.clone(),
-            None,
-            None,
-            Some(max_args.clone()),
-            Some(max_args.clone()),
-        );
-
-        let submission = SubnetConsensusSubmission::<T>::get(subnet_id, subnet_epoch)
-            .expect("emergency proposal must persist");
-        let snapshot = SubnetConsensusAttestorWeights::<T>::get(subnet_id, subnet_epoch)
-            .expect("emergency attestor snapshot must persist");
-        assert_eq!(submission.data.len() as u32, end);
-        assert_eq!(submission.validator_ids.len() as u32, emergency_nodes);
-        assert_eq!(snapshot.weights.len() as u32, emergency_nodes);
-        assert!(submission.emergency.is_some());
-        assert_eq!(submission.prioritize_queue_node_id, None);
-        assert_eq!(submission.remove_queue_node_id, None);
-        assert_eq!(
-            SubnetConsensusProposalArgs::<T>::get(subnet_id, subnet_epoch),
-            Some(max_args.clone())
-        );
-        assert_eq!(
-            SubnetConsensusAttestationData::<T>::get((subnet_id, subnet_epoch, elected_node_id,)),
-            Some(max_args)
-        );
-    }
-
-    #[benchmark]
     fn attest() {
         MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         let max_subnet_nodes = MaxSubnetNodes::<T>::get();
@@ -5981,6 +6351,14 @@ mod benchmarks {
             DEFAULT_SUBNET_NODE_STAKE,
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
+        for subnet_node_id in 1..=end {
+            let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id)
+                .expect("attestation benchmark node has a validator identity");
+            ValidatorDelegateStakeBalance::<T>::insert(
+                validator_id,
+                DEFAULT_DELEGATE_STAKE_TO_BE_ADDED,
+            );
+        }
 
         let epoch_length = T::EpochLength::get();
         let epoch = get_current_block_as_u32::<T>() / epoch_length as u32;
@@ -5988,7 +6366,7 @@ mod benchmarks {
         set_block_to_subnet_slot_epoch::<T>(epoch, subnet_id);
         let subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
 
-        Network::<T>::elect_validator(subnet_id, subnet_epoch, get_current_block_as_u32::<T>());
+        Network::<T>::elect_validator(subnet_id, subnet_epoch);
 
         let subnet_node_id = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch as u32)
             .map(|round| round.validator_subnet_node_id);
@@ -6001,14 +6379,9 @@ mod benchmarks {
         let subnet_node_data_vec =
             get_subnet_node_consensus_data::<T>(subnet_id, max_subnet_nodes, 0, end);
 
-        for subnet_node_id in 1..=end {
-            if let Some(validator_id) = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id) {
-                ValidatorDelegateStakeBalance::<T>::insert(
-                    validator_id,
-                    DEFAULT_DELEGATE_STAKE_TO_BE_ADDED,
-                );
-            }
-        }
+        let max_attest_data: ValidatorArgs<T> = vec![0xff; T::ValidatorArgsLimit::get() as usize]
+            .try_into()
+            .expect("attestation benchmark payload must fit its configured bound");
 
         assert_ok!(Network::<T>::propose_attestation(
             RawOrigin::Signed(hotkey.clone()).into(),
@@ -6016,8 +6389,8 @@ mod benchmarks {
             subnet_node_data_vec.clone(),
             None,
             None,
-            None,
-            None,
+            Some(max_attest_data.clone()),
+            Some(max_attest_data.clone()),
         ));
 
         let attester_subnet_node_id = (1..=end)
@@ -6055,14 +6428,11 @@ mod benchmarks {
             (end - 1) as usize,
         );
 
-        let max_attest_data: ValidatorArgs<T> = vec![0xff; T::ValidatorArgsLimit::get() as usize]
-            .try_into()
-            .expect("attestation benchmark payload must fit its configured bound");
-
-        // Authority and classification checks decode the attester's full live node record.
+        // Keep maximum metadata populated while authority checks read only the compact node.
         seed_common_remove_subnet_node_state::<T>(subnet_id, attester_subnet_node_id, true);
 
         let current_block_number = get_current_block_as_u32::<T>();
+        frame_system::Pallet::<T>::reset_events();
 
         #[extrinsic_call]
         attest(
@@ -6096,66 +6466,466 @@ mod benchmarks {
 
     #[benchmark]
     fn update_node_unique() {
-        let end = 4;
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            end,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        let subnet_node_id = end;
-        let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id).unwrap();
-        let coldkey = ValidatorColdkey::<T>::get(validator_id).unwrap();
-
-        let unique: Vec<u8> = "a".into();
-        let bounded_unique: NetworkBytes<T> = unique.try_into().expect("String too long");
-
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        let value = Some(capacity::max_node_bytes::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
         #[extrinsic_call]
         update_node_unique(
-            RawOrigin::Signed(coldkey.clone()),
+            RawOrigin::Signed(coldkey),
             subnet_id,
-            subnet_node_id,
-            Some(bounded_unique.clone()),
+            node_id,
+            value.clone(),
         );
-
         assert_eq!(
-            SubnetNodesData::<T>::get(subnet_id, subnet_node_id).unique,
-            Some(bounded_unique.clone())
-        )
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_unique_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, true);
+        let value = Some(capacity::max_node_bytes::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_unique_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        assert_ok!(Network::<T>::do_update_node_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_bootnode_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_client_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_non_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_unique_queued() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        let value = Some(capacity::max_node_bytes::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_unique_queued_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, true);
+        let value = Some(capacity::max_node_bytes::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_unique_queued_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        assert_ok!(Network::<T>::do_update_node_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_bootnode_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_client_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_non_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
     }
 
     #[benchmark]
     fn update_node_non_unique() {
-        let end = 4;
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            end,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        let subnet_node_id = end;
-        let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id).unwrap();
-        let coldkey = ValidatorColdkey::<T>::get(validator_id).unwrap();
-
-        let non_unique: Vec<u8> = "a".into();
-        let bounded_non_unique: NetworkBytes<T> = non_unique.try_into().expect("String too long");
-
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        let value = Some(capacity::max_node_bytes::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
         #[extrinsic_call]
         update_node_non_unique(
-            RawOrigin::Signed(coldkey.clone()),
+            RawOrigin::Signed(coldkey),
             subnet_id,
-            subnet_node_id,
-            Some(bounded_non_unique.clone()),
+            node_id,
+            value.clone(),
         );
-
         assert_eq!(
-            SubnetNodesData::<T>::get(subnet_id, subnet_node_id).non_unique,
-            Some(bounded_non_unique.clone())
-        )
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .non_unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_non_unique_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, true);
+        let value = Some(capacity::max_node_bytes::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_non_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .non_unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_non_unique_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        assert_ok!(Network::<T>::do_update_node_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_bootnode_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_client_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_non_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .non_unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_non_unique_queued() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        let value = Some(capacity::max_node_bytes::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_non_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .non_unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_non_unique_queued_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, true);
+        let value = Some(capacity::max_node_bytes::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_non_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .non_unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_non_unique_queued_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        assert_ok!(Network::<T>::do_update_node_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_bootnode_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_client_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_non_unique(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .non_unique,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
     }
 
     // #[benchmark]
@@ -6220,101 +6990,698 @@ mod benchmarks {
 
     #[benchmark]
     fn update_node_peer_info() {
-        let end = 4;
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            end,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        let subnet_node_id = end;
-        let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id).unwrap();
-        let coldkey = ValidatorColdkey::<T>::get(validator_id).unwrap();
-        let new_peer_info = PeerInfo::<T> {
-            peer_id: peer(100),
-            multiaddr: get_multiaddr::<T>(Some(subnet_id), Some(100), None),
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
         };
-
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
         #[extrinsic_call]
         update_node_peer_info(
-            RawOrigin::Signed(coldkey.clone()),
+            RawOrigin::Signed(coldkey),
             subnet_id,
-            subnet_node_id,
-            Some(new_peer_info.clone()),
+            node_id,
+            value.clone(),
         );
-
         assert_eq!(
-            SubnetNodesData::<T>::get(subnet_id, subnet_node_id).peer_info,
-            Some(new_peer_info.clone())
-        )
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_peer_info_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, true);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_peer_info_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        assert_ok!(Network::<T>::do_update_node_bootnode_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_client_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_unique(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_non_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_peer_info_queued() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_peer_info_queued_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, true);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_peer_info_queued_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        assert_ok!(Network::<T>::do_update_node_bootnode_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_client_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_unique(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_non_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
     }
 
     #[benchmark]
     fn update_node_bootnode_peer_info() {
-        let end = 4;
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            end,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        let subnet_node_id = end;
-        let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id).unwrap();
-        let coldkey = ValidatorColdkey::<T>::get(validator_id).unwrap();
-        let new_peer_info = PeerInfo::<T> {
-            peer_id: peer(101),
-            multiaddr: get_multiaddr::<T>(Some(subnet_id), Some(101), Some(1)),
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
         };
-
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
         #[extrinsic_call]
         update_node_bootnode_peer_info(
-            RawOrigin::Signed(coldkey.clone()),
+            RawOrigin::Signed(coldkey),
             subnet_id,
-            subnet_node_id,
-            Some(new_peer_info.clone()),
+            node_id,
+            value.clone(),
         );
-
         assert_eq!(
-            SubnetNodesData::<T>::get(subnet_id, subnet_node_id).bootnode_peer_info,
-            Some(new_peer_info.clone())
-        )
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .bootnode_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_bootnode_peer_info_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, true);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_bootnode_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .bootnode_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_bootnode_peer_info_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        assert_ok!(Network::<T>::do_update_node_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_client_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_unique(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_non_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_bootnode_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .bootnode_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_bootnode_peer_info_queued() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_bootnode_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .bootnode_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_bootnode_peer_info_queued_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, true);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_bootnode_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .bootnode_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_bootnode_peer_info_queued_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        assert_ok!(Network::<T>::do_update_node_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_client_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_unique(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_non_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_bootnode_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .bootnode_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
     }
 
     #[benchmark]
     fn update_node_client_peer_info() {
-        let end = 4;
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            end,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        let subnet_node_id = end;
-        let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id).unwrap();
-        let coldkey = ValidatorColdkey::<T>::get(validator_id).unwrap();
-        let new_peer_info = PeerInfo::<T> {
-            peer_id: peer(102),
-            multiaddr: get_multiaddr::<T>(Some(subnet_id), Some(102), Some(2)),
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
         };
-
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
         #[extrinsic_call]
         update_node_client_peer_info(
-            RawOrigin::Signed(coldkey.clone()),
+            RawOrigin::Signed(coldkey),
             subnet_id,
-            subnet_node_id,
-            Some(new_peer_info.clone()),
+            node_id,
+            value.clone(),
         );
-
         assert_eq!(
-            SubnetNodesData::<T>::get(subnet_id, subnet_node_id).client_peer_info,
-            Some(new_peer_info.clone())
-        )
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .client_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_client_peer_info_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, true);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_client_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .client_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_client_peer_info_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(false, false);
+        assert_ok!(Network::<T>::do_update_node_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_bootnode_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_unique(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_non_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if false {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_client_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .client_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if false {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_client_peer_info_queued() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_client_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .client_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_client_peer_info_queued_create() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, true);
+        let value = Some(capacity::max_node_peer::<T>(subnet_id, node_id, 99));
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_client_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .client_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
+    }
+
+    #[benchmark]
+    fn update_node_client_peer_info_queued_clear() {
+        let (subnet_id, node_id, coldkey) = node_metadata_update_fixture::<T>(true, false);
+        assert_ok!(Network::<T>::do_update_node_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_bootnode_peer_info(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_unique(
+            subnet_id, node_id, None
+        ));
+        assert_ok!(Network::<T>::do_update_node_non_unique(
+            subnet_id, node_id, None
+        ));
+        frame_system::Pallet::<T>::reset_events();
+        let value = None;
+        let core = if true {
+            QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+        } else {
+            SubnetNodesData::<T>::get(subnet_id, node_id)
+        };
+        let queue = SubnetNodeQueue::<T>::get(subnet_id);
+        #[extrinsic_call]
+        update_node_client_peer_info(
+            RawOrigin::Signed(coldkey),
+            subnet_id,
+            node_id,
+            value.clone(),
+        );
+        assert!(!SubnetNodeMetadata::<T>::contains_key(subnet_id, node_id));
+        assert_eq!(
+            SubnetNodeMetadata::<T>::get(subnet_id, node_id)
+                .unwrap_or_default()
+                .client_peer_info,
+            value
+        );
+        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id), queue);
+        assert_eq!(
+            if true {
+                QueuedSubnetNodesData::<T>::get(subnet_id, node_id)
+            } else {
+                SubnetNodesData::<T>::get(subnet_id, node_id)
+            },
+            core
+        );
     }
 
     #[benchmark]
@@ -6378,13 +7745,14 @@ mod benchmarks {
         assert!(!OverwatchValidatorWhitelist::<T>::contains_key(
             validator_id
         ));
-        assert_max_overwatch_removal_lifecycle::<T>(
-            id,
-            active_epoch,
-            pending_epoch,
-            initial_revision,
-            false,
-        );
+        assert!(!OverwatchCommits::<T>::get(active_epoch, id).is_empty());
+        assert!(!OverwatchReveals::<T>::get(active_epoch, id).is_empty());
+        assert!(!OverwatchReveals::<T>::get(pending_epoch, id).is_empty());
+        assert!(OverwatchEpochSnapshots::<T>::get(pending_epoch)
+            .unwrap()
+            .nodes
+            .contains_key(&id));
+        assert_eq!(LatestOverwatchSignalRevision::<T>::get(), initial_revision);
     }
 
     /// Compare the sole-pending-participant branch against the maximal pending-cohort branch.
@@ -6408,13 +7776,14 @@ mod benchmarks {
         assert!(!OverwatchValidatorWhitelist::<T>::contains_key(
             validator_id
         ));
-        assert_max_overwatch_removal_lifecycle::<T>(
-            id,
-            active_epoch,
-            pending_epoch,
-            initial_revision,
-            true,
-        );
+        assert!(!OverwatchCommits::<T>::get(active_epoch, id).is_empty());
+        assert!(!OverwatchReveals::<T>::get(active_epoch, id).is_empty());
+        assert!(!OverwatchReveals::<T>::get(pending_epoch, id).is_empty());
+        assert!(OverwatchEpochSnapshots::<T>::get(pending_epoch)
+            .unwrap()
+            .nodes
+            .contains_key(&id));
+        assert_eq!(LatestOverwatchSignalRevision::<T>::get(), initial_revision);
     }
 
     #[benchmark]
@@ -6472,7 +7841,7 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn commit_overwatch_subnet_weights(x: Linear<1, { MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN }>) {
+    fn commit_overwatch_subnet_weights(x: Linear<1, { T::MaxPhysicalSubnetsUpperBound::get() }>) {
         let coldkey_n = 1;
 
         let end = 4;
@@ -6513,51 +7882,51 @@ mod benchmarks {
         ));
 
         let id = TotalOverwatchNodeUids::<T>::get();
+        seed_max_overwatch_opening_snapshot::<T>();
         let hotkey = Network::<T>::get_overwatch_node_associated_hotkey(id).unwrap();
 
         let weight: u128 = 123456;
         let salt: Vec<u8> = b"secret-salt".to_vec();
-        let commit_hash = make_commit::<T>(weight, salt.clone());
+        let overwatch_epoch = Network::<T>::get_current_overwatch_epoch_as_u32();
 
         let mut commits: Vec<OverwatchCommit<T::Hash>> = Vec::new();
         for subnet_id in subnet_ids.iter().copied() {
             commits.push(OverwatchCommit {
                 subnet_id,
-                weight: commit_hash,
+                weight: Network::<T>::hash_overwatch_commitment(
+                    id,
+                    subnet_id,
+                    overwatch_epoch,
+                    weight,
+                    &salt,
+                ),
             });
         }
 
-        let overwatch_epoch = Network::<T>::get_current_overwatch_epoch_as_u32();
         set_block_to_overwatch_commit_block::<T>(overwatch_epoch);
 
-        // A validator can fill this bounded row over repeated calls. Seed the disjoint prefix so
-        // x=1 measures decoding and rewriting a 16-entry row, while every x finishes at the
-        // cumulative 17-subnet bound.
-        let existing_count = T::MaxPhysicalSubnetsUpperBound::get().saturating_sub(x);
-        let existing_commits: BoundedBTreeMap<u32, T::Hash, T::MaxPhysicalSubnetsUpperBound> = (0
-            ..existing_count)
-            .map(|offset| {
-                let subnet_id = u32::MAX.saturating_sub(offset);
-                assert!(!subnet_ids.contains(&subnet_id));
-                (subnet_id, T::Hashing::hash_of(&(id, subnet_id)))
-            })
-            .collect::<BTreeMap<_, _>>()
-            .try_into()
-            .expect("cumulative commit prefix fits the runtime bound");
-        OverwatchCommits::<T>::insert(overwatch_epoch, id, existing_commits);
+        // The node has not submitted its one commitment batch for this epoch.
+        assert!(!OverwatchCommits::<T>::contains_key(overwatch_epoch, id));
 
         #[extrinsic_call]
         commit_overwatch_subnet_weights(RawOrigin::Signed(hotkey.clone()), id, commits);
 
         let stored = OverwatchCommits::<T>::get(overwatch_epoch, id);
-        assert_eq!(stored.len() as u32, T::MaxPhysicalSubnetsUpperBound::get());
+        assert_eq!(stored.len() as u32, x);
         for subnet_id in subnet_ids {
+            let commit_hash = Network::<T>::hash_overwatch_commitment(
+                id,
+                subnet_id,
+                overwatch_epoch,
+                weight,
+                &salt,
+            );
             assert_eq!(stored.get(&subnet_id), Some(&commit_hash));
         }
     }
 
     #[benchmark]
-    fn reveal_overwatch_subnet_weights(x: Linear<1, { MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN }>) {
+    fn reveal_overwatch_subnet_weights(x: Linear<1, { T::MaxPhysicalSubnetsUpperBound::get() }>) {
         // ENSURE EPOCH LENGTH IS BOAVE MAX LINEAR
         /// x: subnets
         // overwatch nodes
@@ -6592,15 +7961,16 @@ mod benchmarks {
         ));
 
         let id = TotalOverwatchNodeUids::<T>::get();
+        seed_max_overwatch_opening_snapshot::<T>();
         let hotkey = Network::<T>::get_overwatch_node_associated_hotkey(id).unwrap();
 
-        // universal commits for testing
+        // Each subnet commitment binds the evaluator and current round.
         let weight: u128 = 123456;
         let salt: OverwatchRevealSalt<T> =
             vec![0xff; T::MaxOverwatchRevealSaltLength::get() as usize]
                 .try_into()
                 .expect("salt uses the configured maximum length");
-        let commit_hash = T::Hashing::hash_of(&(weight, salt.clone()));
+        let overwatch_epoch = Network::<T>::get_current_overwatch_epoch_as_u32();
 
         let mut commits: Vec<OverwatchCommit<T::Hash>> = Vec::new();
         let mut reveals: Vec<OverwatchReveal<T>> = Vec::new();
@@ -6611,7 +7981,13 @@ mod benchmarks {
             revealed_subnet_ids.insert(subnet_id);
             commits.push(OverwatchCommit {
                 subnet_id,
-                weight: commit_hash,
+                weight: Network::<T>::hash_overwatch_commitment(
+                    id,
+                    subnet_id,
+                    overwatch_epoch,
+                    weight,
+                    &salt,
+                ),
             });
             reveals.push(OverwatchReveal {
                 subnet_id,
@@ -6619,9 +7995,7 @@ mod benchmarks {
                 salt: salt.clone(),
             })
         }
-        let measured_subnet_ids = revealed_subnet_ids.clone();
 
-        let overwatch_epoch = Network::<T>::get_current_overwatch_epoch_as_u32();
         set_block_to_overwatch_commit_block::<T>(overwatch_epoch);
 
         assert_ok!(Network::<T>::commit_overwatch_subnet_weights(
@@ -6630,13 +8004,15 @@ mod benchmarks {
             commits
         ));
 
-        // Every successful reveal mutates one bounded row and the compact per-subnet aggregate.
-        // Seed the largest reachable pre-state while leaving this call's row entries absent.
+        // Other nodes fill the aggregate; the measured node has never revealed this epoch.
         let max_revealing_nodes = T::MaxOverwatchNodesUpperBound::get() as usize;
         let max_revealed_subnets = T::MaxPhysicalSubnetsUpperBound::get() as usize;
         assert_eq!(id, 1);
+        let first_extra_validator_id = TotalValidatorIds::<T>::get().saturating_add(1);
         for expected_node_id in 2..=max_revealing_nodes as u32 {
-            let validator_id = 10_000u32.saturating_add(expected_node_id);
+            // Allocate consecutive identities after the subnet fixture's validators. A large
+            // artificial gap makes ensure_validator register thousands of unrelated accounts.
+            let validator_id = first_extra_validator_id.saturating_add(expected_node_id - 2);
             let inserted_node_id = insert_overwatch_node::<T>(
                 validator_id,
                 max_revealing_nodes as u32 + expected_node_id,
@@ -6655,12 +8031,9 @@ mod benchmarks {
         let max_records = (max_revealing_nodes as u32).saturating_mul(max_revealed_subnets as u32);
         let mut preexisting_records = 0u32;
         let mut subnet_revealer_counts = BTreeMap::<u32, u32>::new();
-        for node_id in 1..=max_revealing_nodes as u32 {
+        for node_id in 2..=max_revealing_nodes as u32 {
             let mut reveal_row = BTreeMap::<u32, u128>::new();
             for subnet_id in revealed_subnet_ids.iter().copied() {
-                if node_id == id && measured_subnet_ids.contains(&subnet_id) {
-                    continue;
-                }
                 reveal_row.insert(subnet_id, weight);
                 subnet_revealer_counts
                     .entry(subnet_id)
@@ -6674,7 +8047,10 @@ mod benchmarks {
                     .expect("maximum benchmark reveal row fits its runtime bound");
             OverwatchReveals::<T>::insert(overwatch_epoch, node_id, reveal_row);
         }
-        assert_eq!(preexisting_records, max_records.saturating_sub(x));
+        assert_eq!(
+            preexisting_records,
+            max_records - max_revealed_subnets as u32
+        );
         // Every seeded node remains a canonical, whitelisted active member. Extra subnet keys may
         // be historical because subnet removal does not invalidate the bounded active reveal row.
         assert_eq!(
@@ -6683,7 +8059,7 @@ mod benchmarks {
         );
         TotalSubnetUids::<T>::set(max_revealed_subnets as u32);
         ActiveOverwatchRevealStats::<T>::put(OverwatchRevealStats::<T> {
-            records: max_records.saturating_sub(x),
+            records: preexisting_records,
             subnet_revealer_counts: subnet_revealer_counts
                 .try_into()
                 .expect("subnet-count fixture fits the runtime bound"),
@@ -6700,6 +8076,138 @@ mod benchmarks {
             let subnet_id = SubnetName::<T>::get::<Vec<u8>>(path.clone()).unwrap();
             assert_eq!(revealed_row.get(&subnet_id), Some(&weight));
         }
+    }
+
+    // Fixed envelopes cover rejection paths independently of submitted length. In particular,
+    // a one-entry reveal can read a maximum-size commitment row before rejecting incompleteness.
+    #[benchmark(extra)]
+    fn commit_overwatch_subnet_weights_invalid() {
+        let (id, hotkey, mut commits, _) = overwatch_submission_fixture::<T>();
+        commits.last_mut().unwrap().subnet_id = u32::MAX;
+        let result;
+        #[block]
+        {
+            result = Network::<T>::commit_overwatch_subnet_weights(
+                RawOrigin::Signed(hotkey).into(),
+                id,
+                commits,
+            );
+        }
+        assert_eq!(
+            result.unwrap_err().error,
+            Error::<T>::InvalidSubnetId.into()
+        );
+        assert!(!OverwatchCommits::<T>::contains_key(
+            CurrentOverwatchEpoch::<T>::get(),
+            id
+        ));
+    }
+
+    #[benchmark(extra)]
+    fn commit_overwatch_subnet_weights_repeated() {
+        let (id, hotkey, commits, _) = overwatch_submission_fixture::<T>();
+        assert_ok!(Network::<T>::commit_overwatch_subnet_weights(
+            RawOrigin::Signed(hotkey.clone()).into(),
+            id,
+            commits.clone()
+        ));
+        let result;
+        #[block]
+        {
+            result = Network::<T>::commit_overwatch_subnet_weights(
+                RawOrigin::Signed(hotkey).into(),
+                id,
+                vec![commits[0].clone()],
+            );
+        }
+        assert_eq!(
+            result.unwrap_err().error,
+            Error::<T>::AlreadyCommitted.into()
+        );
+    }
+
+    #[benchmark(extra)]
+    fn reveal_overwatch_subnet_weights_incomplete() {
+        let (id, hotkey, commits, reveals) = overwatch_submission_fixture::<T>();
+        assert!(commits.len() > 1);
+        assert_ok!(Network::<T>::commit_overwatch_subnet_weights(
+            RawOrigin::Signed(hotkey.clone()).into(),
+            id,
+            commits
+        ));
+        set_block_to_overwatch_reveal_block::<T>(CurrentOverwatchEpoch::<T>::get());
+        let result;
+        #[block]
+        {
+            result = Network::<T>::reveal_overwatch_subnet_weights(
+                RawOrigin::Signed(hotkey).into(),
+                id,
+                vec![reveals[0].clone()],
+            );
+        }
+        assert_eq!(
+            result.unwrap_err().error,
+            Error::<T>::RevealSetMismatch.into()
+        );
+        assert!(!OverwatchReveals::<T>::contains_key(
+            CurrentOverwatchEpoch::<T>::get(),
+            id
+        ));
+    }
+
+    #[benchmark(extra)]
+    fn reveal_overwatch_subnet_weights_invalid() {
+        let (id, hotkey, commits, mut reveals) = overwatch_submission_fixture::<T>();
+        assert_ok!(Network::<T>::commit_overwatch_subnet_weights(
+            RawOrigin::Signed(hotkey.clone()).into(),
+            id,
+            commits
+        ));
+        set_block_to_overwatch_reveal_block::<T>(CurrentOverwatchEpoch::<T>::get());
+        reveals.last_mut().unwrap().weight += 1;
+        let result;
+        #[block]
+        {
+            result = Network::<T>::reveal_overwatch_subnet_weights(
+                RawOrigin::Signed(hotkey).into(),
+                id,
+                reveals,
+            );
+        }
+        assert_eq!(result.unwrap_err().error, Error::<T>::RevealMismatch.into());
+        assert!(!OverwatchReveals::<T>::contains_key(
+            CurrentOverwatchEpoch::<T>::get(),
+            id
+        ));
+    }
+
+    #[benchmark(extra)]
+    fn reveal_overwatch_subnet_weights_repeated() {
+        let (id, hotkey, commits, reveals) = overwatch_submission_fixture::<T>();
+        assert_ok!(Network::<T>::commit_overwatch_subnet_weights(
+            RawOrigin::Signed(hotkey.clone()).into(),
+            id,
+            commits
+        ));
+        set_block_to_overwatch_reveal_block::<T>(CurrentOverwatchEpoch::<T>::get());
+        assert_ok!(Network::<T>::reveal_overwatch_subnet_weights(
+            RawOrigin::Signed(hotkey.clone()).into(),
+            id,
+            reveals.clone()
+        ));
+        let result;
+        #[block]
+        {
+            result = Network::<T>::reveal_overwatch_subnet_weights(
+                RawOrigin::Signed(hotkey).into(),
+                id,
+                vec![reveals[0].clone()],
+            );
+        }
+        assert_eq!(
+            result.unwrap_err().error,
+            Error::<T>::AlreadyRevealed.into()
+        );
     }
 
     #[benchmark]
@@ -6779,7 +8287,7 @@ mod benchmarks {
 
     #[benchmark]
     fn pause() {
-        assert!(!TxPause::<T>::get());
+        assert!(!NetworkPaused::<T>::get());
 
         let origin = T::MajorityCollectiveOrigin::try_successful_origin()
             .expect("try_successful_origin failed");
@@ -6788,9 +8296,9 @@ mod benchmarks {
         pause(origin as T::RuntimeOrigin);
 
         // Verify the network is now paused
-        assert!(TxPause::<T>::get());
+        assert!(NetworkPaused::<T>::get());
         assert_eq!(
-            OverwatchTxPauseStartBlock::<T>::get(),
+            NetworkPauseStartBlock::<T>::get(),
             Some(get_current_block_as_u32::<T>())
         );
     }
@@ -6798,10 +8306,20 @@ mod benchmarks {
     #[benchmark]
     fn unpause() {
         // sanity check
-        assert!(!TxPause::<T>::get());
+        assert!(!NetworkPaused::<T>::get());
 
+        // Charge the full supported physical subnet domain, including the rotation subnet,
+        // even when this runtime configures a smaller bound or fewer registrations are pending.
+        let registrations = MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN;
+        for subnet_id in 1..=registrations {
+            SubnetRegistrationEpoch::<T>::insert(subnet_id, 0);
+        }
+        PrevSubnetActivationEpoch::<T>::put(1);
+        TotalNetworkPausedBlocks::<T>::put(1);
+        frame_system::Pallet::<T>::set_block_number(T::EpochLength::get().into());
         assert_ok!(Network::<T>::do_pause());
-        assert!(TxPause::<T>::get());
+        assert!(NetworkPaused::<T>::get());
+        frame_system::Pallet::<T>::set_block_number((3 * T::EpochLength::get()).into());
 
         let origin = T::MajorityCollectiveOrigin::try_successful_origin()
             .expect("try_successful_origin failed");
@@ -6809,12 +8327,111 @@ mod benchmarks {
         #[extrinsic_call]
         unpause(origin as T::RuntimeOrigin);
 
-        assert!(!TxPause::<T>::get());
-        assert!(OverwatchTxPauseStartBlock::<T>::get().is_none());
+        assert!(!NetworkPaused::<T>::get());
+        assert!(NetworkPauseStartBlock::<T>::get().is_none());
+        assert_eq!(
+            LastNetworkUnpauseBlock::<T>::get(),
+            Some(get_current_block_as_u32::<T>())
+        );
+        for subnet_id in 1..=registrations {
+            assert_eq!(SubnetRegistrationEpoch::<T>::get(subnet_id), Some(3));
+        }
+        assert_eq!(PrevSubnetActivationEpoch::<T>::get(), 4);
+        assert_eq!(
+            TotalNetworkPausedBlocks::<T>::get(),
+            1 + 2 * T::EpochLength::get()
+        );
+    }
+
+    /// The resume selector must measure the nonempty cutoff and assigned-slot reads.
+    #[benchmark(extra)]
+    fn consensus_resume_check() {
+        let subnet_id = 1;
+        SubnetSlot::<T>::insert(subnet_id, T::DesignatedEpochSlots::get());
+        LastNetworkUnpauseBlock::<T>::put(T::EpochLength::get() * 10);
+        #[block]
+        {
+            assert!(Network::<T>::consensus_round_precedes_network_resume(
+                subnet_id, 1
+            ));
+        }
+    }
+
+    /// Cancellation retains the round allocation without scanning proposal/attestation rows
+    /// or decoding the election snapshot.
+    #[benchmark]
+    fn precheck_subnet_consensus_submission_cancelled() {
+        let context = prepare_alternate_emission_step::<T>(
+            T::MaxSubnetNodesUpperBound::get(),
+            AlternateEmissionMode::Accepted,
+        );
+        LastNetworkUnpauseBlock::<T>::put(get_current_block_as_u32::<T>());
+        let stake = TotalSubnetStake::<T>::get(context.subnet_id);
+        #[block]
+        {
+            let (result, _) = Network::<T>::precheck_subnet_consensus_submission(
+                context.subnet_id,
+                context.previous_subnet_epoch,
+            );
+            assert!(result.is_none());
+        }
+        assert_eq!(TotalSubnetStake::<T>::get(context.subnet_id), stake);
+        assert_eq!(
+            ValidatorDelegateStakeBalance::<T>::get(context.validator_id),
+            context.initial_delegate_pool
+        );
+        assert_eq!(
+            SubnetRewardCapacitor::<T>::get(context.subnet_id),
+            2 * DEFAULT_SCORE
+        );
+
+        assert_eq!(
+            ConsensusRoundSettlementStatus::<T>::get(
+                context.subnet_id,
+                context.previous_subnet_epoch
+            ),
+            Some(true)
+        );
+    }
+
+    #[benchmark]
+    fn emission_step_cancelled() {
+        let context = prepare_alternate_emission_step::<T>(
+            T::MaxSubnetNodesUpperBound::get(),
+            AlternateEmissionMode::Accepted,
+        );
+        LastNetworkUnpauseBlock::<T>::put(get_current_block_as_u32::<T>());
+        let stake = TotalSubnetStake::<T>::get(context.subnet_id);
+        #[block]
+        {
+            Network::<T>::emission_settlement_step(
+                &mut WeightMeter::new(),
+                context.current_subnet_epoch,
+                context.subnet_id,
+            );
+        }
+        assert_eq!(TotalSubnetStake::<T>::get(context.subnet_id), stake);
+        assert_eq!(
+            ValidatorDelegateStakeBalance::<T>::get(context.validator_id),
+            context.initial_delegate_pool
+        );
+        assert_eq!(
+            SubnetRewardCapacitor::<T>::get(context.subnet_id),
+            2 * DEFAULT_SCORE
+        );
+
+        assert_eq!(
+            ConsensusRoundSettlementStatus::<T>::get(
+                context.subnet_id,
+                context.previous_subnet_epoch
+            ),
+            Some(true)
+        );
     }
 
     #[benchmark]
     fn collective_remove_subnet() {
+        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         let max_subnet_nodes = MaxSubnetNodes::<T>::get();
         let max_registered_nodes = T::MaxRegisteredNodesUpperBound::get();
         build_activated_subnet::<T>(
@@ -6825,7 +8442,7 @@ mod benchmarks {
             DEFAULT_SUBNET_NODE_STAKE,
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        build_registered_subnet_nodes::<T>(
+        build_queued_subnet_nodes::<T>(
             subnet_id,
             max_subnet_nodes,
             max_subnet_nodes.saturating_add(max_registered_nodes),
@@ -6839,18 +8456,8 @@ mod benchmarks {
             max_registered_nodes,
             T::MaxOverwatchNodesUpperBound::get(),
         );
-        max_fill_remove_subnet_keyed_state::<T>(subnet_id, true);
-        let current_epoch = Network::<T>::get_current_epoch_as_u32();
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-        SubnetsData::<T>::mutate(subnet_id, |maybe_subnet| {
-            let subnet = maybe_subnet.as_mut().expect("benchmark subnet must exist");
-            subnet.state = SubnetState::Paused;
-            subnet.consensus_eligible_from_subnet_epoch = None;
-            subnet.pause = Some(SubnetPauseData {
-                started_global_epoch: current_epoch,
-                started_subnet_epoch: current_subnet_epoch,
-            });
-        });
+        max_fill_remove_subnet_keyed_state::<T>(subnet_id);
+        SubnetRewardCapacitor::<T>::insert(subnet_id, DEFAULT_SCORE);
 
         let origin = T::MajorityCollectiveOrigin::try_successful_origin()
             .expect("try_successful_origin failed");
@@ -6859,19 +8466,20 @@ mod benchmarks {
         collective_remove_subnet(origin as T::RuntimeOrigin, subnet_id);
 
         assert_eq!(SubnetsData::<T>::try_get(subnet_id), Err(()));
+        assert!(SubnetRewardCapacitor::<T>::contains_key(subnet_id));
     }
 
     #[benchmark]
     fn collective_remove_subnet_node() {
         // Benchmark the collective-origin/event wrapper independently. The dynamic branch model
-        // is composed by the dispatch annotation for both active and registered nodes.
+        // is composed by the dispatch annotation for both admitted and queued nodes.
         let subnet_id = 1;
         let subnet_node_id = 1;
         assert!(!SubnetNodesData::<T>::contains_key(
             subnet_id,
             subnet_node_id
         ));
-        assert!(!RegisteredSubnetNodesData::<T>::contains_key(
+        assert!(!QueuedSubnetNodesData::<T>::contains_key(
             subnet_id,
             subnet_node_id
         ));
@@ -6886,7 +8494,7 @@ mod benchmarks {
             subnet_id,
             subnet_node_id
         ));
-        assert!(!RegisteredSubnetNodesData::<T>::contains_key(
+        assert!(!QueuedSubnetNodesData::<T>::contains_key(
             subnet_id,
             subnet_node_id
         ));
@@ -6954,17 +8562,61 @@ mod benchmarks {
         );
     }
 
-    #[benchmark]
-    fn set_min_subnet_delegate_stake_factor() {
-        let new_value = Network::<T>::percentage_factor_as_u128();
-
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
+    #[benchmark(extra)]
+    fn collective_remove_overwatch_node_after_exit() {
+        let (id, active, pending, revision, replacement) =
+            prepare_departed_overwatch_disqualification::<T>(false);
+        let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin().unwrap();
         #[extrinsic_call]
-        set_min_subnet_delegate_stake_factor(origin as T::RuntimeOrigin, new_value);
+        collective_remove_overwatch_node(origin as T::RuntimeOrigin, id);
+        assert_max_overwatch_removal_lifecycle::<T>(id, active, pending, revision, false);
+        assert_eq!(ValidatorOverwatchNodeId::<T>::get(1), Some(replacement));
+        assert!(OverwatchValidatorWhitelist::<T>::contains_key(1));
+    }
 
-        assert_eq!(MinSubnetDelegateStakeFactor::<T>::get(), new_value);
+    #[benchmark(extra)]
+    fn collective_remove_overwatch_node_after_exit_last_pending() {
+        let (id, active, pending, revision, replacement) =
+            prepare_departed_overwatch_disqualification::<T>(true);
+        let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin().unwrap();
+        #[extrinsic_call]
+        collective_remove_overwatch_node(origin as T::RuntimeOrigin, id);
+        assert_max_overwatch_removal_lifecycle::<T>(id, active, pending, revision, true);
+        assert_eq!(ValidatorOverwatchNodeId::<T>::get(1), Some(replacement));
+        assert!(OverwatchValidatorWhitelist::<T>::contains_key(1));
+    }
+
+    /// A departed node can remain only in finalized inputs after later cohorts exclude it.
+    /// This exercises the longest relevance check, including a second retained-input decode.
+    #[benchmark(extra)]
+    fn collective_remove_overwatch_node_finalized_only() {
+        let (id, active, pending, revision, replacement) =
+            prepare_departed_overwatch_disqualification::<T>(false);
+        for epoch in [active, pending] {
+            OverwatchReveals::<T>::remove(epoch, id);
+            OverwatchEpochSnapshots::<T>::mutate(epoch, |snapshot| {
+                snapshot.as_mut().unwrap().nodes.remove(&id);
+            });
+        }
+        let subnets = T::MaxPhysicalSubnetsUpperBound::get();
+        ActiveOverwatchRevealStats::<T>::mutate(|stats| {
+            stats.records -= subnets;
+            let ids = stats
+                .subnet_revealer_counts
+                .keys()
+                .copied()
+                .collect::<Vec<_>>();
+            for subnet_id in ids {
+                *stats.subnet_revealer_counts.get_mut(&subnet_id).unwrap() -= 1;
+            }
+        });
+        PendingOverwatchSettlement::<T>::mutate(|p| p.as_mut().unwrap().reveal_records -= subnets);
+        let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin().unwrap();
+        #[extrinsic_call]
+        collective_remove_overwatch_node(origin as T::RuntimeOrigin, id);
+        assert_max_overwatch_removal_lifecycle::<T>(id, active, pending, revision, false);
+        assert_eq!(ValidatorOverwatchNodeId::<T>::get(1), Some(replacement));
+        assert!(OverwatchValidatorWhitelist::<T>::contains_key(1));
     }
 
     #[benchmark]
@@ -6979,6 +8631,36 @@ mod benchmarks {
         set_subnet_owner_percentage(origin as T::RuntimeOrigin, new_value);
 
         assert_eq!(SubnetOwnerPercentage::<T>::get(), new_value);
+    }
+
+    #[benchmark]
+    fn set_subnet_reward_capacitor_release_percentage() {
+        let new_value = Network::<T>::percentage_factor_as_u128();
+        let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin()
+            .expect("try_successful_origin failed");
+
+        #[extrinsic_call]
+        set_subnet_reward_capacitor_release_percentage(origin as T::RuntimeOrigin, new_value);
+
+        assert_eq!(
+            SubnetRewardCapacitorReleasePercentage::<T>::get(),
+            new_value
+        );
+    }
+
+    #[benchmark]
+    fn set_max_subnet_node_consensus_weight() {
+        let new_value = Network::<T>::percentage_factor_as_u128();
+        let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin()
+            .expect("try_successful_origin failed");
+
+        #[extrinsic_call]
+        set_max_subnet_node_consensus_weight(origin as T::RuntimeOrigin, new_value);
+
+        assert_eq!(MaxSubnetNodeConsensusWeight::<T>::get(), new_value);
+        frame_system::Pallet::<T>::assert_last_event(
+            Event::<T>::SetMaxSubnetNodeConsensusWeight(new_value).into(),
+        );
     }
 
     #[benchmark]
@@ -7030,20 +8712,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn set_max_pause_epochs() {
-        let value = MaxSubnetPauseEpochs::<T>::get();
-        let new_value = value - 1;
-
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
-        #[extrinsic_call]
-        set_max_pause_epochs(origin as T::RuntimeOrigin, new_value);
-
-        assert_eq!(MaxSubnetPauseEpochs::<T>::get(), new_value);
-    }
-
-    #[benchmark]
     fn set_delegate_stake_subnet_removal_interval() {
         let new_value = 1;
 
@@ -7079,19 +8747,6 @@ mod benchmarks {
             SubnetRemovalCheckInterval::<T>::get(),
             check_interval_epochs
         );
-    }
-
-    #[benchmark]
-    fn set_subnet_pause_cooldown_epochs() {
-        let new_value = 1;
-
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
-        #[extrinsic_call]
-        set_subnet_pause_cooldown_epochs(origin as T::RuntimeOrigin, new_value);
-
-        assert_eq!(SubnetPauseCooldownEpochs::<T>::get(), new_value);
     }
 
     #[benchmark]
@@ -7208,39 +8863,11 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn set_min_idle_classification_epochs() {
-        let value = MinIdleClassificationEpochs::<T>::get();
-        let new_value = value - 1;
-
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
-        #[extrinsic_call]
-        set_min_idle_classification_epochs(origin as T::RuntimeOrigin, new_value);
-
-        assert_eq!(MinIdleClassificationEpochs::<T>::get(), new_value);
-    }
-
-    #[benchmark]
-    fn set_max_idle_classification_epochs() {
-        let value = MaxIdleClassificationEpochs::<T>::get();
-        let new_value = value - 1;
-
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
-        #[extrinsic_call]
-        set_max_idle_classification_epochs(origin as T::RuntimeOrigin, new_value);
-
-        assert_eq!(MaxIdleClassificationEpochs::<T>::get(), new_value);
-    }
-
-    #[benchmark]
     fn set_subnet_activation_enactment_epochs() {
         let value = SubnetEnactmentEpochs::<T>::get();
         let new_value = value - 1;
 
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
+        let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin()
             .expect("try_successful_origin failed");
 
         #[extrinsic_call]
@@ -7250,7 +8877,7 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn set_included_classification_epochs() {
+    fn set_probation_rounds() {
         let min = 1;
         let max = 2;
 
@@ -7258,10 +8885,10 @@ mod benchmarks {
             .expect("try_successful_origin failed");
 
         #[extrinsic_call]
-        set_included_classification_epochs(origin as T::RuntimeOrigin, min, max);
+        set_probation_rounds(origin as T::RuntimeOrigin, min, max);
 
-        assert_eq!(MinIncludedClassificationEpochs::<T>::get(), min);
-        assert_eq!(MaxIncludedClassificationEpochs::<T>::get(), max);
+        assert_eq!(MinProbationRounds::<T>::get(), min);
+        assert_eq!(MaxProbationRounds::<T>::get(), max);
     }
 
     #[benchmark]
@@ -7389,28 +9016,16 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn set_validator_delegate_stake_slash_config() {
+    fn set_strong_rejection_threshold() {
         let threshold = Network::<T>::percentage_factor_as_u128() / 3;
-        let base_percentage = Network::<T>::percentage_factor_as_u128() / 10;
-        let max_amount = 1_000_000_000_000_000_000_u128;
 
         let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin()
             .expect("try_successful_origin failed");
 
         #[extrinsic_call]
-        set_validator_delegate_stake_slash_config(
-            origin as T::RuntimeOrigin,
-            threshold,
-            base_percentage,
-            max_amount,
-        );
+        set_strong_rejection_threshold(origin as T::RuntimeOrigin, threshold);
 
-        assert_eq!(ValidatorDelegateStakeSlashThreshold::<T>::get(), threshold);
-        assert_eq!(
-            BaseValidatorDelegateStakeSlashPercentage::<T>::get(),
-            base_percentage
-        );
-        assert_eq!(MaxValidatorDelegateStakeSlashAmount::<T>::get(), max_amount);
+        assert_eq!(StrongRejectionThreshold::<T>::get(), threshold);
     }
 
     #[benchmark]
@@ -7509,8 +9124,7 @@ mod benchmarks {
         );
         let subnet_id = SubnetName::<T>::get(subnet_name).unwrap();
         let owner = subnet_owner::<T>(subnet_id);
-        let current_value = ConsensusValidatorNodeCountDecay::<T>::get(subnet_id);
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+
         let new_value = Network::<T>::percentage_factor_as_u128() / 2;
 
         #[extrinsic_call]
@@ -7522,12 +9136,8 @@ mod benchmarks {
 
         assert_eq!(
             ConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
-            current_value
+            new_value
         );
-        let pending = PendingConsensusValidatorNodeCountDecay::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner);
     }
 
     #[benchmark]
@@ -7542,8 +9152,7 @@ mod benchmarks {
         );
         let subnet_id = SubnetName::<T>::get(subnet_name).unwrap();
         let owner = subnet_owner::<T>(subnet_id);
-        let current_value = ConsensusValidatorStakeWeightPower::<T>::get(subnet_id);
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+
         let new_value = Network::<T>::percentage_factor_as_u128() / 2;
 
         #[extrinsic_call]
@@ -7555,12 +9164,8 @@ mod benchmarks {
 
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
-            current_value
+            new_value
         );
-        let pending = PendingConsensusValidatorStakeWeightPower::<T>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner);
     }
 
     #[benchmark]
@@ -7597,18 +9202,6 @@ mod benchmarks {
 
         assert_eq!(MinConsensusValidatorStakeWeightPower::<T>::get(), min);
         assert_eq!(MaxConsensusValidatorStakeWeightPower::<T>::get(), max);
-    }
-
-    #[benchmark]
-    fn set_emergency_validator_cooldown_epochs() {
-        let new_value = EmergencyValidatorCooldownEpochs::<T>::get().saturating_add(1);
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
-        #[extrinsic_call]
-        set_emergency_validator_cooldown_epochs(origin as T::RuntimeOrigin, new_value);
-
-        assert_eq!(EmergencyValidatorCooldownEpochs::<T>::get(), new_value);
     }
 
     #[benchmark]
@@ -7732,18 +9325,6 @@ mod benchmarks {
             ConsensusValidatorNodeCountDecayUpdateInterval::<T>::get(),
             new_value
         );
-    }
-
-    #[benchmark]
-    fn set_subnet_net_flow_smoothing_alpha() {
-        let new_value = Network::<T>::percentage_factor_as_u128() / 2;
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
-        #[extrinsic_call]
-        set_subnet_net_flow_smoothing_alpha(origin as T::RuntimeOrigin, new_value);
-
-        assert_eq!(SubnetNetFlowSmoothingAlpha::<T>::get(), new_value);
     }
 
     #[benchmark]
@@ -8095,18 +9676,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn set_max_pause_epochs_subnet_reputation_factor() {
-        let new_value = 500_000_000_000_000_000u128;
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
-        #[extrinsic_call]
-        set_max_pause_epochs_subnet_reputation_factor(origin as T::RuntimeOrigin, new_value);
-
-        assert_eq!(MaxPauseEpochsSubnetReputationFactor::<T>::get(), new_value);
-    }
-
-    #[benchmark]
     fn set_less_than_min_nodes_subnet_reputation_factor() {
         let new_value = 500_000_000_000_000_000u128;
         let origin = T::MajorityCollectiveOrigin::try_successful_origin()
@@ -8161,30 +9730,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn set_max_emergency_validator_epochs_multiplier() {
-        let new_value = 1_000_000_000_000_000_000u128;
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
-        #[extrinsic_call]
-        set_max_emergency_validator_epochs_multiplier(origin as T::RuntimeOrigin, new_value);
-
-        assert_eq!(MaxEmergencyValidatorEpochsMultiplier::<T>::get(), new_value);
-    }
-
-    #[benchmark]
-    fn set_max_emergency_subnet_nodes() {
-        let new_value = MinSubnetNodes::<T>::get();
-        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
-            .expect("try_successful_origin failed");
-
-        #[extrinsic_call]
-        set_max_emergency_subnet_nodes(origin as T::RuntimeOrigin, new_value);
-
-        assert_eq!(MaxEmergencySubnetNodes::<T>::get(), new_value);
-    }
-
-    #[benchmark]
     fn set_overwatch_stake_weight_factor() {
         let new_value = 1_000_000_000_000_000_000u128;
         let origin = T::MajorityCollectiveOrigin::try_successful_origin()
@@ -8201,7 +9746,7 @@ mod benchmarks {
         let new_value = SubnetWeightFactorsData {
             delegate_stake: 300_000_000_000_000_000u128,
             node_count: 300_000_000_000_000_000u128,
-            net_flow: 300_000_000_000_000_000u128,
+            net_flow: 400_000_000_000_000_000u128,
         };
         let origin = T::MajorityCollectiveOrigin::try_successful_origin()
             .expect("try_successful_origin failed");
@@ -8210,6 +9755,141 @@ mod benchmarks {
         set_subnet_weight_factors(origin as T::RuntimeOrigin, new_value.clone());
 
         assert_eq!(SubnetWeightFactors::<T>::get(), new_value);
+    }
+
+    /// Reserve the longest possible gap, slowest decay, full-width balances, and largest
+    /// subnet proof. This isolated cost is composed into every balance-changing path.
+    #[benchmark]
+    fn checkpoint_subnet_delegate_stake_ema() {
+        insert_subnet::<T>(1, SubnetState::Active, 0);
+        max_fill_benchmark_subnet_data::<T>(1);
+        SubnetDelegateStakeSmoothingAlpha::<T>::put(1);
+        let balance =
+            U256::from(u128::MAX / 2) * U256::from(Network::<T>::percentage_factor_as_u128());
+        SubnetDelegateStakeEmas::<T>::insert(
+            1,
+            SubnetDelegateStakeEma {
+                balance,
+                last_updated_block: 0,
+            },
+        );
+        #[block]
+        {
+            let checkpoint =
+                Network::<T>::prepare_subnet_delegate_stake_ema(1, u128::MAX, u32::MAX).unwrap();
+            SubnetDelegateStakeEmas::<T>::insert(1, checkpoint);
+        }
+        let checkpoint = SubnetDelegateStakeEmas::<T>::get(1).unwrap();
+        assert_eq!(checkpoint.last_updated_block, u32::MAX);
+        assert!(checkpoint.balance > balance);
+    }
+
+    /// Largest epoch gap and full-width signed arithmetic, plus a nontrivial softmax pair.
+    #[benchmark]
+    fn checkpoint_subnet_net_flow() {
+        frame_system::Pallet::<T>::set_block_number(0u32.into());
+        insert_subnet::<T>(1, SubnetState::Active, 0);
+        max_fill_benchmark_subnet_data::<T>(1);
+        SubnetNetFlowSmoothingAlpha::<T>::put(1);
+        SubnetNetFlows::<T>::insert(
+            1,
+            SubnetNetFlow {
+                epoch: 0,
+                flow: SignedNetFlow::from_amount(true, u128::MAX),
+                ema: SignedNetFlow::from_amount(false, u128::MAX / 2),
+            },
+        );
+        frame_system::Pallet::<T>::set_block_number(u32::MAX.into());
+        #[block]
+        {
+            let checkpoint = Network::<T>::prepare_subnet_net_flow(1, u128::MAX, true)
+                .unwrap()
+                .unwrap();
+            SubnetNetFlows::<T>::insert(1, checkpoint);
+            let lower = checkpoint
+                .ema
+                .checked_add(SignedNetFlow::from_amount(
+                    true,
+                    500 * NET_FLOW_ATOMIC_UNITS_PER_UNIT,
+                ))
+                .unwrap();
+            let weights = Network::<T>::normalize_subnet_net_flows(
+                BTreeMap::from([(1, checkpoint.ema), (2, lower)]),
+                SubnetNetFlowK::<T>::get(),
+            );
+            assert!(weights[&1] > weights[&2] && weights[&2] > 0);
+        }
+        assert_eq!(
+            SubnetNetFlows::<T>::get(1).unwrap().flow,
+            SignedNetFlow::from_amount(true, u128::MAX)
+        );
+    }
+
+    #[benchmark]
+    fn set_subnet_net_flow_smoothing_alpha(
+        x: Linear<0, { T::MaxPhysicalSubnetsUpperBound::get() }>,
+    ) {
+        frame_system::Pallet::<T>::set_block_number(0u32.into());
+        SubnetNetFlowSmoothingAlpha::<T>::put(1);
+        for id in 1..=x {
+            insert_subnet::<T>(id, SubnetState::Registered, 0);
+            max_fill_benchmark_subnet_data::<T>(id);
+            SubnetNetFlows::<T>::insert(
+                id,
+                SubnetNetFlow {
+                    epoch: 0,
+                    flow: SignedNetFlow::from_amount(true, u128::MAX),
+                    ema: SignedNetFlow::from_amount(false, u128::MAX / 2),
+                },
+            );
+        }
+        frame_system::Pallet::<T>::set_block_number(u32::MAX.into());
+        let value = Network::<T>::percentage_factor_as_u128() / 4;
+        let origin =
+            T::MajorityCollectiveOrigin::try_successful_origin().expect("collective origin");
+        #[extrinsic_call]
+        set_subnet_net_flow_smoothing_alpha(origin as T::RuntimeOrigin, value);
+        assert_eq!(SubnetNetFlowSmoothingAlpha::<T>::get(), value);
+        for id in 1..=x {
+            assert_eq!(
+                SubnetNetFlows::<T>::get(id).unwrap().epoch,
+                u32::MAX / T::EpochLength::get()
+            );
+        }
+    }
+
+    #[benchmark]
+    fn set_subnet_net_flow_k() {
+        let origin =
+            T::MajorityCollectiveOrigin::try_successful_origin().expect("collective origin");
+        #[extrinsic_call]
+        set_subnet_net_flow_k(origin as T::RuntimeOrigin, 500);
+        assert_eq!(SubnetNetFlowK::<T>::get(), 500);
+    }
+
+    #[benchmark]
+    fn set_subnet_delegate_stake_smoothing_alpha(
+        x: Linear<0, { T::MaxPhysicalSubnetsUpperBound::get() }>,
+    ) {
+        frame_system::Pallet::<T>::set_block_number(0u32.into());
+        SubnetDelegateStakeSmoothingAlpha::<T>::put(1);
+        for id in 1..=x {
+            insert_subnet::<T>(id, SubnetState::Registered, 0);
+            max_fill_benchmark_subnet_data::<T>(id);
+            TotalSubnetDelegateStakeBalance::<T>::insert(id, u128::MAX);
+        }
+        frame_system::Pallet::<T>::set_block_number(u32::MAX.into());
+        let value = Network::<T>::percentage_factor_as_u128() / 200;
+        let origin = T::MajorityCollectiveOrigin::try_successful_origin()
+            .expect("try_successful_origin failed");
+        #[extrinsic_call]
+        set_subnet_delegate_stake_smoothing_alpha(origin as T::RuntimeOrigin, value);
+        assert_eq!(SubnetDelegateStakeSmoothingAlpha::<T>::get(), value);
+        for id in 1..=x {
+            let checkpoint = SubnetDelegateStakeEmas::<T>::get(id).unwrap();
+            assert_eq!(checkpoint.last_updated_block, u32::MAX);
+            assert!(!checkpoint.balance.is_zero());
+        }
     }
 
     #[benchmark]
@@ -8249,7 +9929,7 @@ mod benchmarks {
                 account_id: delegate_account,
                 rate: Network::<T>::percentage_factor_as_u128(),
             });
-            validator.identity = Some(max_emission_identity::<T>());
+            ValidatorMetadata::<T>::insert(validator_id, max_emission_identity::<T>());
         });
         let origin = T::MajorityCollectiveOrigin::try_successful_origin()
             .expect("try_successful_origin failed");
@@ -8298,6 +9978,7 @@ mod benchmarks {
 
     #[benchmark]
     fn update_swap_queue() {
+        TotalNetworkPausedBlocks::<T>::put(1);
         let deposit_amount: u128 = 10000000000000000000000;
         let amount: u128 = 1000000000000000000000;
         let stake_amount: u128 = MinSubnetMinStake::<T>::get();
@@ -8327,7 +10008,11 @@ mod benchmarks {
 
         let _ = T::Currency::deposit_creating(
             &account.clone(),
-            (amount + 500).try_into().ok().expect("REASON"),
+            amount
+                .saturating_add(T::Currency::minimum_balance().saturated_into::<u128>())
+                .try_into()
+                .ok()
+                .expect("benchmark funding fits balance"),
         );
 
         let total_subnet_delegate_stake_shares =
@@ -8446,9 +10131,11 @@ mod benchmarks {
             to_subnet_id: from_subnet_id,
             balance: u128::MAX,
             min_shares_out: 1,
-            execute_before_block: u32::MAX,
+            execute_before_running_block: u32::MAX,
         };
 
+        // Updates remain available while paused; measure the populated pause marker.
+        assert_ok!(Network::<T>::do_pause());
         #[extrinsic_call]
         update_swap_queue(
             RawOrigin::Signed(account.clone()),
@@ -8480,223 +10167,27 @@ mod benchmarks {
     fn elect_validator(
         x: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
     ) {
-        // Regular election path with exactly `x` candidates and no emergency state.
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            x,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-
-        let active_nodes = TotalActiveSubnetNodes::<T>::get(subnet_id);
-        assert_eq!(x, active_nodes);
-
-        // Keep the regular list at exactly `x` and in reverse order so canonicalization measures
-        // a non-trivial sort instead of receiving the builder's already-sorted vector.
-        let regular_slot_list: Vec<u32> = (1..=x).rev().collect();
-        SubnetNodeElectionSlots::<T>::insert(subnet_id, &regular_slot_list);
-
-        let slot_list = SubnetNodeElectionSlots::<T>::get(subnet_id);
-        assert_eq!(slot_list.len(), x as usize);
-
-        let subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-
-        BaseValidatorDelegateStakeSlashPercentage::<T>::set(
-            Network::<T>::percentage_factor_as_u128() / 10,
-        );
-        MaxValidatorDelegateStakeSlashAmount::<T>::set(DEFAULT_DEPOSIT_AMOUNT);
-        BaseSlashPercentage::<T>::set(Network::<T>::percentage_factor_as_u128() / 10);
-        MaxSlashAmount::<T>::set(DEFAULT_DEPOSIT_AMOUNT);
-        let election_block = get_current_block_as_u32::<T>();
-
-        #[block]
-        {
-            // The hook reads this compact cardinality before selecting the generated branch.
-            // Include its proof in the branch model; DbWeight alone has no proof-size component.
-            let _ = TotalSubnetElectableNodes::<T>::get(subnet_id);
-            Network::<T>::elect_validator(subnet_id, subnet_epoch, election_block);
-        }
-
-        let subnet_node_id = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch)
-            .unwrap()
-            .validator_subnet_node_id;
-        let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id).unwrap();
-        assert_eq!(
-            NodeStakePendingSlashLiabilityCount::<T>::get(subnet_id, subnet_node_id),
-            1,
-        );
-        assert_eq!(
-            ValidatorDelegateStakePendingSlashLiabilityCount::<T>::get(validator_id),
-            1,
-        );
-        assert_eq!(
-            ConsensusRoundSettlementStatus::<T>::get(subnet_id, subnet_epoch),
-            Some(false),
-        );
-        assert_eq!(
-            PendingConsensusRoundSettlementEpoch::<T>::get(subnet_id),
-            Some(subnet_epoch),
-        );
-        assert_eq!(
-            ValidatorDelegateStakeSlashLockUntil::<T>::get(validator_id),
-            election_block.saturating_add(T::EpochLength::get()),
-        );
-        assert!(SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch)
-            .unwrap()
-            .emergency
-            .is_none());
-    }
-
-    #[benchmark]
-    fn elect_validator_emergency(
-        e: Linear<
-            { MIN_CONSENSUS_VALIDATOR_IDENTITIES },
-            { MAX_EMERGENCY_SUBNET_NODES_BENCHMARK_DOMAIN },
-        >,
-    ) {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            e,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        let subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-
-        // Emergency resolution decodes every complete node record. Reverse the vector so the
-        // canonicalization sort is non-trivial while preserving a reachable active-validator set.
-        for subnet_node_id in 1..=e {
-            seed_common_remove_subnet_node_state::<T>(subnet_id, subnet_node_id, true);
-        }
-        EmergencySubnetNodeElectionData::<T>::insert(
-            subnet_id,
-            EmergencySubnetValidatorData {
-                subnet_node_ids: (1..=e).rev().collect(),
-                target_emergency_validators_epochs: u32::MAX,
-                total_epochs: 0,
-                max_emergency_validators_epoch: u32::MAX,
-                activated: true,
-                started_subnet_epoch: subnet_epoch,
-                ..Default::default()
-            },
-        );
-        BaseValidatorDelegateStakeSlashPercentage::<T>::set(
-            Network::<T>::percentage_factor_as_u128() / 10,
-        );
-        MaxValidatorDelegateStakeSlashAmount::<T>::set(DEFAULT_DEPOSIT_AMOUNT);
-        BaseSlashPercentage::<T>::set(Network::<T>::percentage_factor_as_u128() / 10);
-        MaxSlashAmount::<T>::set(DEFAULT_DEPOSIT_AMOUNT);
-        let election_block = get_current_block_as_u32::<T>();
-
+        let (subnet_id, epoch) = prepare_election_weight_fixture::<T>(x, false);
         #[block]
         {
             let _ = TotalSubnetElectableNodes::<T>::get(subnet_id);
-            Network::<T>::elect_validator(subnet_id, subnet_epoch, election_block);
+            Network::<T>::elect_validator(subnet_id, epoch);
         }
-
-        let round = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch).unwrap();
-        assert_eq!(
-            NodeStakePendingSlashLiabilityCount::<T>::get(
-                subnet_id,
-                round.validator_subnet_node_id,
-            ),
-            1,
-        );
-        assert_eq!(
-            ValidatorDelegateStakePendingSlashLiabilityCount::<T>::get(round.validator_id),
-            1,
-        );
-        assert_eq!(
-            ConsensusRoundSettlementStatus::<T>::get(subnet_id, subnet_epoch),
-            Some(false),
-        );
-        assert!(round.emergency.is_some());
-        assert_eq!(round.eligible_subnet_node_ids.len() as u32, e);
-        assert!(EmergencySubnetNodeElectionData::<T>::contains_key(
-            subnet_id
-        ));
+        verify_election_weight_fixture::<T>(subnet_id, epoch, x);
     }
 
-    #[benchmark]
-    fn elect_validator_expired(
+    /// The production election envelope takes the componentwise maximum of both profiles.
+    #[benchmark(extra)]
+    fn elect_validator_multi_node(
         x: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
-        e: Linear<
-            { MIN_CONSENSUS_VALIDATOR_IDENTITIES },
-            { MAX_EMERGENCY_SUBNET_NODES_BENCHMARK_DOMAIN },
-        >,
     ) {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            x,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        let subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-        SubnetNodeElectionSlots::<T>::insert(subnet_id, (1..=x).rev().collect::<Vec<_>>());
-        TotalSubnetElectableNodes::<T>::insert(subnet_id, x);
-
-        // Duration expiry is reachable with a still-full historical emergency snapshot and falls
-        // back to the current regular set without an active-node scan. Snapshot IDs need not still
-        // be live: emergency validators may have been removed after the snapshot was created.
-        EmergencySubnetNodeElectionData::<T>::insert(
-            subnet_id,
-            EmergencySubnetValidatorData {
-                subnet_node_ids: (1..=e).collect(),
-                target_emergency_validators_epochs: 1,
-                total_epochs: 1,
-                max_emergency_validators_epoch: u32::MAX,
-                activated: true,
-                started_subnet_epoch: subnet_epoch.saturating_sub(1),
-                ..Default::default()
-            },
-        );
-        BaseValidatorDelegateStakeSlashPercentage::<T>::set(
-            Network::<T>::percentage_factor_as_u128() / 10,
-        );
-        MaxValidatorDelegateStakeSlashAmount::<T>::set(DEFAULT_DEPOSIT_AMOUNT);
-        BaseSlashPercentage::<T>::set(Network::<T>::percentage_factor_as_u128() / 10);
-        MaxSlashAmount::<T>::set(DEFAULT_DEPOSIT_AMOUNT);
-        let election_block = get_current_block_as_u32::<T>();
-
+        let (subnet_id, epoch) = prepare_election_weight_fixture::<T>(x, true);
         #[block]
         {
             let _ = TotalSubnetElectableNodes::<T>::get(subnet_id);
-            Network::<T>::elect_validator(subnet_id, subnet_epoch, election_block);
+            Network::<T>::elect_validator(subnet_id, epoch);
         }
-
-        let round = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch).unwrap();
-        assert_eq!(
-            NodeStakePendingSlashLiabilityCount::<T>::get(
-                subnet_id,
-                round.validator_subnet_node_id,
-            ),
-            1,
-        );
-        assert_eq!(
-            ValidatorDelegateStakePendingSlashLiabilityCount::<T>::get(round.validator_id),
-            1,
-        );
-        assert_eq!(
-            ConsensusRoundSettlementStatus::<T>::get(subnet_id, subnet_epoch),
-            Some(false),
-        );
-        assert!(round.emergency.is_none());
-        assert_eq!(round.eligible_subnet_node_ids.len() as u32, x);
-        assert!(!EmergencySubnetNodeElectionData::<T>::contains_key(
-            subnet_id
-        ));
-        assert_eq!(
-            LastEmergencyValidatorEndEpoch::<T>::get(subnet_id),
-            Network::<T>::get_current_epoch_as_u32()
-        );
+        verify_election_weight_fixture::<T>(subnet_id, epoch, x);
     }
 
     #[benchmark]
@@ -8704,6 +10195,10 @@ mod benchmarks {
         let account_id: T::AccountId = get_account::<T>("account", 0);
         let subnet_id = 1;
         let delegate_stake_to_be_added = 100e+18 as u128;
+
+        insert_subnet::<T>(subnet_id, SubnetState::Registered, 0);
+        increase_epochs::<T>(2);
+        seed_subnet_net_flow_checkpoint::<T>(subnet_id, 1);
 
         // Sanity check
         assert_eq!(
@@ -8771,104 +10266,98 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn do_remove_subnet(
-        a: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
-        r: Linear<1, { MAX_REGISTERED_NODES_BENCHMARK_DOMAIN }>,
-        o: Linear<1, { MAX_OVERWATCH_NODES_BENCHMARK_DOMAIN }>,
-    ) {
-        // a/r independently cover active and registered node prefixes. o covers the target
-        // PeerIdOverwatchNodeId prefix. Validator-wide and Overwatch-wide indexes are deliberately
-        // repaired later by the affected owner and are not scanned by this removal path.
+    fn do_remove_subnet() {
         MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        let fixture_active_nodes = a.max(MinSubnetNodes::<T>::get());
+        let n = T::MaxSubnetNodesUpperBound::get();
+        let queued = T::MaxRegisteredNodesUpperBound::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
-            fixture_active_nodes,
+            n,
             DEFAULT_DEPOSIT_AMOUNT,
             DEFAULT_SUBNET_NODE_STAKE,
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        for subnet_node_id in a.saturating_add(1)..=fixture_active_nodes {
-            Network::<T>::remove_active_subnet_node(subnet_id, subnet_node_id);
-        }
-        build_registered_subnet_nodes::<T>(
+        // Maximum live and queued fixtures also exercise removal after a full block of
+        // registration events. None of their node/metadata values are touched by removal.
+        build_queued_subnet_nodes::<T>(
             subnet_id,
-            a,
-            a.saturating_add(r),
+            n,
+            n + queued,
             DEFAULT_DEPOSIT_AMOUNT,
             DEFAULT_SUBNET_NODE_STAKE,
             false,
         );
-        seed_remove_subnet_cleanup_state::<T>(subnet_id, a, r, o);
-        max_fill_remove_subnet_keyed_state::<T>(subnet_id, false);
-        let pending_active: BoundedBTreeSet<u32, T::MaxSubnetNodesUpperBound> = (1..=a)
-            .collect::<BTreeSet<_>>()
-            .try_into()
-            .expect("active removal markers fit the benchmark bound");
-        PendingActiveNodeRemovals::<T>::insert(subnet_id, pending_active);
-        let pending_registered: BoundedBTreeSet<u32, T::MaxRegisteredNodesUpperBound> =
-            (a.saturating_add(1)..=a.saturating_add(r))
-                .collect::<BTreeSet<_>>()
-                .try_into()
-                .expect("registered removal markers fit the benchmark bound");
-        PendingRegisteredNodeRemovals::<T>::insert(subnet_id, pending_registered);
-        let current_epoch = Network::<T>::get_current_epoch_as_u32();
-        let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-        SubnetsData::<T>::mutate(subnet_id, |maybe_subnet| {
-            let subnet = maybe_subnet.as_mut().expect("benchmark subnet must exist");
-            subnet.state = SubnetState::Paused;
-            subnet.consensus_eligible_from_subnet_epoch = None;
-            subnet.pause = Some(SubnetPauseData {
-                started_global_epoch: current_epoch,
-                started_subnet_epoch: current_subnet_epoch,
-            });
-        });
-
-        assert_eq!(TotalActiveSubnetNodes::<T>::get(subnet_id), a);
-        assert_eq!(TotalSubnetNodes::<T>::get(subnet_id), a.saturating_add(r));
-        assert_eq!(SubnetNodeQueue::<T>::get(subnet_id).len() as u32, r);
-        assert_eq!(
-            PendingActiveNodeRemovals::<T>::get(subnet_id).len() as u32,
-            a
+        seed_remove_subnet_cleanup_state::<T>(
+            subnet_id,
+            n,
+            queued,
+            T::MaxOverwatchNodesUpperBound::get(),
         );
-        assert_eq!(
-            PendingRegisteredNodeRemovals::<T>::get(subnet_id).len() as u32,
-            r
-        );
-
+        max_fill_remove_subnet_keyed_state::<T>(subnet_id);
+        SubnetRegistrationEpoch::<T>::insert(subnet_id, 1);
+        PendingSubnetOwner::<T>::insert(subnet_id, get_account::<T>("pending-owner", 1));
         #[block]
         {
-            // `try_do_remove_subnet` selects o from this scalar before reserving the generated
-            // cleanup weight. Include the selector-only key in this model so its proof is covered.
-            let _ = TotalOverwatchNodes::<T>::get();
-            let _ = Network::<T>::do_remove_subnet(subnet_id, SubnetRemovalReason::MinReputation);
+            Network::<T>::do_remove_subnet(subnet_id, SubnetRemovalReason::Council);
         }
-
-        assert_eq!(SubnetsData::<T>::try_get(subnet_id), Err(()));
-        assert_eq!(SubnetNodesData::<T>::iter_prefix(subnet_id).count(), 0);
-        assert_eq!(
-            RegisteredSubnetNodesData::<T>::iter_prefix(subnet_id).count(),
-            0
-        );
-        assert_eq!(
-            SubnetNodeValidatorId::<T>::iter_prefix(subnet_id).count(),
-            fixture_active_nodes.saturating_add(r) as usize
-        );
-        assert_eq!(SubnetNodeIdHotkey::<T>::iter_prefix(subnet_id).count(), 0);
-        assert!(!PendingActiveNodeRemovals::<T>::contains_key(subnet_id));
-        assert!(!PendingRegisteredNodeRemovals::<T>::contains_key(subnet_id));
-        assert_eq!(
-            UniqueParamSubnetNodeId::<T>::iter_prefix(subnet_id).count(),
-            0
-        );
-        assert_eq!(
-            PeerIdOverwatchNodeId::<T>::iter_prefix(subnet_id).count(),
-            0
-        );
-        assert!(ValidatorSubnetNodes::<T>::iter()
-            .any(|(_, node_map)| node_map.contains_key(&subnet_id)));
+        assert!(!SubnetsData::<T>::contains_key(subnet_id));
+        assert!(SubnetNodesData::<T>::contains_key(subnet_id, 1));
+        assert!(RemovedSubnetCleanupQueue::<T>::contains_key(subnet_id));
         assert_eq!(TotalNodes::<T>::get(), 0);
+    }
+
+    #[benchmark]
+    fn subnet_existence_check() {
+        let key = SubnetsData::<T>::hashed_key_for(7);
+        let size = 3 * T::MaxVectorLength::get() + T::MaxUrlLength::get() + 1024;
+        sp_io::storage::set(&key, &vec![0xff; size as usize]);
+        #[block]
+        {
+            assert!(Network::<T>::subnet_exists(7));
+        }
+    }
+
+    #[benchmark]
+    fn removed_subnet_cleanup_selector() {
+        RemovedSubnetCleanupQueue::<T>::insert(7, RemovedSubnetCleanupStage::ChurnLimit);
+        RemovedSubnetCleanupLastSubnet::<T>::put(u32::MAX);
+        #[block]
+        {
+            assert!(Network::<T>::select_removed_subnet_cleanup().is_some());
+        }
+        assert_eq!(RemovedSubnetCleanupLastSubnet::<T>::get(), Some(7));
+    }
+
+    #[benchmark]
+    fn removed_subnet_cleanup_progress() {
+        RemovedSubnetCleanupQueue::<T>::insert(7, RemovedSubnetCleanupStage::ChurnLimit);
+        #[block]
+        {
+            RemovedSubnetCleanupQueue::<T>::insert(7, RemovedSubnetCleanupStage::Elections);
+        }
+    }
+
+    // `s` selects heterogeneous storage shapes, NOT a linear cost dimension. The weight merger
+    // installs the measured per-stage maxima of populated and empty steps, never an affine fit.
+    #[benchmark]
+    fn removed_subnet_cleanup_step(s: Linear<0, 55>) {
+        let stage = RemovedSubnetCleanupStage::ALL[s as usize];
+        let key = removed_subnet_cleanup_fixture::<T>(stage);
+        #[block]
+        {
+            Network::<T>::removed_subnet_cleanup_step(7, stage, &mut None);
+        }
+        assert!(!sp_io::storage::exists(&key));
+    }
+
+    #[benchmark]
+    fn removed_subnet_cleanup_empty_step(s: Linear<0, 55>) {
+        let stage = RemovedSubnetCleanupStage::ALL[s as usize];
+        #[block]
+        {
+            Network::<T>::removed_subnet_cleanup_step(7, stage, &mut None);
+        }
     }
 
     #[benchmark]
@@ -8916,18 +10405,13 @@ mod benchmarks {
             SubnetNodesData::<T>::insert(
                 live_subnet_id,
                 subnet_node_id,
-                SubnetNode::<T> {
+                SubnetNode {
                     id: subnet_node_id,
                     validator_id,
-                    peer_info: None,
-                    bootnode_peer_info: None,
-                    client_peer_info: None,
                     classification: SubnetNodeClassification {
-                        node_class: SubnetNodeClass::Validator,
+                        node_class: SubnetNodeClass::Active,
                         start_epoch: 0,
                     },
-                    unique: None,
-                    non_unique: None,
                 },
             );
             let _ = seed_common_remove_subnet_node_state::<T>(live_subnet_id, subnet_node_id, true);
@@ -8959,66 +10443,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn do_remove_registered_subnet_initial_validator_cleanup() {
-        let subnet_id = 1;
-        SubnetsData::<T>::insert(
-            subnet_id,
-            new_subnet_data::<T>(subnet_id, SubnetState::Registered, 0),
-        );
-        max_fill_initial_validator_cleanup_state::<T>(subnet_id);
-
-        assert_eq!(
-            NodeRegistrationInitialValidatorIds::<T>::get(subnet_id)
-                .expect("cleanup whitelist exists")
-                .len() as u32,
-            T::MaxRegisteredNodesUpperBound::get()
-        );
-        assert_eq!(
-            InitialValidatorData::<T>::get(subnet_id)
-                .expect("cleanup counters exist")
-                .len() as u32,
-            T::MaxRegisteredNodesUpperBound::get()
-        );
-
-        #[block]
-        {
-            NodeRegistrationInitialValidatorIds::<T>::remove(subnet_id);
-            InitialValidatorData::<T>::remove(subnet_id);
-        }
-
-        assert!(!NodeRegistrationInitialValidatorIds::<T>::contains_key(
-            subnet_id
-        ));
-        assert!(!InitialValidatorData::<T>::contains_key(subnet_id));
-    }
-
-    #[benchmark]
-    fn do_remove_subnet_emergency_cleanup() {
-        let subnet_id = 1;
-        SubnetsData::<T>::insert(
-            subnet_id,
-            new_subnet_data::<T>(subnet_id, SubnetState::Paused, 0),
-        );
-        max_fill_emergency_subnet_election_data::<T>(subnet_id);
-        assert_eq!(
-            EmergencySubnetNodeElectionData::<T>::get(subnet_id)
-                .expect("emergency cleanup value exists")
-                .subnet_node_ids
-                .len() as u32,
-            T::MaxEmergencySubnetNodesUpperBound::get()
-        );
-
-        #[block]
-        {
-            EmergencySubnetNodeElectionData::<T>::remove(subnet_id);
-        }
-
-        assert!(!EmergencySubnetNodeElectionData::<T>::contains_key(
-            subnet_id
-        ));
-    }
-
-    #[benchmark]
     fn add_balance_to_treasury() {
         let amount = 100e+18 as u128;
         let amount_as_balance = Network::<T>::u128_to_balance(amount).unwrap();
@@ -9047,66 +10471,47 @@ mod benchmarks {
         }
     }
 
-    #[benchmark]
-    fn remove_active_subnet_node_small(
-        n: Linear<1, { MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN }>,
-        e: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { ACTIVE_REMOVAL_ELECTION_MODEL_SPLIT }>,
-    ) {
-        // Reachable small-election envelope: every emergency validator is an existing electable
-        // Validator node, so the maximum emergency cardinality is exactly e.
-        let (subnet_id, subnet_node_id, validator_id, unique) =
-            seed_active_remove_subnet_node_state::<T>(n, e, e);
-
+    #[benchmark(extra)]
+    fn remove_admitted_subnet_node_invalid_index(c: Linear<0, 2>) {
+        let (subnet, node, _, _) = seed_admitted_remove_subnet_node_state::<T>(
+            MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN,
+            MAX_SUBNET_NODES_BENCHMARK_DOMAIN,
+        );
+        match c {
+            0 => NodeElectionSlotIndex::<T>::remove(subnet, node),
+            1 => NodeElectionSlotIndex::<T>::insert(subnet, node, 0),
+            _ => NodeElectionSlotIndex::<T>::insert(subnet, node, u32::MAX),
+        }
+        let before = SubnetNodesData::<T>::get(subnet, node);
+        let slots = SubnetNodeElectionSlots::<T>::get(subnet);
         #[block]
         {
-            Network::<T>::remove_active_subnet_node(subnet_id, subnet_node_id);
-        }
-
-        assert_eq!(
-            SubnetNodesData::<T>::try_get(subnet_id, subnet_node_id),
-            Err(())
-        );
-        assert_eq!(
-            UniqueParamSubnetNodeId::<T>::try_get(subnet_id, unique),
-            Err(())
-        );
-        assert_eq!(
-            SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id),
-            Some(validator_id)
-        );
-        assert_eq!(TotalValidatorNodes::<T>::get(validator_id), n - 1);
-        assert_eq!(
-            ValidatorNodeDelegateStakeWeights::<T>::get(validator_id).len() as u32,
-            n - 1
-        );
-        assert_eq!(
-            NodeSlotIndex::<T>::try_get(subnet_id, subnet_node_id),
-            Err(())
-        );
-        assert_eq!(NodeSlotIndex::<T>::get(subnet_id, e), Some(e - 2));
-        assert!(!EmergencySubnetNodeElectionData::<T>::get(subnet_id)
-            .unwrap()
-            .subnet_node_ids
-            .contains(&subnet_node_id));
-    }
-
-    #[benchmark]
-    fn remove_active_subnet_node_large(
-        n: Linear<1, { MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN }>,
-        e: Linear<{ ACTIVE_REMOVAL_ELECTION_MODEL_SPLIT }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
-    ) {
-        // Reachable large-election envelope: emergency membership is capped at 64 while the
-        // election vector continues to grow to the 512-node protocol bound.
-        let (subnet_id, subnet_node_id, validator_id, unique) =
-            seed_active_remove_subnet_node_state::<T>(
-                n,
-                e,
-                MAX_EMERGENCY_SUBNET_NODES_BENCHMARK_DOMAIN,
+            assert_eq!(
+                Network::<T>::remove_admitted_subnet_node(subnet, node),
+                Err(Error::<T>::InvalidNodeElectionSlotIndex.into())
             );
+        }
+        assert_eq!(SubnetNodesData::<T>::get(subnet, node), before);
+        assert_eq!(SubnetNodeElectionSlots::<T>::get(subnet), slots);
+    }
+
+    #[benchmark]
+    fn remove_admitted_subnet_node_small(
+        n: Linear<1, { MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN }>,
+        e: Linear<
+            { MIN_CONSENSUS_VALIDATOR_IDENTITIES },
+            { ADMITTED_REMOVAL_ELECTION_MODEL_SPLIT },
+        >,
+    ) {
+        // Exercise the small-election removal model.
+        let (subnet_id, subnet_node_id, validator_id, unique) =
+            seed_admitted_remove_subnet_node_state::<T>(n, e);
+
+        fill_node_metadata_cleanup_queue::<T>();
 
         #[block]
         {
-            Network::<T>::remove_active_subnet_node(subnet_id, subnet_node_id);
+            Network::<T>::remove_admitted_subnet_node(subnet_id, subnet_node_id).unwrap();
         }
 
         assert_eq!(
@@ -9127,23 +10532,64 @@ mod benchmarks {
             n - 1
         );
         assert_eq!(
-            NodeSlotIndex::<T>::try_get(subnet_id, subnet_node_id),
+            NodeElectionSlotIndex::<T>::try_get(subnet_id, subnet_node_id),
             Err(())
         );
-        assert_eq!(NodeSlotIndex::<T>::get(subnet_id, e), Some(e - 2));
-        assert!(!EmergencySubnetNodeElectionData::<T>::get(subnet_id)
-            .unwrap()
-            .subnet_node_ids
-            .contains(&subnet_node_id));
+        assert_eq!(NodeElectionSlotIndex::<T>::get(subnet_id, e), Some(e - 2));
     }
 
     #[benchmark]
-    fn remove_active_subnet_node_dispatch_small(
+    fn remove_admitted_subnet_node_large(
         n: Linear<1, { MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN }>,
-        e: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { ACTIVE_REMOVAL_ELECTION_MODEL_SPLIT }>,
+        e: Linear<{ ADMITTED_REMOVAL_ELECTION_MODEL_SPLIT }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
+    ) {
+        // Exercise the large-election removal model up to the subnet-node bound.
+        let (subnet_id, subnet_node_id, validator_id, unique) =
+            seed_admitted_remove_subnet_node_state::<T>(n, e);
+
+        fill_node_metadata_cleanup_queue::<T>();
+
+        #[block]
+        {
+            Network::<T>::remove_admitted_subnet_node(subnet_id, subnet_node_id).unwrap();
+        }
+
+        assert_eq!(
+            SubnetNodesData::<T>::try_get(subnet_id, subnet_node_id),
+            Err(())
+        );
+        assert_eq!(
+            UniqueParamSubnetNodeId::<T>::try_get(subnet_id, unique),
+            Err(())
+        );
+        assert_eq!(
+            SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id),
+            Some(validator_id)
+        );
+        assert_eq!(TotalValidatorNodes::<T>::get(validator_id), n - 1);
+        assert_eq!(
+            ValidatorNodeDelegateStakeWeights::<T>::get(validator_id).len() as u32,
+            n - 1
+        );
+        assert_eq!(
+            NodeElectionSlotIndex::<T>::try_get(subnet_id, subnet_node_id),
+            Err(())
+        );
+        assert_eq!(NodeElectionSlotIndex::<T>::get(subnet_id, e), Some(e - 2));
+    }
+
+    #[benchmark]
+    fn remove_admitted_subnet_node_dispatch_small(
+        n: Linear<1, { MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN }>,
+        e: Linear<
+            { MIN_CONSENSUS_VALIDATOR_IDENTITIES },
+            { ADMITTED_REMOVAL_ELECTION_MODEL_SPLIT },
+        >,
     ) {
         let (subnet_id, subnet_node_id, validator_id, _) =
-            seed_active_remove_subnet_node_state::<T>(n, e, e);
+            seed_admitted_remove_subnet_node_state::<T>(n, e);
+
+        fill_node_metadata_cleanup_queue::<T>();
 
         #[block]
         {
@@ -9152,7 +10598,7 @@ mod benchmarks {
             let _ = TotalValidatorNodes::<T>::get(selected_validator_id);
             let _ = SubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id);
             let _ = TotalSubnetElectableNodes::<T>::get(subnet_id);
-            Network::<T>::perform_remove_subnet_node(subnet_id, subnet_node_id);
+            Network::<T>::perform_remove_subnet_node(subnet_id, subnet_node_id).unwrap();
         }
 
         assert!(!SubnetNodesData::<T>::contains_key(
@@ -9166,15 +10612,14 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn remove_active_subnet_node_dispatch_large(
+    fn remove_admitted_subnet_node_dispatch_large(
         n: Linear<1, { MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN }>,
-        e: Linear<{ ACTIVE_REMOVAL_ELECTION_MODEL_SPLIT }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
+        e: Linear<{ ADMITTED_REMOVAL_ELECTION_MODEL_SPLIT }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
     ) {
-        let (subnet_id, subnet_node_id, validator_id, _) = seed_active_remove_subnet_node_state::<T>(
-            n,
-            e,
-            MAX_EMERGENCY_SUBNET_NODES_BENCHMARK_DOMAIN,
-        );
+        let (subnet_id, subnet_node_id, validator_id, _) =
+            seed_admitted_remove_subnet_node_state::<T>(n, e);
+
+        fill_node_metadata_cleanup_queue::<T>();
 
         #[block]
         {
@@ -9183,7 +10628,7 @@ mod benchmarks {
             let _ = TotalValidatorNodes::<T>::get(selected_validator_id);
             let _ = SubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id);
             let _ = TotalSubnetElectableNodes::<T>::get(subnet_id);
-            Network::<T>::perform_remove_subnet_node(subnet_id, subnet_node_id);
+            Network::<T>::perform_remove_subnet_node(subnet_id, subnet_node_id).unwrap();
         }
 
         assert!(!SubnetNodesData::<T>::contains_key(
@@ -9197,18 +10642,20 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn remove_registered_subnet_node(
+    fn remove_queued_subnet_node(
         n: Linear<1, { MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN }>,
         r: Linear<1, { MAX_REGISTERED_NODES_BENCHMARK_DOMAIN }>,
     ) {
         // n = cumulative validator ownership and full delegate-weight map size
-        // r = number of registered nodes in the subnet (for SubnetNodeQueue retain operation)
+        // r = number of queued nodes in the subnet (for SubnetNodeQueue retain operation)
         let (subnet_id, remove_subnet_node_id, validator_id, unique) =
-            seed_registered_remove_subnet_node_state::<T>(n, r);
+            seed_queued_remove_subnet_node_state::<T>(n, r);
+
+        fill_node_metadata_cleanup_queue::<T>();
 
         #[block]
         {
-            Network::<T>::remove_registered_subnet_node(subnet_id, remove_subnet_node_id);
+            Network::<T>::remove_queued_subnet_node(subnet_id, remove_subnet_node_id);
         }
 
         // Verify node was removed from SubnetNodeQueue
@@ -9237,12 +10684,14 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn remove_registered_subnet_node_dispatch(
+    fn remove_queued_subnet_node_dispatch(
         n: Linear<1, { MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN }>,
         r: Linear<1, { MAX_REGISTERED_NODES_BENCHMARK_DOMAIN }>,
     ) {
         let (subnet_id, subnet_node_id, validator_id, _) =
-            seed_registered_remove_subnet_node_state::<T>(n, r);
+            seed_queued_remove_subnet_node_state::<T>(n, r);
+
+        fill_node_metadata_cleanup_queue::<T>();
 
         #[block]
         {
@@ -9250,12 +10699,12 @@ mod benchmarks {
                 SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id).unwrap();
             let _ = TotalValidatorNodes::<T>::get(selected_validator_id);
             let _ = SubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id);
-            let _ = TotalActiveSubnetNodes::<T>::get(subnet_id);
+            let _ = TotalAdmittedSubnetNodes::<T>::get(subnet_id);
             let _ = TotalSubnetNodes::<T>::get(subnet_id);
-            Network::<T>::perform_remove_subnet_node(subnet_id, subnet_node_id);
+            Network::<T>::perform_remove_subnet_node(subnet_id, subnet_node_id).unwrap();
         }
 
-        assert!(!RegisteredSubnetNodesData::<T>::contains_key(
+        assert!(!QueuedSubnetNodesData::<T>::contains_key(
             subnet_id,
             subnet_node_id
         ));
@@ -9266,7 +10715,7 @@ mod benchmarks {
     }
 
     // #[benchmark]
-    // fn slash_validator() {
+    // fn slash_subnet_node() {
     //     let max_subnets = MaxSubnets::<T>::get();
     //     let max_subnet_nodes = MaxSubnetNodes::<T>::get();
     //     let min_subnet_nodes = MinSubnetNodes::<T>::get();
@@ -9286,7 +10735,7 @@ mod benchmarks {
 
     //     #[block]
     //     {
-    //         Network::<T>::slash_validator(
+    //         Network::<T>::slash_subnet_node(
     //             subnet_id,
     //             subnet_node_id,
     //             1, // attestation percentage
@@ -9297,6 +10746,430 @@ mod benchmarks {
     //         );
     //     }
     // }
+
+    #[benchmark]
+    fn pending_consensus_operation_read() {
+        let operation = pending_operations::node_reward::<T>();
+        assert_ok!(Network::<T>::enqueue_consensus_operation(7, operation));
+        #[block]
+        {
+            assert!(PendingConsensusOperations::<T>::get(0).is_some());
+        }
+    }
+
+    #[benchmark]
+    fn consensus_node_reward_snapshot() {
+        let expected = pending_operations::node_reward::<T>();
+        #[block]
+        {
+            assert_eq!(
+                Network::<T>::prepare_consensus_node_reward(7, 9, 81, 400),
+                expected
+            );
+        }
+    }
+
+    #[benchmark]
+    fn pending_node_slash_lock_read() {
+        pending_operations::slash_reservations::<T>();
+        #[block]
+        {
+            assert_eq!(
+                Network::<T>::pending_node_slash_locked_amount(7, 9),
+                u128::from(MaxPendingNodeSlashReservations::<T>::get())
+            );
+        }
+    }
+
+    #[benchmark]
+    fn pending_node_slash_reservation_update() {
+        let deadline = pending_operations::slash_reservations::<T>();
+        #[block]
+        {
+            assert_ok!(Network::<T>::reserve_pending_node_slash(7, 9, 1, deadline));
+        }
+        assert_eq!(
+            Network::<T>::pending_node_slash_locked_amount(7, 9),
+            u128::from(MaxPendingNodeSlashReservations::<T>::get()) + 1
+        );
+    }
+
+    #[benchmark]
+    fn pending_consensus_operation_slash_expired() {
+        let deadline = pending_operations::slash_reservations::<T>();
+        assert_ok!(Network::<T>::enqueue_consensus_operation(
+            7,
+            pending_operations::slash::<T>()
+        ));
+        frame_system::Pallet::<T>::set_block_number(deadline);
+        let stake = NodeSubnetStake::<T>::get(9, 7);
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(deadline, &mut WeightMeter::new());
+        }
+        assert!(!PendingConsensusOperationsQueue::<T>::exists());
+        assert_eq!(NodeSubnetStake::<T>::get(9, 7), stake);
+        assert_eq!(
+            PendingNodeSlashReservations::<T>::get(7, 9).len(),
+            MaxPendingNodeSlashReservations::<T>::get() as usize - 1
+        );
+    }
+
+    #[benchmark]
+    fn pending_consensus_operation_node_reward() {
+        let operation = pending_operations::node_reward::<T>();
+        let limit = pending_operations::queue_for_one_retry::<T>(operation.clone());
+
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::with_limit(limit),
+            );
+        }
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(PendingConsensusOperations::<T>::contains_key(1));
+        assert_eq!(NodeSubnetStake::<T>::get(9, 7), 100);
+    }
+
+    #[benchmark(extra)]
+    fn pending_consensus_operation_node_reward_retry() {
+        let operation = pending_operations::node_reward::<T>();
+        let limit = pending_operations::queue_for_one_retry::<T>(operation.clone());
+        TotalStake::<T>::put(u128::MAX);
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::with_limit(limit),
+            );
+        }
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(PendingConsensusOperations::<T>::contains_key(1));
+        assert_eq!(
+            PendingConsensusOperations::<T>::get(2).unwrap().operation,
+            operation
+        );
+    }
+
+    #[benchmark]
+    fn pending_consensus_operation_validator_reward() {
+        frame_system::Pallet::<T>::set_block_number(1u32.into());
+        let operation = ConsensusOperation::ValidatorReward {
+            subnet_id: 7,
+            subnet_node_id: 9,
+            amount: 400,
+        };
+        let limit = pending_operations::queue_for_one_retry::<T>(operation.clone());
+
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::with_limit(limit),
+            );
+        }
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(PendingConsensusOperations::<T>::contains_key(1));
+        assert_eq!(NodeSubnetStake::<T>::get(9, 7), 400);
+    }
+
+    #[benchmark(extra)]
+    fn pending_consensus_operation_validator_reward_retry() {
+        frame_system::Pallet::<T>::set_block_number(1u32.into());
+        let operation = ConsensusOperation::ValidatorReward {
+            subnet_id: 7,
+            subnet_node_id: 9,
+            amount: 400,
+        };
+        let limit = pending_operations::queue_for_one_retry::<T>(operation.clone());
+        TotalStake::<T>::put(u128::MAX);
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::with_limit(limit),
+            );
+        }
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(PendingConsensusOperations::<T>::contains_key(1));
+        assert_eq!(
+            PendingConsensusOperations::<T>::get(2).unwrap().operation,
+            operation
+        );
+    }
+
+    #[benchmark]
+    fn pending_consensus_operation_subnet_delegate_reward() {
+        let operation = pending_operations::subnet_reward::<T>();
+        let limit = pending_operations::queue_for_one_retry::<T>(operation.clone());
+
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::with_limit(limit),
+            );
+        }
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(PendingConsensusOperations::<T>::contains_key(1));
+        assert_eq!(TotalSubnetDelegateStakeBalance::<T>::get(7), 1_400);
+    }
+
+    #[benchmark(extra)]
+    fn pending_consensus_operation_subnet_delegate_reward_retry() {
+        let operation = pending_operations::subnet_reward::<T>();
+        let limit = pending_operations::queue_for_one_retry::<T>(operation.clone());
+        TotalDelegateStake::<T>::put(u128::MAX);
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::with_limit(limit),
+            );
+        }
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(PendingConsensusOperations::<T>::contains_key(1));
+        assert_eq!(
+            PendingConsensusOperations::<T>::get(2).unwrap().operation,
+            operation
+        );
+    }
+
+    #[benchmark]
+    fn pending_consensus_operation_node_slash() {
+        pending_operations::slash_reservations::<T>();
+        let operation = pending_operations::slash::<T>();
+        let limit = pending_operations::queue_for_one_retry::<T>(operation.clone());
+
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::with_limit(limit),
+            );
+        }
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(PendingConsensusOperations::<T>::contains_key(1));
+        assert_eq!(
+            NodeSubnetStake::<T>::get(9, 7),
+            u128::from(MaxPendingNodeSlashReservations::<T>::get()) + 999
+        );
+    }
+
+    #[benchmark(extra)]
+    fn pending_consensus_operation_node_slash_retry() {
+        pending_operations::slash_reservations::<T>();
+        let operation = pending_operations::slash::<T>();
+        let limit = pending_operations::queue_for_one_retry::<T>(operation.clone());
+        TotalStake::<T>::put(0);
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::with_limit(limit),
+            );
+        }
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(PendingConsensusOperations::<T>::contains_key(1));
+        assert_eq!(
+            PendingConsensusOperations::<T>::get(2).unwrap().operation,
+            operation
+        );
+    }
+
+    #[benchmark]
+    fn pending_consensus_operation_enqueue() {
+        let operation = pending_operations::node_reward::<T>();
+        assert_ok!(Network::<T>::enqueue_consensus_operation(
+            7,
+            operation.clone()
+        ));
+        #[block]
+        {
+            assert_ok!(Network::<T>::enqueue_consensus_operation(
+                7,
+                operation.clone()
+            ));
+        }
+        assert_eq!(PendingConsensusOperationsQueue::<T>::get().tail, 2);
+        assert_eq!(
+            PendingConsensusOperations::<T>::get(1).unwrap().operation,
+            operation
+        );
+    }
+
+    #[benchmark]
+    fn pending_consensus_operations_enqueue(
+        n: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN + 3 }>,
+    ) {
+        let operation = pending_operations::node_reward::<T>();
+        assert_ok!(Network::<T>::enqueue_consensus_operation(
+            7,
+            operation.clone()
+        ));
+        let operations = vec![operation.clone(); n as usize];
+        #[block]
+        {
+            // Include collecting the bounded failure list, as well as its durable append.
+            let failures: Vec<_> = operations.iter().cloned().collect();
+            Network::<T>::enqueue_consensus_rewards(7, &failures);
+        }
+        assert_eq!(
+            PendingConsensusOperationsQueue::<T>::get().tail,
+            u64::from(n) + 1
+        );
+        for id in 1..=u64::from(n) {
+            assert_eq!(
+                PendingConsensusOperations::<T>::get(id).unwrap().operation,
+                operation
+            );
+        }
+    }
+
+    #[benchmark(extra)]
+    fn pending_consensus_operations_enqueue_empty_queue(
+        n: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN + 3 }>,
+    ) {
+        let operation = pending_operations::node_reward::<T>();
+        let operations = vec![operation.clone(); n as usize];
+        #[block]
+        {
+            let failures: Vec<_> = operations.iter().cloned().collect();
+            Network::<T>::enqueue_consensus_rewards(7, &failures);
+        }
+        assert_eq!(
+            PendingConsensusOperationsQueue::<T>::get().tail,
+            u64::from(n)
+        );
+        for id in 0..u64::from(n) {
+            assert_eq!(
+                PendingConsensusOperations::<T>::get(id).unwrap().operation,
+                operation
+            );
+        }
+    }
+
+    #[benchmark]
+    fn pending_consensus_operations_empty() {
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::new(),
+            );
+        }
+        assert!(!PendingConsensusOperationsQueue::<T>::exists());
+    }
+
+    #[benchmark]
+    fn pending_consensus_operation_paid() {
+        let recipient = get_account::<T>("pending-owner", 0);
+        frame_system::Pallet::<T>::set_block_number(1u32.into());
+        let initial = T::Currency::minimum_balance();
+        drop(T::Currency::deposit_creating(&recipient, initial));
+        assert_ok!(Network::<T>::enqueue_consensus_operation(
+            1,
+            ConsensusOperation::OwnerReward {
+                recipient: recipient.clone(),
+                amount: 1
+            }
+        ));
+
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::new(),
+            );
+        }
+        assert_eq!(T::Currency::free_balance(&recipient), initial + 1u32.into());
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(!PendingConsensusOperationsQueue::<T>::exists());
+    }
+
+    #[benchmark]
+    fn pending_consensus_operation_retry() {
+        let recipient = get_account::<T>("pending-owner", 0);
+        frame_system::Pallet::<T>::set_block_number(1u32.into());
+        assert!(T::Currency::minimum_balance() > 1u32.into());
+        assert_ok!(Network::<T>::enqueue_consensus_operation(
+            1,
+            ConsensusOperation::OwnerReward {
+                recipient: recipient.clone(),
+                amount: 1
+            }
+        ));
+        let original = PendingConsensusOperations::<T>::get(0).unwrap();
+
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::new(),
+            );
+        }
+        assert_eq!(T::Currency::free_balance(&recipient), 0u32.into());
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert_eq!(PendingConsensusOperations::<T>::get(1).unwrap(), original);
+    }
+
+    /// A recovered issuance failure can pay an owner whose account still needs creation.
+    /// Keep another FIFO entry so this also measures updating a nonempty queue.
+    #[benchmark(extra)]
+    fn pending_consensus_operation_paid_new_account() {
+        let recipient = get_account::<T>("pending-owner", 0);
+        frame_system::Pallet::<T>::set_block_number(1u32.into());
+        let amount = T::Currency::minimum_balance().saturated_into::<u128>();
+        assert_ok!(Network::<T>::enqueue_consensus_operation(
+            1,
+            ConsensusOperation::OwnerReward {
+                recipient: recipient.clone(),
+                amount
+            }
+        ));
+        assert_ok!(Network::<T>::enqueue_consensus_operation(
+            2,
+            ConsensusOperation::OwnerReward {
+                recipient: get_account::<T>("pending-owner", 1),
+                amount: 1
+            }
+        ));
+        let limit = T::WeightInfo::pending_consensus_operations_empty()
+            .saturating_add(T::WeightInfo::pending_consensus_operation_read())
+            .saturating_add(Network::<T>::pending_consensus_operation_step_weight(
+                &PendingConsensusOperations::<T>::get(0).unwrap().operation,
+            ));
+
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(
+                frame_system::Pallet::<T>::block_number(),
+                &mut WeightMeter::with_limit(limit),
+            );
+        }
+        assert_eq!(
+            T::Currency::free_balance(&recipient),
+            T::Currency::minimum_balance()
+        );
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert_eq!(PendingConsensusOperationsQueue::<T>::get().head, 1);
+        assert!(PendingConsensusOperations::<T>::contains_key(1));
+    }
+
+    #[benchmark]
+    fn pending_consensus_operation_expired() {
+        let operation = pending_operations::node_reward::<T>();
+        assert_ok!(Network::<T>::enqueue_consensus_operation(7, operation));
+        let expires_at = PendingConsensusOperations::<T>::get(0).unwrap().expires_at;
+        frame_system::Pallet::<T>::set_block_number(expires_at);
+        #[block]
+        {
+            Network::<T>::retry_pending_consensus_operations(expires_at, &mut WeightMeter::new());
+        }
+        assert!(!PendingConsensusOperations::<T>::contains_key(0));
+        assert!(!PendingConsensusOperationsQueue::<T>::exists());
+    }
 
     #[benchmark]
     fn add_balance_to_coldkey_account() {
@@ -9321,8 +11194,8 @@ mod benchmarks {
         assert_eq!(balance, amount_as_balance);
     }
 
-    #[benchmark]
-    fn graduate_class() {
+    #[benchmark(extra)]
+    fn promote_probation_node_to_active() {
         let min_subnet_nodes = MinSubnetNodes::<T>::get();
         let end = min_subnet_nodes;
 
@@ -9344,10 +11217,10 @@ mod benchmarks {
                 None,
             );
 
-        let subnet_node = RegisteredSubnetNodesData::<T>::get(subnet_id, hotkey_subnet_node_id);
+        let subnet_node = QueuedSubnetNodesData::<T>::get(subnet_id, hotkey_subnet_node_id);
         let validator_id = subnet_node.validator_id;
         let mut weight_meter = WeightMeter::new();
-        Network::<T>::do_activate_subnet_node(
+        Network::<T>::do_admit_subnet_node(
             &mut weight_meter,
             subnet_id,
             SubnetState::Active,
@@ -9361,11 +11234,12 @@ mod benchmarks {
 
         #[block]
         {
-            Network::<T>::graduate_class(
+            assert!(Network::<T>::promote_probation_node_to_active(
                 subnet_id,
                 hotkey_subnet_node_id,
-                Network::<T>::get_current_epoch_as_u32(),
-            );
+                Network::<T>::get_current_subnet_epoch_as_u32(subnet_id),
+                &Default::default(),
+            ));
         }
 
         let subnet_node = SubnetNodesData::<T>::get(subnet_id, hotkey_subnet_node_id);
@@ -9383,45 +11257,11 @@ mod benchmarks {
             Network::<T>::insert_node_into_election_slot(subnet_id, subnet_node_id);
         }
     }
-    #[benchmark]
-    fn get_min_subnet_delegate_stake_balance() {
-        let live_subnet_count = T::MaxPhysicalSubnetsUpperBound::get();
-        assert!(live_subnet_count > 0);
-        MinSubnetDelegateStakeBalance::<T>::put(1);
-        MinSubnetDelegateStakeFactor::<T>::put(DefaultMinSubnetDelegateStakeFactor::get());
-
-        let subnet_ids = seed_live_subnet_delegate_stake_cohort::<T>(live_subnet_count, |index| {
-            DEFAULT_DELEGATE_STAKE_TO_BE_ADDED
-                .checked_mul(index.saturating_add(1) as u128)
-                .expect("benchmark delegation fits u128")
-        });
-        let subnet_id = subnet_ids[0];
-        // The even token-denominated base makes this arithmetic-series average exact.
-        let total_delegation = DEFAULT_DELEGATE_STAKE_TO_BE_ADDED
-            .checked_mul(live_subnet_count as u128)
-            .and_then(|value| value.checked_mul(live_subnet_count.saturating_add(1) as u128))
-            .and_then(|value| value.checked_div(2))
-            .expect("benchmark delegation sum fits u128");
-        let expected_minimum = Network::<T>::percent_mul(
-            total_delegation / live_subnet_count as u128,
-            DefaultMinSubnetDelegateStakeFactor::get(),
-        )
-        .max(1);
-
-        let result;
-
-        #[block]
-        {
-            result = Network::<T>::get_min_subnet_delegate_stake_balance(subnet_id);
-        }
-
-        assert_eq!(result, expected_minimum);
-    }
 
     /// Fixed hook selectors read on every block before any early return or branch admission.
     #[benchmark]
     fn on_initialize_base() {
-        TxPause::<T>::put(false);
+        NetworkPaused::<T>::put(false);
         PendingOverwatchSettlement::<T>::put(PendingOverwatchSettlementData {
             epoch: u32::MAX,
             reveal_records: 1_088,
@@ -9431,7 +11271,7 @@ mod benchmarks {
 
         #[block]
         {
-            let _ = TxPause::<T>::get();
+            let _ = NetworkPaused::<T>::get();
             let _ = PendingOverwatchSettlement::<T>::get();
             let _ = OverwatchEpochStartBlock::<T>::get();
             let _ = ActiveOverwatchEpochLengthMultiplier::<T>::get();
@@ -9452,7 +11292,8 @@ mod benchmarks {
     #[benchmark]
     fn advance_overwatch_epoch() {
         let multiplier = OverwatchEpochLengthMultiplier::<T>::get();
-        let rollover_block = T::EpochLength::get().saturating_mul(multiplier);
+        let epoch_length = T::EpochLength::get().saturating_mul(multiplier);
+        let rollover_block = epoch_length.saturating_mul(2);
         let max_revealing_nodes = T::MaxOverwatchNodesUpperBound::get();
         assert_eq!(max_revealing_nodes, MAX_OVERWATCH_NODES_BENCHMARK_DOMAIN);
         let max_revealed_subnets = T::MaxPhysicalSubnetsUpperBound::get();
@@ -9483,11 +11324,16 @@ mod benchmarks {
         }
         TotalOverwatchNodes::<T>::set(max_revealing_nodes);
 
-        CurrentOverwatchEpoch::<T>::put(0);
-        OverwatchEpochStartBlock::<T>::put(0);
+        CurrentOverwatchEpoch::<T>::put(1);
+        OverwatchEpochStartBlock::<T>::put(epoch_length);
         ActiveOverwatchEpochLengthMultiplier::<T>::put(multiplier);
         PendingOverwatchSettlement::<T>::kill();
-        OverwatchEpochSettlementSnapshots::<T>::remove(0);
+        OverwatchEpochSnapshots::<T>::remove(0);
+        OverwatchEpochSnapshots::<T>::insert(
+            1,
+            Network::<T>::capture_overwatch_epoch_snapshot(multiplier).unwrap(),
+        );
+        OverwatchEpochSnapshots::<T>::remove(2);
         let maximum_subnet_ids = (1..=max_revealed_subnets).collect::<BTreeSet<_>>();
         ActiveOverwatchRevealStats::<T>::put(OverwatchRevealStats::<T> {
             records: max_records,
@@ -9516,8 +11362,8 @@ mod benchmarks {
                     .collect::<BTreeMap<_, _>>()
                     .try_into()
                     .expect("maximum rollover commit row fits its type bound");
-            OverwatchReveals::<T>::insert(0, node_id, reveals);
-            OverwatchCommits::<T>::insert(0, node_id, commits);
+            OverwatchReveals::<T>::insert(1, node_id, reveals);
+            OverwatchCommits::<T>::insert(1, node_id, commits);
         }
 
         #[block]
@@ -9525,26 +11371,31 @@ mod benchmarks {
             Network::<T>::advance_overwatch_epoch(rollover_block);
         }
 
-        assert_eq!(CurrentOverwatchEpoch::<T>::get(), 1);
+        assert_eq!(CurrentOverwatchEpoch::<T>::get(), 2);
         assert_eq!(
             PendingOverwatchSettlement::<T>::get().map(|settlement| settlement.epoch),
-            Some(0)
+            Some(1)
         );
         assert_eq!(OverwatchEpochStartBlock::<T>::get(), rollover_block);
         let settlement = PendingOverwatchSettlement::<T>::get().unwrap();
         assert_eq!(settlement.reveal_records, max_records);
-        let snapshot = OverwatchEpochSettlementSnapshots::<T>::get(0)
-            .expect("rollover stores the completed epoch settlement snapshot");
+        let snapshot = OverwatchEpochSnapshots::<T>::get(1)
+            .expect("rollover preserves the completed epoch opening snapshot");
         assert_eq!(snapshot.stake_weight_factor, stake_weight_factor);
         assert_eq!(snapshot.reward_budget, expected_reward_budget);
         assert_eq!(snapshot.nodes.len() as u32, max_revealing_nodes);
+        assert_eq!(OverwatchEpochSnapshots::<T>::get(2).unwrap(), snapshot);
+        assert_eq!(
+            OverwatchEpochRevealEligibility::<T>::get(1).unwrap().len() as u32,
+            max_revealing_nodes
+        );
         for (node_id, _validator_id, stake) in overwatch_nodes {
             let node_snapshot = snapshot
                 .nodes
                 .get(&node_id)
                 .expect("every canonical Overwatch node is snapshotted");
             assert_eq!(node_snapshot.stake, stake);
-            assert!(OverwatchCommits::<T>::get(0, node_id).is_empty());
+            assert!(OverwatchCommits::<T>::get(1, node_id).is_empty());
         }
     }
 
@@ -9579,7 +11430,7 @@ mod benchmarks {
 
     // Informational purposes only
     #[benchmark]
-    fn handle_subnet_emission_weights(x: Linear<1, { MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN }>) {
+    fn handle_subnet_emission_weights(x: Linear<1, { T::MaxPhysicalSubnetsUpperBound::get() }>) {
         NewRegistrationCostMultiplier::<T>::set(1000000000000000000);
         let end = MinSubnetNodes::<T>::get();
 
@@ -9612,7 +11463,6 @@ mod benchmarks {
                 ElectedConsensusRound {
                     validator_subnet_node_id: 1,
                     validator_id: SubnetNodeValidatorId::<T>::get(subnet_id, 1).unwrap_or_default(),
-                    emergency: None,
                     // The hot path uses `contains_key`, whose measured trie proof includes the
                     // complete external value. A prior round can retain all 512 historical IDs
                     // after those nodes leave the live subnet, so maximize both collections.
@@ -9621,22 +11471,12 @@ mod benchmarks {
                         .map(|node_id| (node_id, node_id))
                         .collect(),
                     validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-                    validator_delegate_stake_balance: 0,
-                    policy: Network::<T>::consensus_policy_snapshot(
-                        subnet_id,
-                        epoch.saturating_sub(1),
-                    ),
+                    policy: Network::<T>::consensus_policy_snapshot(subnet_id),
                 },
             );
             effective_subnet_weights.insert(subnet_id, Network::<T>::percentage_factor_as_u128());
-            let magnitude = (s as i128 + 1).saturating_mul(1_000_000);
-            SubnetNetFlow::<T>::insert(subnet_id, if s % 2 == 0 { -magnitude } else { magnitude });
-            SubnetNetFlowSmoothedWeight::<T>::insert(
-                subnet_id,
-                Network::<T>::percentage_factor_as_u128()
-                    .saturating_div(s as u128 + 2)
-                    .max(1),
-            );
+            // Include single-epoch completion and skipped-epoch flow decay.
+            seed_subnet_net_flow_checkpoint::<T>(subnet_id, 1 + s % 2);
         }
         seed_max_effective_overwatch_cache::<T>(
             finalized_overwatch_epoch,
@@ -9672,10 +11512,13 @@ mod benchmarks {
 
     #[benchmark]
     fn execute_ready_swap_selectors() {
+        let block = get_current_block_as_u32::<T>().max(2);
+        TotalNetworkPausedBlocks::<T>::put(1);
         #[block]
         {
             let _ = MaxSwapQueueCallsPerBlock::<T>::get();
             let _ = SwapQueueCount::<T>::get();
+            let _ = Network::<T>::running_block_at(block);
         }
     }
 
@@ -9728,7 +11571,7 @@ mod benchmarks {
                     account_id: get_account::<T>("ready_validator_delegate_account", validator_id),
                     rate: u128::MAX,
                 });
-                validator.identity = Some(max_emission_identity::<T>());
+                ValidatorMetadata::<T>::insert(validator_id, max_emission_identity::<T>());
             });
             let account_id = get_account::<T>("ready_validator_swap_account", queue_id);
             SwapCallQueue::<T>::insert(
@@ -9740,9 +11583,9 @@ mod benchmarks {
                         to_validator_id: validator_id,
                         balance,
                         min_shares_out: 1,
-                        execute_before_block: u32::MAX,
+                        execute_before_running_block: u32::MAX,
                     },
-                    queued_at_block: block_number,
+                    queued_at_running_block: block_number,
                     execute_after_blocks: 0,
                 },
             );
@@ -9799,6 +11642,9 @@ mod benchmarks {
         for subnet_id in subnet_ids.iter().copied() {
             max_fill_benchmark_subnet_data::<T>(subnet_id);
         }
+        for subnet_id in subnet_ids.iter().copied() {
+            seed_subnet_net_flow_checkpoint::<T>(subnet_id, 1);
+        }
         let block_number = get_current_block_as_u32::<T>();
         let balance = DEFAULT_DELEGATE_STAKE_TO_BE_ADDED;
         for queue_id in 0..x {
@@ -9813,9 +11659,9 @@ mod benchmarks {
                         to_subnet_id,
                         balance,
                         min_shares_out: 1,
-                        execute_before_block: u32::MAX,
+                        execute_before_running_block: u32::MAX,
                     },
-                    queued_at_block: block_number,
+                    queued_at_running_block: block_number,
                     execute_after_blocks: 0,
                 },
             );
@@ -9872,9 +11718,9 @@ mod benchmarks {
                         to_subnet_id: missing_subnet_id,
                         balance,
                         min_shares_out: 1,
-                        execute_before_block: u32::MAX,
+                        execute_before_running_block: u32::MAX,
                     },
-                    queued_at_block: block_number,
+                    queued_at_running_block: block_number,
                     execute_after_blocks: 0,
                 },
             );
@@ -9999,7 +11845,6 @@ mod benchmarks {
         PrevSubnetActivationEpoch::<T>::put(0);
         DelegateStakeSubnetRemovalInterval::<T>::put(1);
         MinSubnetDelegateStakeBalance::<T>::put(1);
-        MinSubnetDelegateStakeFactor::<T>::put(DefaultMinSubnetDelegateStakeFactor::get());
         LessThanMinNodesSubnetReputationFactor::<T>::put(0);
         for subnet_id in &subnet_ids {
             TotalSubnetElectableNodes::<T>::insert(subnet_id, 0);
@@ -10008,16 +11853,7 @@ mod benchmarks {
 
         #[block]
         {
-            // Any subnet may enter `try_do_remove_subnet`. Its three compact selectors are read
-            // before a cleanup reservation can be rejected, so model their per-subnet proof and
-            // ref-time here. The zero inner limit makes every attempted removal `Deferred`, which
-            // keeps the snapshotted subnet count intact and exercises the final capacity recheck
-            // without performing the independently benchmarked cleanup.
-            for subnet_id in &subnet_ids {
-                let _ = TotalActiveSubnetNodes::<T>::get(subnet_id);
-                let _ = TotalSubnetNodes::<T>::get(subnet_id);
-                let _ = TotalOverwatchNodes::<T>::get();
-            }
+            // A zero inner budget rejects fixed-weight removal before any selector reads.
             Network::<T>::do_epoch_preliminaries(
                 &mut WeightMeter::with_limit(Weight::zero()),
                 get_current_block_as_u32::<T>(),
@@ -10101,6 +11937,25 @@ mod benchmarks {
         );
     }
 
+    /// Measure the cost of adding fully covered subnets independently of the record-based
+    /// dispatch model. Each subnet normalizes all 64 unequal stakes using the 0.9 exponent.
+    /// This comparison must stay below the production settlement weight at r = 64 * s.
+    #[benchmark(extra)]
+    fn calculate_overwatch_rewards_per_subnet(
+        s: Linear<1, { MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN }>,
+    ) {
+        let nodes = MAX_OVERWATCH_NODES_BENCHMARK_DOMAIN;
+        let (epoch, overwatch_nodes, subnet_ids) =
+            prepare_overwatch_reward_benchmark::<T>(nodes * s, nodes, s);
+
+        #[block]
+        {
+            Network::<T>::calculate_overwatch_rewards();
+        }
+
+        assert_overwatch_reward_benchmark_result::<T>(epoch, &overwatch_nodes, &subnet_ids);
+    }
+
     #[benchmark]
     fn calculate_overwatch_rewards_empty() {
         let current_overwatch_epoch = 1u32;
@@ -10108,22 +11963,18 @@ mod benchmarks {
         seed_max_prior_overwatch_signal::<T>(current_overwatch_epoch.saturating_sub(1));
         let epoch_length_multiplier = ActiveOverwatchEpochLengthMultiplier::<T>::get();
         let stake_weight_factor = OverwatchStakeWeightFactor::<T>::get();
-        let reward_budget = T::OverwatchEpochEmissions::get()
-            .checked_mul(epoch_length_multiplier as u128)
-            .expect("empty settlement reward budget fits u128");
+        seed_overwatch_reveal_eligibility::<T>(current_overwatch_epoch);
         PendingOverwatchSettlement::<T>::put(PendingOverwatchSettlementData {
             epoch: current_overwatch_epoch,
             reveal_records: 0,
         });
-        OverwatchEpochSettlementSnapshots::<T>::insert(
+        OverwatchEpochSnapshots::<T>::insert(
             current_overwatch_epoch,
-            OverwatchEpochSettlementSnapshot::<T> {
+            benchmark_overwatch_settlement_snapshot::<T>(
+                &[],
+                epoch_length_multiplier,
                 stake_weight_factor,
-                reward_budget,
-                nodes: BTreeMap::new()
-                    .try_into()
-                    .expect("empty settlement node map fits its runtime bound"),
-            },
+            ),
         );
 
         #[block]
@@ -10132,7 +11983,7 @@ mod benchmarks {
         }
 
         assert!(PendingOverwatchSettlement::<T>::get().is_none());
-        assert!(!OverwatchEpochSettlementSnapshots::<T>::contains_key(
+        assert!(!OverwatchEpochSnapshots::<T>::contains_key(
             current_overwatch_epoch
         ));
         assert_eq!(
@@ -10199,7 +12050,7 @@ mod benchmarks {
             let _ = SubnetConsensusSubmissionMaxItems::<T>::get(subnet_id, 0);
             let _ = TotalSubnetElectableNodes::<T>::get(subnet_id);
             let _ = TotalSubnetNodes::<T>::get(subnet_id);
-            let _ = TotalActiveSubnetNodes::<T>::get(subnet_id);
+            let _ = TotalAdmittedSubnetNodes::<T>::get(subnet_id);
         }
     }
 
@@ -10208,17 +12059,17 @@ mod benchmarks {
     /// covers election/proposal filtering without coupling physical deletion to this selector.
     /// Each deletion is charged independently by the generated active-removal model.
     #[benchmark]
-    fn pending_active_removal_scan(a: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>) {
+    fn pending_admitted_removal_scan(a: Linear<1, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>) {
         let subnet_id = 1;
         let pending: BoundedBTreeSet<u32, T::MaxSubnetNodesUpperBound> = (1..=a)
             .collect::<BTreeSet<_>>()
             .try_into()
             .expect("active pending-removal benchmark fits its configured bound");
-        PendingActiveNodeRemovals::<T>::insert(subnet_id, pending);
+        PendingAdmittedNodeRemovals::<T>::insert(subnet_id, pending);
 
         #[block]
         {
-            let pending = PendingActiveNodeRemovals::<T>::get(subnet_id);
+            let pending = PendingAdmittedNodeRemovals::<T>::get(subnet_id);
             let pending_ids: BTreeSet<u32> = pending.iter().copied().collect();
             let mut inspected = 0u32;
             let eligible = (1..=a).find(|subnet_node_id| {
@@ -10234,17 +12085,17 @@ mod benchmarks {
     /// logical queue dequeue happens during settlement; this benchmark covers decode,
     /// materialization, and a complete membership scan before independently metered deletion.
     #[benchmark]
-    fn pending_registered_removal_scan(r: Linear<1, { MAX_REGISTERED_NODES_BENCHMARK_DOMAIN }>) {
+    fn pending_queued_removal_scan(r: Linear<1, { MAX_REGISTERED_NODES_BENCHMARK_DOMAIN }>) {
         let subnet_id = 1;
         let pending: BoundedBTreeSet<u32, T::MaxRegisteredNodesUpperBound> = (1..=r)
             .collect::<BTreeSet<_>>()
             .try_into()
             .expect("registered pending-removal benchmark fits its configured bound");
-        PendingRegisteredNodeRemovals::<T>::insert(subnet_id, pending);
+        PendingQueuedNodeRemovals::<T>::insert(subnet_id, pending);
 
         #[block]
         {
-            let pending = PendingRegisteredNodeRemovals::<T>::get(subnet_id);
+            let pending = PendingQueuedNodeRemovals::<T>::get(subnet_id);
             let pending_ids: BTreeSet<u32> = pending.iter().copied().collect();
             let mut inspected = 0u32;
             let eligible = (1..=r).find(|subnet_node_id| {
@@ -10258,7 +12109,7 @@ mod benchmarks {
 
     /// Accepted historical settlement with every snapshotted node still live. Historical queue
     /// priority/removal is independently generated and added to this accepted component. Bounded
-    /// active cleanup is composed after the hook selects its accepted/rejected/emergency branch,
+    /// active cleanup is composed after the hook selects its accepted/rejected branch,
     /// allowing every independent protocol maximum to remain reachable. Current election, queue
     /// activation, and burn maintenance likewise use separate components.
     #[benchmark]
@@ -10268,9 +12119,7 @@ mod benchmarks {
         NewRegistrationCostMultiplier::<T>::set(1000000000000000000);
         MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
 
-        // Reward distribution decodes the complete validator record for every historical node.
-        // Fill every bounded identity field so the h component includes the worst-case proof
-        // size of that hot read, rather than measuring the default `identity: None` fixture.
+        // Populate maximum public metadata in its separate map. Settlement must never read it.
         let max_identity_bytes: NetworkBytes<T> = vec![1; T::MaxVectorLength::get() as usize]
             .try_into()
             .unwrap();
@@ -10305,13 +12154,13 @@ mod benchmarks {
         for subnet_node_id in 1..=h {
             let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id)
                 .expect("benchmark node must retain its validator identity");
-            if ValidatorDelegateStakeBalance::<T>::get(validator_id) == 0 {
-                ValidatorDelegateStakeBalance::<T>::insert(validator_id, 1);
-                ValidatorDelegateStakeShares::<T>::insert(validator_id, 1);
-                TotalValidatorDelegateStakeBalance::<T>::mutate(|total| {
-                    *total = total.saturating_add(1);
-                });
-            }
+            // Real deposits establish circulating shares and exercise validator-pool payouts.
+            assert_ok!(Network::<T>::add_validator_delegate_stake(
+                RawOrigin::Signed(get_alice::<T>()).into(),
+                validator_id,
+                DEFAULT_DELEGATE_STAKE_TO_BE_ADDED,
+                1,
+            ));
             let delegate_account = get_account::<T>("emission-delegate-account", validator_id);
             ValidatorsData::<T>::mutate(validator_id, |validator| {
                 validator.delegate_reward_rate =
@@ -10320,7 +12169,7 @@ mod benchmarks {
                     account_id: delegate_account,
                     rate: Network::<T>::percentage_factor_as_u128().saturating_div(10),
                 });
-                validator.identity = Some(max_identity.clone());
+                ValidatorMetadata::<T>::insert(validator_id, max_identity.clone());
             });
             ValidatorNodeDelegateStakeWeights::<T>::mutate(validator_id, |weights| {
                 weights.insert(
@@ -10329,7 +12178,7 @@ mod benchmarks {
                 );
             });
             // Keep every accepted scored node below the maximum so the main h model includes the
-            // normal included-node reputation mutation and event write.
+            // normal scored-node reputation mutation and event write.
             SubnetNodeReputation::<T>::insert(
                 subnet_id,
                 subnet_node_id,
@@ -10343,11 +12192,7 @@ mod benchmarks {
         // Set to correct block to elect a validator
         set_block_to_subnet_slot_epoch::<T>(Network::<T>::get_current_epoch_as_u32(), subnet_id);
         let subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::<T>::elect_validator(
-            subnet_id,
-            subnet_epoch,
-            Network::<T>::get_current_block_as_u32(),
-        );
+        Network::<T>::elect_validator(subnet_id, subnet_epoch);
         // Run consensus, submit proposal, attest
         run_subnet_consensus_step::<T>(subnet_id, None, None);
 
@@ -10367,11 +12212,20 @@ mod benchmarks {
         );
 
         let mut stake_snapshot: BTreeMap<T::AccountId, u128> = BTreeMap::new();
+        let mut pool_snapshot = BTreeMap::new();
+        let mut beneficiary_snapshot = BTreeMap::new();
         for node_index in 0..h {
             let _n = node_index + 1;
             let hotkey = Network::<T>::get_subnet_node_associated_hotkey(subnet_id, _n).unwrap();
             let stake = NodeSubnetStake::<T>::get(_n, subnet_id);
             stake_snapshot.insert(hotkey.clone(), stake);
+            let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, _n).unwrap();
+            pool_snapshot.insert(
+                validator_id,
+                ValidatorDelegateStakeBalance::<T>::get(validator_id),
+            );
+            let beneficiary = get_account::<T>("emission-delegate-account", validator_id);
+            beneficiary_snapshot.insert(validator_id, DelegateAccountStake::<T>::get(beneficiary));
         }
 
         increase_epochs::<T>(1);
@@ -10393,35 +12247,39 @@ mod benchmarks {
             }
         });
         max_fill_benchmark_subnet_data::<T>(subnet_id);
-        SubnetsData::<T>::mutate(subnet_id, |maybe_subnet| {
-            let subnet = maybe_subnet.as_mut().expect("benchmark subnet must exist");
-            subnet.state = SubnetState::Paused;
-            subnet.pause = Some(SubnetPauseData {
-                started_global_epoch: current_epoch,
-                started_subnet_epoch: Network::<T>::get_current_subnet_epoch_as_u32(subnet_id),
-            });
-        });
 
         // Verify weights exist
         let subnet_emission_weights = FinalSubnetEmissionWeights::<T>::get(current_epoch);
         let subnet_weight = subnet_emission_weights.subnet_weights.get(&subnet_id);
         assert!(subnet_weight.is_some());
+        let normal_reward = Network::<T>::percent_mul(
+            subnet_emission_weights.subnets_emissions,
+            *subnet_weight.unwrap(),
+        );
+        assert!(normal_reward >= 10);
+        SubnetRewardCapacitor::<T>::insert(subnet_id, normal_reward);
+        let release_percentage = Network::<T>::percentage_factor_as_u128();
+        SubnetRewardCapacitorReleasePercentage::<T>::put(release_percentage);
         assert_eq!(
             subnet_emission_weights.subnet_weights.len() as u32,
             T::MaxPhysicalSubnetsUpperBound::get()
         );
 
+        seed_subnet_net_flow_checkpoint::<T>(subnet_id, 1);
+
         #[block]
         {
             let _ = Network::<T>::emission_step(
                 &mut WeightMeter::new(),
-                Network::<T>::get_current_block_as_u32(),
-                Network::<T>::get_current_epoch_as_u32(),
                 Network::<T>::get_current_subnet_epoch_as_u32(subnet_id),
                 subnet_id,
             );
         }
 
+        assert_eq!(
+            SubnetRewardCapacitor::<T>::get(subnet_id),
+            normal_reward - Network::<T>::percent_mul(normal_reward, release_percentage),
+        );
         for node_index in 0..h {
             let _n = node_index + 1;
             let hotkey = Network::<T>::get_subnet_node_associated_hotkey(subnet_id, _n).unwrap();
@@ -10434,16 +12292,25 @@ mod benchmarks {
             );
             assert!(SubnetNodeReputation::<T>::get(subnet_id, _n)
                 .is_some_and(|reputation| reputation > accepted_starting_reputation));
+            let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, _n).unwrap();
+            assert!(
+                ValidatorDelegateStakeBalance::<T>::get(validator_id)
+                    > pool_snapshot[&validator_id]
+            );
+            let beneficiary = get_account::<T>("emission-delegate-account", validator_id);
+            assert!(
+                DelegateAccountStake::<T>::get(beneficiary) > beneficiary_snapshot[&validator_id]
+            );
         }
-        assert_eq!(TotalActiveSubnetNodes::<T>::get(subnet_id), h);
+        assert_eq!(TotalAdmittedSubnetNodes::<T>::get(subnet_id), h);
         assert_eq!(TotalSubnetNodes::<T>::get(subnet_id), h);
         assert!(SubnetNodeQueue::<T>::get(subnet_id).is_empty());
     }
 
     /// Historical accepted consensus can move a maximum-payload queued node from the final vector
-    /// position to the front before quarantining another registered node. This component measures
+    /// position to the front before quarantining another queued node. This component measures
     /// both position scans, the priority rewrite, the bounded pending-set update, and the logical
-    /// queue dequeue. Physical registered-node cleanup is independently metered after election.
+    /// queue dequeue. Physical queued-node cleanup is independently metered after election.
     #[benchmark]
     fn emission_step_accepted_queue_mutations(
         q: Linear<1, { MAX_REGISTERED_NODES_BENCHMARK_DOMAIN }>,
@@ -10463,18 +12330,18 @@ mod benchmarks {
 
         let queue_after = SubnetNodeQueue::<T>::get(subnet_id);
         assert_eq!(queue_after.len() as u32, q.saturating_sub(1));
-        assert!(RegisteredSubnetNodesData::<T>::contains_key(
+        assert!(QueuedSubnetNodesData::<T>::contains_key(
             subnet_id,
             remove_queue_node_id,
         ));
-        assert!(PendingRegisteredNodeRemovals::<T>::get(subnet_id).contains(&remove_queue_node_id));
+        assert!(PendingQueuedNodeRemovals::<T>::get(subnet_id).contains(&remove_queue_node_id));
         if prioritize_queue_node_id != remove_queue_node_id {
             assert_eq!(queue_after.first().unwrap().id, prioritize_queue_node_id);
         }
     }
 
     /// Alternate reachable queue layout: removing the original front entry shortens the second
-    /// position scan but maximizes survivor compaction in the registered-node retain pass. The hook
+    /// position scan but maximizes survivor compaction in the queued-node retain pass. The hook
     /// takes the component-wise maximum because neither layout statically dominates the other.
     #[benchmark]
     fn emission_step_accepted_queue_mutations_front(
@@ -10495,202 +12362,76 @@ mod benchmarks {
 
         let queue_after = SubnetNodeQueue::<T>::get(subnet_id);
         assert_eq!(queue_after.len() as u32, q.saturating_sub(1));
-        assert!(RegisteredSubnetNodesData::<T>::contains_key(
+        assert!(QueuedSubnetNodesData::<T>::contains_key(
             subnet_id,
             remove_queue_node_id,
         ));
-        assert!(PendingRegisteredNodeRemovals::<T>::get(subnet_id).contains(&remove_queue_node_id));
+        assert!(PendingQueuedNodeRemovals::<T>::get(subnet_id).contains(&remove_queue_node_id));
         if prioritize_queue_node_id != remove_queue_node_id {
             assert_eq!(queue_after.first().unwrap().id, prioritize_queue_node_id);
         }
     }
 
-    /// Every scored historical node may be below the snapshotted minimum-weight threshold. The
-    /// main accepted `h` model already measures its included-node increase; this component measures
-    /// the additional decrease and reputation-update event for all `h` nodes.
+    /// Additional arithmetic after the accepted model's scored-node reputation increase. Persistence
+    /// and the single final event are already covered by emission_step(h).
     #[benchmark]
     fn emission_step_accepted_below_min_weight_reputation(
         h: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
     ) {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            h,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-        let percentage_factor = Network::<T>::percentage_factor_as_u128();
-        let reputation_factor = percentage_factor.saturating_div(10);
-        let starting_reputation = Network::<T>::increase_rep(
-            percentage_factor.saturating_div(2),
-            reputation_factor,
-            None,
-        );
-        let expected_reputation =
-            Network::<T>::decrease_rep(starting_reputation, reputation_factor, None);
-        for subnet_node_id in 1..=h {
-            SubnetNodeReputation::<T>::insert(subnet_id, subnet_node_id, starting_reputation);
-        }
-
+        let one = Network::<T>::percentage_factor_as_u128();
+        let factor = one / 10;
+        let start = Network::<T>::increase_rep(one / 2, factor, None);
+        let expected = Network::<T>::decrease_rep(start, factor, None);
+        let mut reputations = vec![start; h as usize];
         #[block]
         {
-            for subnet_node_id in 1..=h {
-                Network::<T>::decrease_and_return_node_reputation(
-                    subnet_id,
-                    subnet_node_id,
-                    starting_reputation,
-                    reputation_factor,
+            for reputation in &mut reputations {
+                *reputation = core::hint::black_box(Network::<T>::decrease_rep(
+                    core::hint::black_box(*reputation),
+                    core::hint::black_box(factor),
                     None,
-                );
+                ));
             }
         }
-
-        for subnet_node_id in 1..=h {
-            assert_eq!(
-                SubnetNodeReputation::<T>::get(subnet_id, subnet_node_id),
-                Some(expected_reputation)
-            );
-        }
+        assert!(reputations
+            .into_iter()
+            .all(|reputation| reputation == expected));
     }
 
-    /// A validator identity may own several validator nodes in one subnet. With the protocol's
-    /// minimum three eligible identities, one attesting node per identity gives 100% distinct-
-    /// identity support and can carry all snapshotted stake weight, while every other historical
-    /// validator node remains a non-attestor. Therefore the reachable maximum is `512 - 3 = 509`,
-    /// not `512 * (1 - 87.5%) = 64`.
+    /// Three identities can concentrate their full stake allocation on three attestors, so
+    /// the reachable additional non-attestor work is h - 3 (at most 509 local decreases).
+    /// The integrated capacity fixture verifies this quorum and every reward destination.
     #[benchmark]
     fn emission_step_accepted_non_attestor_reputation(
         a: Linear<1, { MAX_NON_ATTESTING_VALIDATORS_BENCHMARK_DOMAIN }>,
     ) {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        let minimum_identity_attestors = Network::<T>::min_identity_attestors_for_ratio(
-            Network::<T>::MIN_CONSENSUS_VALIDATOR_IDENTITIES,
-            T::SuperMajorityAttestationRatio::get(),
-        );
-        assert_eq!(
-            minimum_identity_attestors,
-            Network::<T>::MIN_CONSENSUS_VALIDATOR_IDENTITIES
-        );
-        let active_nodes = a.saturating_add(minimum_identity_attestors);
-        assert!(active_nodes <= T::MaxSubnetNodesUpperBound::get());
-
-        build_activated_subnet::<T>(
-            DEFAULT_SUBNET_NAME.into(),
-            0,
-            active_nodes,
-            DEFAULT_DEPOSIT_AMOUNT,
-            DEFAULT_SUBNET_NODE_STAKE,
-        );
-        let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-
-        // Collapse the active set onto the minimum three validator identities. Nodes 1..=3 are
-        // the attestors; every later node is a reachable non-attestor owned round-robin by one of
-        // those same identities. Concentrating each identity's delegate-stake allocation on its
-        // attesting node makes the three attestors carry the complete stake quorum as well.
-        let percentage_factor = Network::<T>::percentage_factor_as_u128();
-        for validator_id in 1..=active_nodes {
-            ValidatorSubnetNodes::<T>::remove(validator_id);
-            TotalValidatorNodes::<T>::remove(validator_id);
-            ValidatorNodeDelegateStakeWeights::<T>::remove(validator_id);
-        }
-        for subnet_node_id in 1..=active_nodes {
-            let validator_id = subnet_node_id
-                .saturating_sub(1)
-                .wrapping_rem(minimum_identity_attestors)
-                .saturating_add(1);
-            SubnetNodeValidatorId::<T>::insert(subnet_id, subnet_node_id, validator_id);
-            SubnetNodesData::<T>::mutate(subnet_id, subnet_node_id, |node| {
-                node.validator_id = validator_id;
-            });
-            ValidatorSubnetNodes::<T>::mutate(validator_id, |ownership| {
-                ownership
-                    .entry(subnet_id)
-                    .or_insert_with(BTreeSet::new)
-                    .insert(subnet_node_id);
-            });
-            TotalValidatorNodes::<T>::mutate(validator_id, |count| {
-                *count = count.saturating_add(1)
-            });
-            ValidatorNodeDelegateStakeWeights::<T>::mutate(validator_id, |weights| {
-                weights.insert(
-                    (subnet_id, subnet_node_id),
-                    if subnet_node_id == validator_id {
-                        percentage_factor
-                    } else {
-                        0
-                    },
-                );
-            });
-        }
-        for validator_id in 1..=minimum_identity_attestors {
-            ValidatorDelegateStakeBalance::<T>::insert(validator_id, DEFAULT_SUBNET_NODE_STAKE);
-            ValidatorDelegateStakeShares::<T>::insert(validator_id, DEFAULT_SUBNET_NODE_STAKE);
-        }
-        TotalValidatorDelegateStakeBalance::<T>::set(
-            DEFAULT_SUBNET_NODE_STAKE.saturating_mul(minimum_identity_attestors as u128),
-        );
-
-        let eligible_validator_identities: BTreeSet<u32> = (1..=active_nodes)
-            .filter_map(|subnet_node_id| SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id))
-            .collect();
-        let attesting_validator_identities: BTreeSet<u32> = (1..=minimum_identity_attestors)
-            .filter_map(|subnet_node_id| SubnetNodeValidatorId::<T>::get(subnet_id, subnet_node_id))
-            .collect();
-        assert_eq!(
-            eligible_validator_identities.len() as u32,
-            minimum_identity_attestors
-        );
-        assert_eq!(
-            attesting_validator_identities,
-            eligible_validator_identities
-        );
-        assert!(
-            Network::<T>::percent_div(
-                attesting_validator_identities.len() as u128,
-                eligible_validator_identities.len() as u128,
-            ) >= T::SuperMajorityAttestationRatio::get()
-        );
-
-        let reputation_factor = percentage_factor.saturating_div(10);
-        let after_included_increase = Network::<T>::increase_rep(
-            percentage_factor.saturating_div(2),
-            reputation_factor,
+        let one = Network::<T>::percentage_factor_as_u128();
+        let factor = one / 10;
+        let start = Network::<T>::decrease_rep(
+            Network::<T>::increase_rep(one / 2, factor, None),
+            factor,
             None,
         );
-        let starting_reputation =
-            Network::<T>::decrease_rep(after_included_increase, reputation_factor, None);
-        let expected_reputation =
-            Network::<T>::decrease_rep(starting_reputation, reputation_factor, None);
-        for subnet_node_id in minimum_identity_attestors.saturating_add(1)..=active_nodes {
-            SubnetNodeReputation::<T>::insert(subnet_id, subnet_node_id, starting_reputation);
-        }
-
+        let expected = Network::<T>::decrease_rep(start, factor, None);
+        let mut reputations = vec![start; a as usize];
         #[block]
         {
-            for subnet_node_id in minimum_identity_attestors.saturating_add(1)..=active_nodes {
-                Network::<T>::decrease_and_return_node_reputation(
-                    subnet_id,
-                    subnet_node_id,
-                    starting_reputation,
-                    reputation_factor,
+            for reputation in &mut reputations {
+                *reputation = core::hint::black_box(Network::<T>::decrease_rep(
+                    core::hint::black_box(*reputation),
+                    core::hint::black_box(factor),
                     None,
-                );
+                ));
             }
         }
-
-        for subnet_node_id in minimum_identity_attestors.saturating_add(1)..=active_nodes {
-            assert_eq!(
-                SubnetNodeReputation::<T>::get(subnet_id, subnet_node_id),
-                Some(expected_reputation)
-            );
-        }
+        assert!(reputations
+            .into_iter()
+            .all(|reputation| reputation == expected));
     }
 
-    /// Ready-queue activation and burn maintenance in a reachable preparation-phase state. The
-    /// subnet has exactly `MaxSubnetNodes - q` live nodes and `q` registered nodes, so every queued
-    /// node can be activated without exceeding any configured node bound. Election is deliberately
+    /// Ready-queue admission and burn maintenance in a reachable preparation-phase state. The
+    /// subnet has exactly `MaxSubnetNodes - q` admitted nodes and `q` queued nodes, so every queued
+    /// node can be admitted without exceeding any configured node bound. Election is deliberately
     /// unavailable until the following subnet epoch and is composed separately in the hook.
     #[benchmark]
     fn emission_step_queue(q: Linear<1, { MAX_REGISTERED_NODES_BENCHMARK_DOMAIN }>) {
@@ -10700,22 +12441,23 @@ mod benchmarks {
 
         NewRegistrationCostMultiplier::<T>::set(1_000_000_000_000_000_000);
         MaxSubnetNodes::<T>::set(max_nodes);
-        let active_nodes = max_nodes.saturating_sub(q);
+        let admitted_nodes = max_nodes.saturating_sub(q);
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
-            active_nodes,
+            admitted_nodes,
             DEFAULT_DEPOSIT_AMOUNT,
             DEFAULT_SUBNET_NODE_STAKE,
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
+        TotalNetworkPausedBlocks::<T>::put(T::EpochLength::get());
         MaxRegisteredNodes::<T>::insert(subnet_id, q);
         ChurnLimit::<T>::insert(subnet_id, q);
         ChurnLimitMultiplier::<T>::insert(subnet_id, 1);
         SubnetNodeQueueEpochs::<T>::insert(subnet_id, 0);
-        build_registered_subnet_nodes::<T>(
+        build_queued_subnet_nodes::<T>(
             subnet_id,
-            active_nodes,
+            admitted_nodes,
             max_nodes,
             DEFAULT_DEPOSIT_AMOUNT,
             DEFAULT_SUBNET_NODE_STAKE,
@@ -10733,7 +12475,6 @@ mod benchmarks {
         SubnetsData::<T>::mutate(subnet_id, |maybe_subnet| {
             let subnet = maybe_subnet.as_mut().expect("benchmark subnet must exist");
             subnet.state = SubnetState::Active;
-            subnet.pause = None;
             subnet.consensus_eligible_from_subnet_epoch =
                 Some(current_subnet_epoch.saturating_add(1));
         });
@@ -10741,7 +12482,10 @@ mod benchmarks {
         // No historical allocation is available in this preparation epoch, so the timed call
         // executes only the operational queue and fixed burn-maintenance paths.
         FinalSubnetEmissionWeights::<T>::remove(current_epoch);
-        assert_eq!(TotalActiveSubnetNodes::<T>::get(subnet_id), active_nodes);
+        assert_eq!(
+            TotalAdmittedSubnetNodes::<T>::get(subnet_id),
+            admitted_nodes
+        );
         assert_eq!(TotalSubnetNodes::<T>::get(subnet_id), max_nodes);
         assert_eq!(SubnetNodeQueue::<T>::get(subnet_id).len() as u32, q);
 
@@ -10759,15 +12503,14 @@ mod benchmarks {
             Network::<T>::update_burn_rate_for_epoch(&mut maintenance_meter, subnet_id);
         }
 
-        assert_eq!(TotalActiveSubnetNodes::<T>::get(subnet_id), max_nodes);
+        assert_eq!(TotalAdmittedSubnetNodes::<T>::get(subnet_id), max_nodes);
         assert_eq!(TotalSubnetNodes::<T>::get(subnet_id), max_nodes);
         assert!(SubnetNodeQueue::<T>::get(subnet_id).is_empty());
         assert_eq!(NodeRegistrationsThisEpoch::<T>::get(subnet_id), 0);
     }
 
-    /// Missing proposals decode the maximum elected-round snapshot and execute both validator
-    /// node-stake and delegate-pool economic slashes while the paused subnet retains a coherent
-    /// maximum-size live/electable set.
+    /// Missing proposals decode the maximum elected-round snapshot and slash the elected node's
+    /// direct stake while the subnet retains a coherent maximum-size live/electable set.
     #[benchmark]
     fn emission_step_missing() {
         let h = T::MaxSubnetNodesUpperBound::get();
@@ -10777,27 +12520,40 @@ mod benchmarks {
         {
             Network::<T>::emission_settlement_step(
                 &mut WeightMeter::new(),
-                Network::<T>::get_current_block_as_u32(),
-                context.current_epoch,
                 context.current_subnet_epoch,
                 context.subnet_id,
             );
         }
 
+        assert_eq!(
+            SubnetRewardCapacitor::<T>::get(context.subnet_id),
+            2 * DEFAULT_SCORE,
+        );
         assert!(!SubnetConsensusSubmission::<T>::contains_key(
             context.subnet_id,
             context.previous_subnet_epoch,
         ));
-        assert!(
-            ValidatorDelegateStakeBalance::<T>::get(context.validator_id)
-                < context.initial_delegate_pool
+        assert_eq!(
+            ValidatorDelegateStakeBalance::<T>::get(context.validator_id),
+            context.initial_delegate_pool
         );
+        let round =
+            SubnetElectedValidator::<T>::get(context.subnet_id, context.previous_subnet_epoch)
+                .expect("the settled round retains its node-stake snapshot");
+        assert!(
+            NodeSubnetStake::<T>::get(round.validator_subnet_node_id, context.subnet_id)
+                < round.validator_node_stake_balance
+        );
+        assert!(Network::<T>::is_consensus_round_settled(
+            context.subnet_id,
+            context.previous_subnet_epoch
+        ));
         assert!(SubnetElectedValidator::<T>::contains_key(
             context.subnet_id,
             context.previous_subnet_epoch,
         ));
         assert_eq!(
-            TotalActiveSubnetNodes::<T>::get(context.subnet_id),
+            TotalAdmittedSubnetNodes::<T>::get(context.subnet_id),
             context.historical_nodes,
         );
         assert_eq!(
@@ -10821,14 +12577,16 @@ mod benchmarks {
         {
             Network::<T>::emission_settlement_step(
                 &mut WeightMeter::new(),
-                Network::<T>::get_current_block_as_u32(),
-                context.current_epoch,
                 context.current_subnet_epoch,
                 context.subnet_id,
             );
         }
 
-        let pending = PendingActiveNodeRemovals::<T>::get(context.subnet_id);
+        assert_eq!(
+            SubnetRewardCapacitor::<T>::get(context.subnet_id),
+            2 * DEFAULT_SCORE,
+        );
+        let pending = PendingAdmittedNodeRemovals::<T>::get(context.subnet_id);
         assert_eq!(pending.len() as u32, h.saturating_sub(1));
         for subnet_node_id in 1..h {
             assert!(pending.contains(&subnet_node_id));
@@ -10846,46 +12604,7 @@ mod benchmarks {
             context.previous_subnet_epoch,
         ));
         assert_eq!(
-            TotalActiveSubnetNodes::<T>::get(context.subnet_id),
-            context.historical_nodes,
-        );
-        assert_eq!(
-            TotalSubnetNodes::<T>::get(context.subnet_id),
-            context.historical_nodes,
-        );
-        assert!(SubnetNodeQueue::<T>::get(context.subnet_id).is_empty());
-    }
-
-    /// An accepted emergency round snapshots and scans all 64 emergency validators, completes the
-    /// emergency lifecycle, and still settles up to 512 coherent historical/live reward nodes.
-    #[benchmark]
-    fn emission_step_emergency(
-        h: Linear<{ ACTIVE_REMOVAL_ELECTION_MODEL_SPLIT }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
-    ) {
-        let context = prepare_alternate_emission_step::<T>(h, AlternateEmissionMode::Emergency);
-
-        #[block]
-        {
-            Network::<T>::emission_settlement_step(
-                &mut WeightMeter::new(),
-                Network::<T>::get_current_block_as_u32(),
-                context.current_epoch,
-                context.current_subnet_epoch,
-                context.subnet_id,
-            );
-        }
-
-        assert!(!EmergencySubnetNodeElectionData::<T>::contains_key(
-            context.subnet_id,
-        ));
-        assert!(SubnetElectedValidator::<T>::contains_key(
-            context.subnet_id,
-            context.previous_subnet_epoch,
-        ));
-        let pending = PendingActiveNodeRemovals::<T>::get(context.subnet_id);
-        assert_eq!(pending.len() as u32, context.historical_nodes);
-        assert_eq!(
-            TotalActiveSubnetNodes::<T>::get(context.subnet_id),
+            TotalAdmittedSubnetNodes::<T>::get(context.subnet_id),
             context.historical_nodes,
         );
         assert_eq!(
@@ -10909,6 +12628,13 @@ mod benchmarks {
             DEFAULT_SUBNET_NODE_STAKE,
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
+        for node_id in 1..=x {
+            let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, node_id).unwrap();
+            ValidatorDelegateStakeBalance::<T>::insert(
+                validator_id,
+                DEFAULT_DELEGATE_STAKE_TO_BE_ADDED,
+            );
+        }
 
         increase_epochs::<T>(1);
 
@@ -10917,7 +12643,6 @@ mod benchmarks {
         let benchmark_round = ElectedConsensusRound {
             validator_subnet_node_id: 1,
             validator_id: SubnetNodeValidatorId::<T>::get(subnet_id, 1).unwrap_or_default(),
-            emergency: None,
             eligible_subnet_node_ids: (1..=x).collect(),
             eligible_validator_identity_ids: (1..=x)
                 .filter_map(|node_id| {
@@ -10926,11 +12651,7 @@ mod benchmarks {
                 })
                 .collect(),
             validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-            validator_delegate_stake_balance: 0,
-            policy: Network::<T>::consensus_policy_snapshot(
-                subnet_id,
-                subnet_epoch.saturating_sub(1),
-            ),
+            policy: Network::<T>::consensus_policy_snapshot(subnet_id),
         };
         SubnetElectedValidator::<T>::insert(
             subnet_id,
@@ -10946,7 +12667,7 @@ mod benchmarks {
             .saturating_add(NETWORK_SUBNET_EMISSION_SLOT);
         let allocation_subnet_epoch =
             Network::<T>::get_subnet_epoch_with_block_as_u32(subnet_id, allocation_block);
-        SubnetElectedValidator::<T>::insert(subnet_id, allocation_subnet_epoch, benchmark_round);
+        SubnetElectedValidator::<T>::insert(subnet_id, allocation_subnet_epoch, &benchmark_round);
 
         // ⸺ Generate subnet weights
         let _ = Network::<T>::handle_subnet_emission_weights(epoch);
@@ -10956,45 +12677,23 @@ mod benchmarks {
         assert!(subnet_weight.is_some());
 
         // ⸺ Submit consnesus data
-        let subnet_nodes: Vec<SubnetNode<T>> = Network::<T>::get_active_classified_subnet_nodes(
+        let subnet_nodes: Vec<SubnetNode> = Network::<T>::get_admitted_classified_subnet_nodes(
             subnet_id,
-            &SubnetNodeClass::Included,
+            &SubnetNodeClass::Probation,
             epoch,
         );
         let subnet_node_count = subnet_nodes.len() as u128;
 
-        let mut consensus_data =
-            get_simulated_consensus_data::<T>(subnet_id, subnet_node_count as u32);
-        let emergency_node_count = x.min(T::MaxEmergencySubnetNodesUpperBound::get());
-        let emergency_node_ids: Vec<u32> = (1..=emergency_node_count).collect();
-        let emergency_data = EmergencySubnetValidatorData {
-            subnet_node_ids: emergency_node_ids.clone(),
-            reputation_factors: Network::<T>::consensus_policy_snapshot(
-                subnet_id,
-                subnet_epoch.saturating_sub(1),
-            )
-            .reputation_factors,
-            min_subnet_node_reputation: u128::MAX,
-            min_weight_decrease_reputation_threshold: u128::MAX,
-            ..Default::default()
-        };
-        consensus_data.emergency = Some(Network::<T>::emergency_consensus_snapshot(
-            &emergency_data,
-            emergency_node_ids,
-        ));
+        let consensus_data = get_simulated_consensus_data::<T>(subnet_id, subnet_node_count as u32);
 
         let current_epoch = Network::<T>::get_current_epoch_as_u32();
 
         // submit data for the previous epoch
-        let validator_ids = Network::<T>::canonicalize_consensus_validator_ids(
-            consensus_data.validator_ids.clone(),
-        );
         let snapshot = Network::<T>::snapshot_consensus_attestor_weights(
             subnet_id,
-            subnet_epoch - 1,
-            &validator_ids,
-        )
-        .unwrap();
+            &benchmark_round.policy,
+            &benchmark_round.eligible_validator_identity_ids,
+        );
         SubnetConsensusSubmission::<T>::insert(subnet_id, subnet_epoch - 1, consensus_data);
         SubnetConsensusSubmissionMaxItems::<T>::insert(subnet_id, subnet_epoch - 1, x);
         SubnetConsensusAttestorWeights::<T>::insert(subnet_id, subnet_epoch - 1, snapshot);
@@ -11006,15 +12705,6 @@ mod benchmarks {
         assert_eq!(stored_submission.subnet_nodes.len() as u32, x);
         assert_eq!(stored_submission.data.len() as u32, x);
         assert_eq!(
-            stored_submission
-                .emergency
-                .as_ref()
-                .expect("success benchmark includes the emergency settlement snapshot")
-                .subnet_node_ids
-                .len() as u32,
-            emergency_node_count,
-        );
-        assert_eq!(
             SubnetConsensusAttestorWeights::<T>::get(subnet_id, subnet_epoch - 1)
                 .unwrap()
                 .weights
@@ -11024,14 +12714,13 @@ mod benchmarks {
 
         #[block]
         {
-            let (result, weight) = Network::<T>::precheck_subnet_consensus_submission(
-                subnet_id,
-                subnet_epoch - 1,
-                current_epoch,
-            );
+            let (result, weight) =
+                Network::<T>::precheck_subnet_consensus_submission(subnet_id, subnet_epoch - 1);
 
-            // assert SubnetConsensusSubmission exists
-            assert!(result.is_some(), "Precheck consensus failed");
+            assert_eq!(
+                result.expect("Precheck consensus failed").attestation_ratio,
+                Network::<T>::percentage_factor_as_u128(),
+            );
         }
 
         let rep = SubnetReputation::<T>::get(subnet_id);
@@ -11053,7 +12742,6 @@ mod benchmarks {
         );
         let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
         increase_epochs::<T>(1);
-        let current_epoch = Network::<T>::get_current_epoch_as_u32();
         let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
         let previous_subnet_epoch = current_subnet_epoch.saturating_sub(1);
         let validator_subnet_node_id = 1;
@@ -11061,9 +12749,7 @@ mod benchmarks {
             SubnetNodeValidatorId::<T>::get(subnet_id, validator_subnet_node_id).unwrap();
         let percentage_factor = Network::<T>::percentage_factor_as_u128();
         let delegate_pool_balance = DEFAULT_DEPOSIT_AMOUNT;
-        ValidatorDelegateStakeSlashThreshold::<T>::set(percentage_factor);
-        BaseValidatorDelegateStakeSlashPercentage::<T>::set(percentage_factor / 2);
-        MaxValidatorDelegateStakeSlashAmount::<T>::set(delegate_pool_balance);
+        StrongRejectionThreshold::<T>::set(percentage_factor);
         BaseSlashPercentage::<T>::set(percentage_factor / 2);
         MaxSlashAmount::<T>::set(DEFAULT_SUBNET_NODE_STAKE);
         ValidatorDelegateStakeBalance::<T>::insert(validator_id, delegate_pool_balance);
@@ -11075,7 +12761,6 @@ mod benchmarks {
             ElectedConsensusRound {
                 validator_subnet_node_id,
                 validator_id,
-                emergency: None,
                 eligible_subnet_node_ids: (1..=x).collect(),
                 eligible_validator_identity_ids: (1..=x)
                     .filter_map(|node_id| {
@@ -11087,72 +12772,73 @@ mod benchmarks {
                     validator_subnet_node_id,
                     subnet_id,
                 ),
-                validator_delegate_stake_balance: delegate_pool_balance,
-                policy: Network::<T>::consensus_policy_snapshot(subnet_id, previous_subnet_epoch),
+                policy: Network::<T>::consensus_policy_snapshot(subnet_id),
             },
         );
         let stored_round =
             SubnetElectedValidator::<T>::get(subnet_id, previous_subnet_epoch).unwrap();
+        let snapshot = Network::<T>::snapshot_consensus_attestor_weights(
+            subnet_id,
+            &stored_round.policy,
+            &stored_round.eligible_validator_identity_ids,
+        );
+        SubnetConsensusAttestorWeights::<T>::insert(subnet_id, previous_subnet_epoch, snapshot);
         assert_eq!(stored_round.eligible_subnet_node_ids.len() as u32, x);
         assert_eq!(stored_round.eligible_validator_identity_ids.len() as u32, x);
-        assert_eq!(
-            stored_round.validator_delegate_stake_balance,
-            delegate_pool_balance
-        );
-        assert!(
-            stored_round
-                .policy
-                .base_validator_delegate_stake_slash_percentage
-                > 0
-        );
         assert!(stored_round.policy.base_slash_percentage > 0);
+        let expected_slash = Network::<T>::get_slash_amount_with_policy(
+            stored_round.validator_node_stake_balance,
+            percentage_factor,
+            stored_round.policy.base_slash_percentage,
+            stored_round.policy.max_slash_amount,
+        );
+        assert!(expected_slash > 0);
         ConsensusRoundSettlementStatus::<T>::insert(subnet_id, previous_subnet_epoch, false);
-        PendingConsensusRoundSettlementEpoch::<T>::insert(subnet_id, previous_subnet_epoch);
-        ConsensusRoundSettlementEmissionEpoch::<T>::insert(
-            subnet_id,
-            previous_subnet_epoch,
-            current_epoch,
-        );
-        NodeStakePendingSlashLiabilityCount::<T>::insert(subnet_id, validator_subnet_node_id, 1);
-        ValidatorDelegateStakePendingSlashLiabilityCount::<T>::insert(validator_id, 1);
-        let nominal_unlock_block =
-            Network::<T>::get_current_block_as_u32().saturating_add(T::EpochLength::get());
-        NodeStakeSlashLockUntil::<T>::insert(
-            subnet_id,
-            validator_subnet_node_id,
-            nominal_unlock_block,
-        );
-        ValidatorDelegateStakeSlashLockUntil::<T>::insert(validator_id, nominal_unlock_block);
+
         SubnetConsensusSubmission::<T>::remove(subnet_id, previous_subnet_epoch);
+        let mut subnet_weights = BTreeMap::from([(subnet_id, percentage_factor)]);
+        for index in 0..T::MaxPhysicalSubnetsUpperBound::get().saturating_sub(1) {
+            subnet_weights.insert(100_000 + index, u128::MAX.saturating_sub(index as u128));
+        }
+        FinalSubnetEmissionWeights::<T>::insert(
+            previous_subnet_epoch.saturating_add(1),
+            DistributionData {
+                subnets_emissions: DEFAULT_SCORE,
+                subnet_weights,
+            },
+        );
+        SubnetRewardCapacitor::<T>::insert(subnet_id, DEFAULT_SCORE);
 
         #[block]
         {
             let (result, _) = Network::<T>::precheck_subnet_consensus_submission(
                 subnet_id,
                 previous_subnet_epoch,
-                current_epoch,
             );
             assert!(result.is_none());
         }
-        assert!(ValidatorDelegateStakeBalance::<T>::get(validator_id) < delegate_pool_balance);
+        assert_eq!(
+            SubnetRewardCapacitor::<T>::get(subnet_id),
+            2 * DEFAULT_SCORE,
+        );
+        assert_eq!(
+            NodeSubnetStake::<T>::get(validator_subnet_node_id, subnet_id),
+            stored_round.validator_node_stake_balance - expected_slash,
+        );
+        assert_eq!(
+            ValidatorDelegateStakeBalance::<T>::get(validator_id),
+            delegate_pool_balance
+        );
         assert_eq!(
             ConsensusRoundSettlementStatus::<T>::get(subnet_id, previous_subnet_epoch),
             Some(true),
         );
-        assert_eq!(
-            NodeStakePendingSlashLiabilityCount::<T>::get(subnet_id, validator_subnet_node_id,),
-            0,
-        );
-        assert_eq!(
-            ValidatorDelegateStakePendingSlashLiabilityCount::<T>::get(validator_id),
-            0,
-        );
     }
 
     // Informational purposes only
-    // x is capped by available subnet slots: EpochLength - DesignatedEpochSlots.
+    // Match the actual runtime's physical capacity, including the registration slot limit.
     #[benchmark]
-    fn calculate_subnet_weights(x: Linear<0, { MAX_PHYSICAL_SUBNETS_BENCHMARK_DOMAIN }>) {
+    fn calculate_subnet_weights(x: Linear<0, { T::MaxPhysicalSubnetsUpperBound::get() }>) {
         // Activate subnets
         let end = MinSubnetNodes::<T>::get();
         NewRegistrationCostMultiplier::<T>::set(1000000000000000000);
@@ -11181,31 +12867,20 @@ mod benchmarks {
             let subnet_id = SubnetName::<T>::get::<Vec<u8>>(path.clone().into()).unwrap();
 
             effective_subnet_weights.insert(subnet_id, 500000000000000000);
-            let magnitude = (s as i128 + 1).saturating_mul(1_000_000);
-            SubnetNetFlow::<T>::insert(subnet_id, if s % 2 == 0 { -magnitude } else { magnitude });
-            SubnetNetFlowSmoothedWeight::<T>::insert(
-                subnet_id,
-                Network::<T>::percentage_factor_as_u128()
-                    .saturating_div(s as u128 + 2)
-                    .max(1),
-            );
+            // Include single-epoch completion and skipped-epoch flow decay.
+            seed_subnet_net_flow_checkpoint::<T>(subnet_id, 1 + s % 2);
             SubnetElectedValidator::<T>::insert(
                 subnet_id,
                 epoch.saturating_sub(1),
                 ElectedConsensusRound {
                     validator_subnet_node_id: 1,
                     validator_id: SubnetNodeValidatorId::<T>::get(subnet_id, 1).unwrap_or_default(),
-                    emergency: None,
                     eligible_subnet_node_ids: (1..=max_historical_nodes).collect(),
                     eligible_validator_identity_ids: (1..=max_historical_nodes)
                         .map(|node_id| (node_id, node_id))
                         .collect(),
                     validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-                    validator_delegate_stake_balance: 0,
-                    policy: Network::<T>::consensus_policy_snapshot(
-                        subnet_id,
-                        epoch.saturating_sub(1),
-                    ),
+                    policy: Network::<T>::consensus_policy_snapshot(subnet_id),
                 },
             );
         }

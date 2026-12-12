@@ -1,2 +1,5 @@
 target/
+/eth-rpc-data/
 /docs/**/*.tex
+/testnet-helpers
+/validator/

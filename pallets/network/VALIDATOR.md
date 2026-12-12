@@ -57,8 +57,12 @@ record remain intact so finalized history stays immutable and residual principal
 ### Subnet Node Ownership
 
 Validators register and own subnet nodes. When a validator registers a subnet node, that node is
-linked to the validator ID and can then progress through the `Registered`, `Idle`, `Included`, and
-`Validator` classifications according to subnet rules.
+linked to the validator ID and progresses through `Queued`, `Probation`, and `Active`. Bootstrap
+registrations while the subnet is Registered enter Active directly. Queue admission starts
+Probation; ordinary accepted nonzero-total-score rounds with distinct-identity supermajority
+advance its progress when the node appears in the score vector, or reset it when omitted.
+Promotion requires `ProbationRounds` qualifying inclusions (default 2) plus full reputation.
+Other rounds freeze progress; a zero individual score still counts when the round total is nonzero.
 
 The validator coldkey controls the node's administrative settings. This includes node networking information, node-specific identifiers, node stake, node hotkeys, and removal of the node when removal is allowed.
 
@@ -66,7 +70,7 @@ Subnet owners may restrict early registration through initial validator rules wh
 
 ### Subnet Node Consensus
 
-Validator-owned subnet nodes can participate in subnet consensus once they reach the validator class. A subnet node may be elected to propose consensus data for an epoch, and eligible subnet nodes in the validator class can attest to that proposal.
+Validator-owned subnet nodes can participate in subnet consensus once they reach the Active classification. A subnet node may be elected to propose consensus data for an epoch, and eligible subnet nodes in the Active classification can attest to that proposal.
 
 Consensus submissions contain the elected subnet node's view of subnet node scores and may include queue decisions, such as prioritizing or removing queued nodes when the subnet rules allow it. Attestations from other eligible subnet nodes signal agreement with the submitted data.
 
@@ -86,21 +90,21 @@ ratio reaches the round's snapshotted supermajority threshold, currently 87.5%; 
 Only an identity-verified accepted proposal can apply proposal-derived reputation-score and
 classification changes. This includes node `included_increase`, `absent_decrease`,
 `below_min_weight_decrease`, and `non_attestor_decrease`; the subnet-reputation increase; and
-Included-to-Validator consecutive progression or reset based on score-vector presence. Identity
+Probation-to-Active consecutive progression or reset based on score-vector presence. Identity
 deduplication controls the gate, but responsibility remains node-level. An omitted sibling can
-receive `absent_decrease`, while a low-scored or non-attesting Validator-class sibling can receive
+receive `absent_decrease`, while a low-scored or non-attesting Active-class sibling can receive
 its corresponding consequence even if another node owned by the same validator attested. The
 subnet-reputation increase is scaled by identity support; node factors are not increased for
 support above the gate.
 
 An allocated accepted proposal below the identity-verification gate can still distribute rewards.
-Its score vector is simply neutral for reputation scores and Included-to-Validator classification.
+Its score vector is simply neutral for reputation scores and Probation-to-Active classification.
 Queue decisions use their separate stake-weighted supermajority check during settlement.
-Idle-to-Included time progression, minimum-reputation removal, and other objective lifecycle
-processing are unchanged. Accepted zero-score proposals retain their early-return behavior,
-including skipping the per-node distribution loop. In an emergency round, only the snapshotted
-emergency identities establish the identity gate, non-attestor accountability is limited to
-emergency validators, and ordinary classification progression remains disabled.
+Queue admission, minimum-reputation removal, and other objective lifecycle
+processing do not depend on that identity gate. Accepted zero-score proposals retain their early-return behavior,
+including skipping the per-node distribution loop. Probation never earns node rewards
+or the associated validator-pool/delegate-account allocations, including
+after promotion during settlement. The round's proposal-time classification governs its rewards.
 
 Queue decisions use a separate stake-weighted supermajority check. Reaching the identity
 supermajority for reputation scores does not by itself authorize queue prioritization or removal.
@@ -120,9 +124,9 @@ attesting nodes are processed. The elected proposer first receives its proposer-
 then, because submitting creates its automatic attestation, receives the supporter decrease
 against its remaining reputation. Minimum-reputation removal is evaluated after both. The
 supporter penalty affects node reputation only; attestors are not economically slashed for
-attesting, while proposer direct-node-stake and delegate-pool slashing remain specific to the
-elected proposer. When an allocated missing-proposal round reaches settlement, it has no attestors
-to penalize and follows the separate absence and proposer-economic-penalty path. Specifically, it
+attesting. Economic slashing applies only to the elected subnet node's direct stake. When an
+allocated missing-proposal round reaches settlement, it has no attestors to penalize and follows
+the separate absence and proposer-economic-penalty path. Specifically, it
 applies the objective proposer-node and subnet absence factors exactly once and does not apply the
 submitted-proposal strong-rejection reputation decreases.
 
@@ -157,29 +161,11 @@ Delegators receive shares in the validator's delegated stake pool. Those shares 
 
 Validator delegate stake can influence the consensus weight of the validator's owned subnet nodes. The validator can control how that delegated stake weight is distributed across its nodes.
 
-#### Delegate Stake Slashing Risk
-
-The validator identity's entire delegate pool can be exposed when one of its elected subnet nodes
-submits a proposal that receives stake-weighted attestation below the network's strong-rejection
-threshold, or fails to submit a proposal. This exposure is identity-wide: it is not limited to the
-delegate weight allocated to the elected node.
-
-The penalty reduces the pool balance while leaving all delegator shares unchanged. Losses are
-therefore shared proportionally through a lower share redemption value. Liability is calculated
-from the pool balance and slashing configuration snapshotted when the node is elected, and is also
-capped by the pool's current balance and the configured absolute maximum.
-
-The delegate-pool penalty launches disabled: its base percentage and maximum slash amount both
-default to zero. The strong-rejection threshold defaults to one-third. A supermajority collective
-may later update the threshold, base percentage, and maximum amount atomically, including enabling
-or disabling the economic tier. Delegators should inspect the current on-chain configuration and
-remember that an already elected round keeps its snapshot even if governance changes the live
-settings afterward.
-
-For an enabled elected round, outgoing unstaking and swaps from the pool are temporarily locked
-until its next settlement slot. Incoming stake and share transfers remain permitted, and
-overlapping elections can extend the lock. This prevents pool value that was present at election
-from exiting before the corresponding consensus result is settled.
+A validator identity's delegate pool is not slashed for its nodes' consensus failures. Economic
+penalties apply only to the responsible subnet node's direct stake. Elections do not create
+consensus slash locks on validator delegate pools; their deposits, withdrawals, transfers, and
+swaps remain subject to the ordinary staking rules. Voting weights are frozen at election, so
+later pool changes affect future rounds.
 
 ### Delegate Reward Rate
 

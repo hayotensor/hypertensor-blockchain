@@ -3,11 +3,85 @@
 This is the clean, typed network RPC contract. It intentionally has no legacy aliases and does not
 return SCALE-encoded response blobs.
 
+Validator identity metadata is stored in `Network.ValidatorMetadata(validatorId)`, separately
+from the operational `Network.ValidatorsData(validatorId)` record. Validator RPC responses
+continue to include the optional `identity` field by combining these records. A missing metadata
+entry means `identity: null`; an explicitly stored identity with all fields absent remains an
+identity object. Clients querying storage directly must use the separate map. This is the
+prelaunch storage layout; no migration or fallback to the previous embedded identity is provided.
+
+Live node networking and descriptive fields are stored in
+`Network.SubnetNodeMetadata(subnetId, subnetNodeId)`. Its `NodeMetadata` value contains
+`peer_info`, `bootnode_peer_info`, `client_peer_info`, `unique`, and `non_unique`, with the same
+field limits as the registration and update calls. A missing entry means all five fields are
+absent. An explicitly present empty byte vector remains distinct from an absent field.
+
+The raw `SubnetNodesData` and `QueuedSubnetNodesData` values now contain only `id`,
+`validator_id`, and `classification`, in that order. `SubnetNodeQueue` is an ordered vector of
+the same compact records. The metadata map uses `Identity` for both `u32` keys and `OptionQuery`.
+One entry survives the transition from Queued to Probation to Active; quarantine retains it.
+Individual-node removal defers its deletion in `NodeMetadataCleanupQueue`. Whole-subnet removal
+immediately deletes `SubnetsData` and schedules all remaining operational and metadata records in
+`RemovedSubnetCleanupQueue`. RPCs hide removed-subnet nodes immediately, even before idle cleanup.
+Direct storage clients must verify the parent `SubnetsData` entry and join metadata with an existing
+operational node record. Residual node records alone do not establish live membership. The retained
+node-to-validator ownership and stake records continue to support withdrawals.
+
+Node metadata remains available in RPC and contract responses. `SubnetNodeRegistered`
+reports `subnet_id`, `subnet_node_id`, `validator_id`, `coldkey`, the optional `hotkey`
+override, initial `stake`, and actual `burn_amount`. Query the node's metadata at the
+registration block for its networking and descriptive fields.
+Historical `ConsensusSubnetNode` snapshots retain proposal-time classification.
+All classifications use the three-state schema below, with no migration or fallback reader.
+
+Node `classification.nodeClass` is `queued`, `probation`, or `active`; SCALE and contract
+codes are 0, 1, and 2 respectively. Subnet lifecycle states are `registered` and `active` (codes 0 and 1). Node information
+exposes `probationProgress`; subnet configuration exposes the configured `probationRounds`;
+consensus policy exposes its snapshotted `probationRounds`.
+Probation progress counts consecutive qualifying inclusions, not elapsed epochs. It
+advances only on ordinary accepted nonzero-total-score rounds with identity supermajority;
+endorsed omission resets it. Other non-qualifying rounds leave it unchanged.
+A zero-score entry still counts in a nonzero-total-score round. Promotion additionally
+requires full reputation. Probation nodes earn no node-related rewards and cannot vote.
+
+For `queued` nodes, `classification.startEpoch` is a logical queue epoch, not an ordinary
+subnet epoch. At the same queried block, freeze the block number at `NetworkPauseStartBlock`
+if present, subtract `TotalNetworkPausedBlocks`, then apply the subnet slot offset and epoch
+length. Paused blocks contribute no queue age. Admission maturity and removal immunity are
+evaluated at subnet-slot boundaries, not at later proposal blocks within the round.
+Admission replaces this timestamp with the ordinary subnet epoch for `probation`/`active`.
+The cumulative pause counter includes only actual paused blocks, excluding registration's
+extra grace epoch; historical reads must use the counter and marker at the requested block.
+
+`totalAdmittedNodes` counts Probation and Active nodes occupying subnet capacity.
+`totalElectableNodes` is the separate physical election-candidate count; eligibility resolution
+excludes pending removals. Bootnode results expose `admittedNodes`, and historical proposal
+results expose `admittedSubnetNodeIds`, both covering Probation and Active nodes.
+Storage uses `TotalAdmittedSubnetNodes`, `TotalAdmittedNodes`, `SubnetNodeProbationProgress`,
+and `ProbationRounds`. Quarantine uses
+`PendingAdmittedNodeRemovals` and `PendingQueuedNodeRemovals`. Admission emits
+`SubnetNodeAdmitted`; promotion emits `SubnetNodePromoted`.
+
+Owner consensus settings in subnet information report the current configuration. Each election
+captures those settings for its new round; read `network_getConsensusRound` for the policy governing
+an already elected round. Reputation factors, reputation thresholds, probation rounds, queue
+immunity, delegate reward percentage, node-count decay, and stake-weight power have no pending RPC
+fields. Registration queue duration still exposes `pendingSubnetNodeQueueEpochs`, and ownership
+transfer still exposes `pendingOwner`.
+
+`Network.SubnetConsensusSubmission(subnetId, subnetEpoch)` stores `weight_sum: u128`
+and `eligible_validator_identity_count: u32` at the end of its `ConsensusData`. The runtime computes these immutable summaries
+from the validated proposal scores and the final eligible-identity map after quarantine
+filtering. Attestations change only votes; settlement reuses the summaries while computing
+actual participation and checking live payment/removal state. Direct storage readers must
+use the current runtime metadata; RPC response types and Solidity interfaces define the public fields.
+This prelaunch layout has no migration, legacy reader, or malformed-storage repair fallback.
+
 ## Wire conventions
 
 - `u128` values (balances, shares, fixed-point percentages, weights, and reputation) are decimal
   JSON strings, for example `"1000000000000000000"`.
-- Arbitrary byte fields are lowercase, `0x`-prefixed hex strings. `AccountId20` and `H256` values
+- Arbitrary byte fields are lowercase, `0x`-prefixed hex strings. `H256` values
   use their standard `0x`-prefixed JSON forms.
 - Enums and object fields use `camelCase`.
 - Optional entity and historical-round lookups return `null` when the requested record does not
@@ -33,9 +107,9 @@ Validator-wide node, stake, and allocation collections are protocol-bounded to a
 per validator identity, while their JSON responses remain paged to at most 100 entries.
 
 Subnet lists contain only the live protocol-bounded subnet set. `network_getSubnetNodes` contains
-only active nodes and excludes the registration queue; the runtime ceiling is 512 active nodes per
+only admitted Probation and Active nodes and excludes the registration queue; the runtime ceiling is 512 admitted nodes per
 subnet. `network_getBootnodes` is unpaged and returns two separately bounded arrays: up to 256
-official subnet bootnodes and bootnode endpoints advertised by up to 512 active subnet nodes.
+official subnet bootnodes and bootnode endpoints advertised by up to 512 admitted subnet nodes.
 Overwatch membership is capped at 64. `network_getSubnetInfo` deliberately omits the registration
 validator whitelist and registration tracking maps.
 
@@ -44,9 +118,9 @@ validator whitelist and registration tracking maps.
 The API intentionally has no methods that enumerate all validator identities, account subnet/node/
 validator delegation positions, or Overwatch commit/reveal history. Those collections can grow with
 user activity or historical churn and must be queried through archive-node storage or an external
-indexer. The API also omits registered-node queues, even though each subnet queue is bounded by its
+indexer. The API also omits registration queues, even though each subnet queue is bounded by its
 `MaxRegisteredNodes` setting and the runtime's corresponding upper bound. Point lookups such as
-validator and active or registered subnet-node information remain available.
+validator and admitted or queued subnet-node information remain available.
 
 ## Methods
 
@@ -55,8 +129,8 @@ validator and active or registered subnet-node information remain available.
 | `network_getSubnetInfo` | `subnetId` | Subnet details or `null` |
 | `network_getSubnets` | `page` | Page of subnets |
 | `network_getSubnetNodeInfo` | `subnetId`, `subnetNodeId` | Node details or `null` |
-| `network_getSubnetNodes` | `subnetId`, `page` | Page of active subnet nodes (maximum 512) |
-| `network_getBootnodes` | `subnetId` | Official and active-node bootnodes or `null` |
+| `network_getSubnetNodes` | `subnetId`, `page` | Page of admitted subnet nodes (maximum 512) |
+| `network_getBootnodes` | `subnetId` | Official and admitted-node bootnodes or `null` |
 | `network_getValidatorInfo` | `validatorId` | Validator identity/economic summary or `null` |
 | `network_getValidatorByColdkey` | `coldkey` | Validator summary or `null` |
 | `network_getValidatorByHotkey` | `hotkey` | Validator summary or `null` |
@@ -65,7 +139,7 @@ validator and active or registered subnet-node information remain available.
 | `network_getValidatorNodeAllocations` | `validatorId`, `page` | Page of validator-delegate-pool node allocations |
 | `network_getConsensusRound` | `subnetId`, `subnetEpoch` | Election/policy snapshot and current proposal state, or `null` |
 | `network_getSubnetValidatorNodes` | `subnetId`, `page` | Current effective validator-node page |
-| `network_getSubnetEpochStatus` | `subnetId` | Current phase, timing, election, proposal, and validator-set status |
+| `network_getSubnetEpochStatus` | `subnetId` | Current phase, timing, election, and proposal status |
 | `network_getOverwatchNodeInfo` | `overwatchNodeId` | Active Overwatch member details or `null` |
 | `network_getOverwatchNodes` | `page` | Page of active Overwatch members |
 | `network_getEffectiveOverwatchSignalMeta` | none | Latest effective signal source epoch, revision, and validity |
@@ -78,15 +152,36 @@ signal or no raw entry exists. Historical epoch weights remain available through
 and are not rewritten when active membership changes.
 
 `network_getSubnetValidatorNodes` means the current effective candidate set, not nodes that have
-attested. A pending or expired emergency set does not replace the regular set. An active emergency
-set includes only members that remain validator-class nodes. Actual proposal-time eligibility and
-attestations are exposed by `network_getConsensusRound`.
+attested. It includes eligible Active-class nodes and excludes pending removals. Actual
+proposal-time eligibility and attestations are exposed by `network_getConsensusRound`.
 
-The consensus-round result preserves the elected node and validator identity, election source,
+The consensus-round result preserves the elected node and validator identity,
 complete candidate snapshot, delegate balance, and policy at election. Once submitted, the
 proposal-time eligible-attestor snapshot is also fixed, but the recorded attestation entries can
 accumulate while that round remains open. After the round closes, the result is historical. It does
 not reconstruct old rounds from current node metadata.
+
+Attestor weights are computed and stored at election, before the assigned-slot block's
+extrinsics. Proposal `eligibleAttestors[].weight` reports those frozen values even if delegation
+or allocation changes before submission. Proposal-time quarantine removes nodes from the
+eligible-attestor list and effective quorum denominator, while retaining their entries in the
+election's storage snapshot. Later quarantine does not rewrite proposal eligibility. An elected
+round with a missing or inconsistent weight snapshot returns `InconsistentState`, including
+before proposal submission.
+
+Global `Network.unpause` cancels all unsettled rounds from before or in its block.
+`network_getSubnetEpochStatus` hides the cancelled election/proposal and reports
+`withinProposalAttestationWindow: false` until the next local round; it also hides
+work while `NetworkPaused` is true. `network_getConsensusRound` retains historical
+elections and proposals. Its `Elected`/`Proposed` status describes the recorded
+submission stage, not a payout outcome; `ConsensusRoundCancelled` events identify
+cancelled settlement. New elections resume at each eligible subnet's next slot.
+
+For pending subnets, `registrationEpoch` is a logical timing anchor. Global resume shifts it
+by `resume_epoch - pause_epoch + 1`, including an extra epoch for partial-epoch time even on
+a same-block pause/unpause. This shifts the minimum activation time and both registration/enactment
+deadlines and can restore a recently expired window. Re-read it after resume before calculating
+deadlines. Unpause while already running adds no extension.
 
 ## Errors
 
@@ -97,3 +192,5 @@ not reconstruct old rounds from current node metadata.
 | `-32010` | Network domain error, such as a missing parent entity or inconsistent state |
 
 Domain errors include a typed JSON value in the error `data` field.
+
+Accounts use the SDK `AccountId32` type and serialize as SS58 strings.

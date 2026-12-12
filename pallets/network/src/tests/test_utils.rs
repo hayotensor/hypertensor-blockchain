@@ -4,41 +4,40 @@ pub use crate::NetworkBytes;
 use crate::{
     multiaddr::*, AccountSubnetDelegateStakeShares, ActiveOverwatchEpochLengthMultiplier,
     AttestEntry, BootnodePeerIdSubnetNodeId, ClientPeerIdSubnetNodeId, ColdkeyValidatorId,
-    ConsensusData, CurrentOverwatchEpoch, DelegateAccount, EmergencySubnetNodeElectionData,
-    HotkeyValidatorId, InitialValidatorData, MaxMaxRegisteredNodes, MaxOverwatchNodes,
-    MaxSubnetNodes, MaxSubnets, MinSubnetMinStake, MinSubnetNodes, MinSubnetRegistrationEpochs,
-    MultiaddrSubnetNodeId, NetworkMaxStakeBalance, NodeSubnetStake, OverwatchCommitCutoffPercent,
-    OverwatchEpochLengthMultiplier, OverwatchEpochSettlementSnapshot,
-    OverwatchEpochSettlementSnapshots, OverwatchEpochStartBlock, OverwatchMinStakeBalance,
-    OverwatchNodeIdHotkey, OverwatchNodeSettlementSnapshot, OverwatchNodeStakeBalance,
-    OverwatchNodeValidatorId, OverwatchNodes, OverwatchReveals, OverwatchStakeWeightFactor,
-    OverwatchValidatorWhitelist, PeerIdSubnetNodeId, PeerInfo, PendingOverwatchSettlement,
-    PendingOverwatchSettlementData, RegisteredSubnetNodesData, RegistrationSubnetData,
-    StakeCooldownEpochs, StakeUnbondingLedger, SubnetConsensusSubmission, SubnetData,
-    SubnetElectedValidator, SubnetIdFriendlyUid, SubnetMaxStakeBalance, SubnetMinStakeBalance,
-    SubnetName, SubnetNode, SubnetNodeClass, SubnetNodeClassification, SubnetNodeConsensusData,
-    SubnetNodeElectionSlots, SubnetNodeIdHotkey, SubnetNodeQueue, SubnetNodeReputation,
-    SubnetNodeValidatorId, SubnetNodesData, SubnetOwner, SubnetPauseCooldownEpochs,
-    SubnetPauseData, SubnetRegistrationEpoch, SubnetRegistrationEpochs, SubnetReputation,
-    SubnetSlot, SubnetState, SubnetsData, TotalActiveNodes, TotalActiveSubnetNodes,
-    TotalActiveSubnets, TotalNodes, TotalOverwatchNodeStakeBalance, TotalOverwatchNodeUids,
-    TotalOverwatchNodes, TotalStake, TotalSubnetDelegateStakeBalance, TotalSubnetNodeUids,
-    TotalSubnetNodes, TotalSubnetStake, TotalSubnetUids, TotalValidatorDelegateStakeBalance,
-    TotalValidatorNodes, UniqueParamSubnetNodeId, ValidatorColdkey, ValidatorColdkeyHotkey,
-    ValidatorData, ValidatorDelegateStakeBalance, ValidatorIdHotkey, ValidatorOverwatchNodeId,
+    ConsensusData, CurrentOverwatchEpoch, DelegateAccount, HotkeyValidatorId, InitialValidatorData,
+    MaxMaxRegisteredNodes, MaxOverwatchNodes, MaxSubnetNodes, MaxSubnets, MinSubnetMinStake,
+    MinSubnetNodes, MinSubnetRegistrationEpochs, MultiaddrSubnetNodeId, NetworkMaxStakeBalance,
+    NodeSubnetStake, OverwatchCommitCutoffPercent, OverwatchEpochLengthMultiplier,
+    OverwatchEpochSnapshot, OverwatchEpochSnapshots, OverwatchEpochStartBlock,
+    OverwatchMinStakeBalance, OverwatchNodeIdHotkey, OverwatchNodeStakeBalance,
+    OverwatchNodeStakeSnapshot, OverwatchNodeValidatorId, OverwatchNodes, OverwatchReveals,
+    OverwatchStakeWeightFactor, OverwatchValidatorWhitelist, PeerIdSubnetNodeId, PeerInfo,
+    PendingOverwatchSettlement, PendingOverwatchSettlementData, QueuedSubnetNodesData,
+    RegistrationSubnetData, StakeCooldownEpochs, StakeUnbondingLedger, SubnetConsensusSubmission,
+    SubnetData, SubnetElectedValidator, SubnetIdFriendlyUid, SubnetMaxStakeBalance,
+    SubnetMinStakeBalance, SubnetName, SubnetNode, SubnetNodeClass, SubnetNodeClassification,
+    SubnetNodeConsensusData, SubnetNodeElectionSlots, SubnetNodeIdHotkey, SubnetNodeQueue,
+    SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData, SubnetOwner,
+    SubnetRegistrationEpoch, SubnetRegistrationEpochs, SubnetReputation, SubnetSlot, SubnetState,
+    SubnetsData, TotalActiveSubnets, TotalAdmittedNodes, TotalAdmittedSubnetNodes, TotalNodes,
+    TotalOverwatchNodeStakeBalance, TotalOverwatchNodeUids, TotalOverwatchNodes, TotalStake,
+    TotalSubnetDelegateStakeBalance, TotalSubnetNodeUids, TotalSubnetNodes, TotalSubnetStake,
+    TotalSubnetUids, TotalValidatorDelegateStakeBalance, TotalValidatorNodes,
+    UniqueParamSubnetNodeId, ValidatorColdkey, ValidatorColdkeyHotkey, ValidatorData,
+    ValidatorDelegateStakeBalance, ValidatorIdHotkey, ValidatorOverwatchNodeId,
     ValidatorSubnetNodes, ValidatorsData,
 };
-use fp_account::AccountId20;
+use crate::{NodeMetadata, SubnetNodeMetadata};
 use frame_support::assert_ok;
 use frame_support::storage::bounded_vec::BoundedVec;
 use frame_support::traits::{Currency, ExistenceRequirement, Hooks};
 use frame_support::weights::WeightMeter;
 use frame_support::BoundedBTreeMap;
-use sp_core::keccak_256;
 use sp_core::OpaquePeerId as PeerId;
-use sp_core::H160;
 use sp_io::hashing::blake2_128;
+use sp_io::hashing::keccak_256;
 use sp_runtime::traits::Hash;
+use sp_runtime::AccountId32;
 use sp_std::collections::btree_map::BTreeMap;
 use sp_std::collections::btree_set::BTreeSet;
 
@@ -48,33 +47,38 @@ pub const DEFAULT_SCORE: u128 = PERCENTAGE_FACTOR / 2;
 // pub const MAX_SUBNET_NODES: u32 = 254;
 pub const DEFAULT_REGISTRATION_BLOCKS: u32 = 130_000;
 
+/// Fund fixture registration separately from the balances reserved for later operations.
+pub fn fund_validator_registration(coldkey: &AccountId) {
+    let fee = TestEconomics::get().validator_registration_burn;
+    let keep_alive = EXISTENTIAL_DEPOSIT.saturating_sub(Balances::free_balance(coldkey));
+    let _ = Balances::deposit_creating(coldkey, fee.checked_add(keep_alive).unwrap());
+}
+
 pub fn get_elected_subnet_node_id(subnet_id: u32, subnet_epoch: u32) -> Option<u32> {
     SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch)
         .map(|round| round.validator_subnet_node_id)
 }
 
 pub fn insert_elected_subnet_node(subnet_id: u32, subnet_epoch: u32, subnet_node_id: u32) {
-    let validator_delegate_stake_balance =
-        SubnetNodeValidatorId::<Test>::get(subnet_id, subnet_node_id)
-            .map(ValidatorDelegateStakeBalance::<Test>::get)
-            .unwrap_or_default();
     let validator_id =
         SubnetNodeValidatorId::<Test>::get(subnet_id, subnet_node_id).unwrap_or_default();
 
-    SubnetElectedValidator::<Test>::insert(
+    let round = crate::ElectedConsensusRound {
+        validator_subnet_node_id: subnet_node_id,
+        validator_id,
+
+        eligible_subnet_node_ids: vec![subnet_node_id],
+        eligible_validator_identity_ids: BTreeMap::from([(subnet_node_id, validator_id)]),
+        validator_node_stake_balance: NodeSubnetStake::<Test>::get(subnet_node_id, subnet_id),
+        policy: Network::consensus_policy_snapshot(subnet_id),
+    };
+    let weights = Network::snapshot_consensus_attestor_weights(
         subnet_id,
-        subnet_epoch,
-        crate::ElectedConsensusRound {
-            validator_subnet_node_id: subnet_node_id,
-            validator_id,
-            emergency: None,
-            eligible_subnet_node_ids: vec![subnet_node_id],
-            eligible_validator_identity_ids: BTreeMap::from([(subnet_node_id, validator_id)]),
-            validator_node_stake_balance: NodeSubnetStake::<Test>::get(subnet_node_id, subnet_id),
-            policy: Network::consensus_policy_snapshot(subnet_id, subnet_epoch),
-            validator_delegate_stake_balance,
-        },
+        &round.policy,
+        &round.eligible_validator_identity_ids,
     );
+    crate::SubnetConsensusAttestorWeights::<Test>::insert(subnet_id, subnet_epoch, weights);
+    SubnetElectedValidator::<Test>::insert(subnet_id, subnet_epoch, round);
 }
 pub const DEFAULT_DELEGATE_REWARD_RATE: u128 = PERCENTAGE_FACTOR / 10; // 10%
 pub const ALICE_EXPECTED_BALANCE: u128 = 1000000000000000000000000; // 1,000,000
@@ -102,9 +106,9 @@ pub fn seed_equal_validator_delegate_stake_for_subnet(subnet_id: u32) {
         }
     }
 
-    // Consensus fixtures that seed electable validator stake are preparing to elect or submit.
-    // Real hooks cannot elect before this local marker, so move only preparing fixtures to their
-    // first live assigned slot. Calls made during an already-live round do not move the block.
+    // Real hooks cannot elect before this local marker, so move preparing fixtures to their
+    // first live assigned slot. This seeds balances only: it never refreshes an elected round's
+    // immutable voting weights, and calls during an already-live round do not move the block.
     if let Some(consensus_eligible_from_subnet_epoch) = SubnetsData::<Test>::get(subnet_id)
         .and_then(|subnet| subnet.consensus_eligible_from_subnet_epoch)
     {
@@ -118,7 +122,7 @@ pub fn seed_equal_validator_delegate_stake_for_subnet(subnet_id: u32) {
 
 pub fn account(id: u32) -> AccountIdOf<Test> {
     let hash = keccak_256(&id.to_le_bytes());
-    AccountId20::from(H160::from_slice(&hash[0..20]))
+    AccountId32::from(hash)
 }
 
 pub fn get_alice() -> AccountIdOf<Test> {
@@ -211,8 +215,21 @@ pub fn get_min_overwatch_stake_balance() -> u128 {
     OverwatchMinStakeBalance::<Test>::get()
 }
 
-pub fn make_commit(weight: u128, salt: Vec<u8>) -> sp_core::H256 {
-    Hashing::hash_of(&(weight, salt))
+pub fn make_commit(
+    node_id: u32,
+    subnet_id: u32,
+    epoch: u32,
+    weight: u128,
+    salt: Vec<u8>,
+) -> sp_core::H256 {
+    Hashing::hash_of(&(
+        b"overwatch/subnet-weight/v1",
+        node_id,
+        subnet_id,
+        epoch,
+        weight,
+        salt,
+    ))
 }
 
 pub fn get_subnet_id_key_offset(active_subnets: u32) -> u32 {
@@ -246,8 +263,7 @@ pub fn get_multiaddr(
     encode_varint(peer.0.len() as u64, &mut bytes);
     bytes.extend_from_slice(&peer.0);
 
-    let ma = Multiaddr::verify(&bytes).unwrap();
-    let segs = ma.to_vec().unwrap();
+    crate::multiaddr::verify(&bytes).unwrap();
 
     Some(bytes.try_into().expect("bootnode too long"))
 }
@@ -260,7 +276,7 @@ pub fn build_activated_subnet(
     amount: u128,
 ) {
     let alice = account(0);
-    if Balances::free_balance(alice) == 0 {
+    if Balances::free_balance(&alice) == 0 {
         let _ = Balances::deposit_creating(&alice.clone(), ALICE_EXPECTED_BALANCE);
     }
 
@@ -355,6 +371,7 @@ pub fn build_activated_subnet(
             );
             let v_reward_rate = test_percent(1, 20); // 5%
 
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey.clone(),
@@ -416,15 +433,21 @@ pub fn build_activated_subnet(
 
         // Is activated, registered element is removed
         assert_eq!(
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
+            QueuedSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
             Err(())
         );
 
         let subnet_node_data = SubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id).unwrap();
+        let subnet_node_data_metadata =
+            crate::SubnetNodeMetadata::<Test>::get(subnet_id, subnet_node_id).unwrap_or_default();
         assert_eq!(subnet_node_data.validator_id, validator_id);
 
         assert_eq!(
-            subnet_node_data.peer_info.as_ref().unwrap().peer_id,
+            subnet_node_data_metadata
+                .peer_info
+                .as_ref()
+                .unwrap()
+                .peer_id,
             peer_id.clone()
         );
 
@@ -434,7 +457,7 @@ pub fn build_activated_subnet(
         );
         assert_eq!(multiaddr_subnet_node_id, subnet_node_id);
         assert_eq!(
-            subnet_node_data.peer_info,
+            subnet_node_data_metadata.peer_info,
             Some(PeerInfo::<Test> {
                 peer_id: peer_id.clone(),
                 multiaddr: get_multiaddr(Some(subnet_id), Some(_n), None),
@@ -447,7 +470,7 @@ pub fn build_activated_subnet(
         );
         assert_eq!(bootnode_multiaddr_subnet_node_id, subnet_node_id);
         assert_eq!(
-            subnet_node_data.bootnode_peer_info,
+            subnet_node_data_metadata.bootnode_peer_info,
             Some(PeerInfo::<Test> {
                 peer_id: bootnode_peer_id.clone(),
                 multiaddr: get_multiaddr(Some(subnet_id), Some(_n), Some(1)),
@@ -460,19 +483,19 @@ pub fn build_activated_subnet(
         );
         assert_eq!(client_multiaddr_subnet_node_id, subnet_node_id);
         assert_eq!(
-            subnet_node_data.client_peer_info,
+            subnet_node_data_metadata.client_peer_info,
             Some(PeerInfo::<Test> {
                 peer_id: client_peer_id.clone(),
                 multiaddr: get_multiaddr(Some(subnet_id), Some(_n), Some(2)),
             })
         );
 
-        // --- Is ``Validator`` if registered before subnet activation
+        // --- Bootstrap nodes are Active before subnet activation
         assert_eq!(
             subnet_node_data.classification.node_class,
-            SubnetNodeClass::Validator
+            SubnetNodeClass::Active
         );
-        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Validator, subnet_epoch));
+        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Active, subnet_epoch));
 
         let subnet_node_account = PeerIdSubnetNodeId::<Test>::get(subnet_id, peer_id.clone());
         assert_eq!(subnet_node_account, subnet_node_id);
@@ -495,7 +518,7 @@ pub fn build_activated_subnet(
             .contains(&subnet_node_id))
     }
 
-    let total_nodes = TotalActiveSubnetNodes::<Test>::get(subnet_id);
+    let total_nodes = TotalAdmittedSubnetNodes::<Test>::get(subnet_id);
     assert_eq!(total_nodes, initial_end.saturating_sub(start));
 
     let slot_list = SubnetNodeElectionSlots::<Test>::get(subnet_id);
@@ -508,8 +531,8 @@ pub fn build_activated_subnet(
     assert_eq!(total_subnet_stake, amount_staked);
 
     let delegate_staker_account = 1;
-    // Add 100e18 to account for block increase on activation
-    let mut min_subnet_delegate_stake = Network::get_min_subnet_delegate_stake_balance(subnet_id);
+    // Fund above the configured base for the fixture
+    let mut min_subnet_delegate_stake = crate::MinSubnetDelegateStakeBalance::<Test>::get();
     min_subnet_delegate_stake = min_subnet_delegate_stake
         + Network::percent_mul(min_subnet_delegate_stake, 10000000000000000);
 
@@ -575,6 +598,7 @@ pub fn build_activated_subnet(
                 max_subnets,
                 expected_validator_id,
             );
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey,
@@ -640,9 +664,9 @@ pub fn build_activated_subnet(
 
         let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
         assert_eq!(subnet_node_id, node_index);
-        let queued_node = RegisteredSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
+        let queued_node = QueuedSubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
         let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        assert!(Network::do_activate_subnet_node(
+        assert!(Network::do_admit_subnet_node(
             &mut WeightMeter::new(),
             subnet_id,
             SubnetState::Active,
@@ -653,20 +677,16 @@ pub fn build_activated_subnet(
         SubnetNodeQueue::<Test>::mutate(subnet_id, |queue| {
             queue.retain(|node| node.id != subnet_node_id)
         });
-        assert!(Network::graduate_class(
+        assert!(Network::promote_probation_node_to_active(
             subnet_id,
             subnet_node_id,
             current_subnet_epoch,
-        ));
-        assert!(Network::graduate_to_validator_class(
-            subnet_id,
-            subnet_node_id,
-            current_subnet_epoch,
+            &Default::default(),
         ));
     }
 
     assert_eq!(
-        TotalActiveSubnetNodes::<Test>::get(subnet_id),
+        TotalAdmittedSubnetNodes::<Test>::get(subnet_id),
         end.saturating_sub(start)
     );
     assert_eq!(
@@ -686,7 +706,7 @@ pub fn build_activated_subnet_new_excess_subnets(
     excess: u32,
 ) {
     let alice = account(0);
-    if Balances::free_balance(alice) == 0 {
+    if Balances::free_balance(&alice) == 0 {
         let _ = Balances::deposit_creating(&alice.clone(), ALICE_EXPECTED_BALANCE);
     }
 
@@ -772,6 +792,7 @@ pub fn build_activated_subnet_new_excess_subnets(
             );
             let v_reward_rate = test_percent(1, 20); // 5%
 
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey.clone(),
@@ -828,24 +849,30 @@ pub fn build_activated_subnet_new_excess_subnets(
 
         // Is activated, registered element is removed
         assert_eq!(
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
+            QueuedSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
             Err(())
         );
 
         let subnet_node_data = SubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id).unwrap();
+        let subnet_node_data_metadata =
+            crate::SubnetNodeMetadata::<Test>::get(subnet_id, subnet_node_id).unwrap_or_default();
         assert_eq!(subnet_node_data.validator_id, validator_id);
 
         assert_eq!(
-            subnet_node_data.peer_info.as_ref().unwrap().peer_id,
+            subnet_node_data_metadata
+                .peer_info
+                .as_ref()
+                .unwrap()
+                .peer_id,
             peer_id.clone()
         );
 
-        // --- Is ``Validator`` if registered before subnet activation
+        // --- Bootstrap nodes are Active before subnet activation
         assert_eq!(
             subnet_node_data.classification.node_class,
-            SubnetNodeClass::Validator
+            SubnetNodeClass::Active
         );
-        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Validator, subnet_epoch));
+        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Active, subnet_epoch));
 
         let subnet_node_account = PeerIdSubnetNodeId::<Test>::get(subnet_id, peer_id.clone());
         assert_eq!(subnet_node_account, subnet_node_id);
@@ -868,7 +895,7 @@ pub fn build_activated_subnet_new_excess_subnets(
             .contains(&subnet_node_id))
     }
 
-    let total_nodes = TotalActiveSubnetNodes::<Test>::get(subnet_id);
+    let total_nodes = TotalAdmittedSubnetNodes::<Test>::get(subnet_id);
     assert_eq!(total_nodes, end);
 
     let slot_list = SubnetNodeElectionSlots::<Test>::get(subnet_id);
@@ -881,8 +908,8 @@ pub fn build_activated_subnet_new_excess_subnets(
     assert_eq!(total_subnet_stake, amount_staked);
 
     let delegate_staker_account = 1;
-    // Add 100e18 to account for block increase on activation
-    let mut min_subnet_delegate_stake = Network::get_min_subnet_delegate_stake_balance(subnet_id);
+    // Fund above the configured base for the fixture
+    let mut min_subnet_delegate_stake = crate::MinSubnetDelegateStakeBalance::<Test>::get();
     min_subnet_delegate_stake = min_subnet_delegate_stake
         + Network::percent_mul(min_subnet_delegate_stake, 10000000000000000);
 
@@ -938,7 +965,7 @@ pub fn build_registered_subnet(
     add_subnet_data: Option<RegistrationSubnetData<Test>>,
 ) {
     let alice = account(0);
-    if Balances::free_balance(alice) == 0 {
+    if Balances::free_balance(&alice) == 0 {
         let _ = Balances::deposit_creating(&alice.clone(), ALICE_EXPECTED_BALANCE);
     }
 
@@ -1031,6 +1058,7 @@ pub fn build_registered_subnet(
             );
             let v_reward_rate = test_percent(1, 20); // 5%
 
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey.clone(),
@@ -1092,24 +1120,30 @@ pub fn build_registered_subnet(
 
         // Is activated, registered element is removed
         assert_eq!(
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
+            QueuedSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id),
             Err(())
         );
 
         let subnet_node_data = SubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id).unwrap();
+        let subnet_node_data_metadata =
+            crate::SubnetNodeMetadata::<Test>::get(subnet_id, subnet_node_id).unwrap_or_default();
         assert_eq!(subnet_node_data.validator_id, validator_id);
 
         assert_eq!(
-            subnet_node_data.peer_info.as_ref().unwrap().peer_id,
+            subnet_node_data_metadata
+                .peer_info
+                .as_ref()
+                .unwrap()
+                .peer_id,
             peer_id.clone()
         );
 
-        // --- Is ``Validator`` if registered before subnet activation
+        // --- Bootstrap nodes are Active before subnet activation
         assert_eq!(
             subnet_node_data.classification.node_class,
-            SubnetNodeClass::Validator
+            SubnetNodeClass::Active
         );
-        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Validator, subnet_epoch));
+        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Active, subnet_epoch));
 
         let subnet_node_account = PeerIdSubnetNodeId::<Test>::get(subnet_id, peer_id.clone());
         assert_eq!(subnet_node_account, subnet_node_id);
@@ -1132,7 +1166,7 @@ pub fn build_registered_subnet(
             .contains(&subnet_node_id))
     }
 
-    let total_nodes = TotalActiveSubnetNodes::<Test>::get(subnet_id);
+    let total_nodes = TotalAdmittedSubnetNodes::<Test>::get(subnet_id);
     assert_eq!(total_nodes, end);
 
     let total_subnet_stake = TotalSubnetStake::<Test>::get(subnet_id);
@@ -1143,9 +1177,8 @@ pub fn build_registered_subnet(
 
     if delegate_stake_conditional {
         let delegate_staker_account = 1;
-        // Add 100e18 to account for block increase on activation
-        let mut min_subnet_delegate_stake =
-            Network::get_min_subnet_delegate_stake_balance(subnet_id);
+        // Fund above the configured base for the fixture
+        let mut min_subnet_delegate_stake = crate::MinSubnetDelegateStakeBalance::<Test>::get();
         min_subnet_delegate_stake = min_subnet_delegate_stake
             + Network::percent_mul(min_subnet_delegate_stake, 10000000000000000);
         if Balances::free_balance(&alice.clone()) <= min_subnet_delegate_stake {
@@ -1185,6 +1218,7 @@ pub fn insert_subnet_node(
     class: SubnetNodeClass,
     start_epoch: u32,
 ) {
+    ensure_test_subnet(subnet_id);
     TotalSubnetNodeUids::<Test>::mutate(subnet_id, |n: &mut u32| *n += 1);
     let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
 
@@ -1216,18 +1250,24 @@ pub fn insert_subnet_node(
         start_epoch: start_epoch,
     };
 
-    let subnet_node: SubnetNode<Test> = SubnetNode::<Test> {
+    SubnetNodeMetadata::<Test>::insert(
+        subnet_id,
+        subnet_node_id,
+        NodeMetadata {
+            peer_info: Some(PeerInfo::<Test> {
+                peer_id: peer_id.clone(),
+                multiaddr: None,
+            }),
+            bootnode_peer_info: None,
+            client_peer_info: None,
+            unique: None,
+            non_unique: None,
+        },
+    );
+    let subnet_node: SubnetNode = SubnetNode {
         id: subnet_node_id,
         validator_id: validator_id,
-        peer_info: Some(PeerInfo::<Test> {
-            peer_id: peer_id.clone(),
-            multiaddr: None,
-        }),
-        bootnode_peer_info: None,
-        client_peer_info: None,
         classification: classification,
-        unique: None,
-        non_unique: None,
     };
 
     TotalSubnetNodes::<Test>::mutate(subnet_id, |n: &mut u32| *n += 1);
@@ -1235,19 +1275,19 @@ pub fn insert_subnet_node(
 
     SubnetNodeValidatorId::<Test>::insert(subnet_id, subnet_node_id, validator_id);
 
-    if class == SubnetNodeClass::Registered {
-        RegisteredSubnetNodesData::<Test>::insert(subnet_id, subnet_node_id, &subnet_node);
+    if class == SubnetNodeClass::Queued {
+        QueuedSubnetNodesData::<Test>::insert(subnet_id, subnet_node_id, &subnet_node);
 
         SubnetNodeQueue::<Test>::mutate(subnet_id, |nodes| {
             nodes.push(subnet_node.clone());
         });
     } else {
         SubnetNodesData::<Test>::insert(subnet_id, subnet_node.id, &subnet_node);
-        // Increase total active nodes in subnet
-        TotalActiveSubnetNodes::<Test>::mutate(subnet_id, |n: &mut u32| *n += 1);
+        // Increase total admitted nodes in subnet
+        TotalAdmittedSubnetNodes::<Test>::mutate(subnet_id, |n: &mut u32| *n += 1);
 
-        // Increase total active nodes
-        TotalActiveNodes::<Test>::mutate(|n: &mut u32| *n += 1);
+        // Increase total admitted nodes
+        TotalAdmittedNodes::<Test>::mutate(|n: &mut u32| *n += 1);
 
         InitialValidatorData::<Test>::mutate(subnet_id, |maybe_map| {
             let map = maybe_map.get_or_insert_with(BTreeMap::new);
@@ -1258,7 +1298,7 @@ pub fn insert_subnet_node(
     }
 }
 
-pub fn build_registered_subnet_nodes(
+pub fn register_queued_subnet_nodes(
     subnet_id: u32,
     start: u32,
     mut end: u32,
@@ -1309,6 +1349,7 @@ pub fn build_registered_subnet_nodes(
             );
             let v_reward_rate = test_percent(1, 20); // 5%
 
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey.clone(),
@@ -1381,20 +1422,26 @@ pub fn build_registered_subnet_nodes(
         );
 
         let subnet_node_data =
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id).unwrap();
+            QueuedSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id).unwrap();
+        let subnet_node_data_metadata =
+            crate::SubnetNodeMetadata::<Test>::get(subnet_id, subnet_node_id).unwrap_or_default();
         assert_eq!(subnet_node_data.validator_id, validator_id);
 
         assert_eq!(
-            subnet_node_data.peer_info.as_ref().unwrap().peer_id,
+            subnet_node_data_metadata
+                .peer_info
+                .as_ref()
+                .unwrap()
+                .peer_id,
             peer_id.clone()
         );
 
-        // --- Is ``Validator`` if registered before subnet activation
+        // --- Newcomers remain Queued until admission
         assert_eq!(
             subnet_node_data.classification.node_class,
-            SubnetNodeClass::Registered
+            SubnetNodeClass::Queued
         );
-        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Registered, subnet_epoch + 1));
+        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Queued, subnet_epoch + 1));
 
         let peer_subnet_node_account = PeerIdSubnetNodeId::<Test>::get(subnet_id, peer_id.clone());
         assert_eq!(peer_subnet_node_account, subnet_node_id);
@@ -1418,7 +1465,7 @@ pub fn build_registered_subnet_nodes(
     }
 }
 
-pub fn build_registered_nodes_in_queue(
+pub fn build_queued_subnet_nodes(
     subnet_id: u32,
     start: u32,
     mut end: u32,
@@ -1447,6 +1494,7 @@ pub fn build_registered_nodes_in_queue(
             );
             let v_reward_rate = test_percent(1, 20); // 5%
 
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey.clone(),
@@ -1502,24 +1550,29 @@ pub fn build_registered_nodes_in_queue(
         );
 
         let subnet_node_data =
-            RegisteredSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id).unwrap();
+            QueuedSubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id).unwrap();
+        let subnet_node_data_metadata =
+            crate::SubnetNodeMetadata::<Test>::get(subnet_id, subnet_node_id).unwrap_or_default();
         assert_eq!(subnet_node_data.validator_id, validator_id);
 
         assert_eq!(
-            subnet_node_data.peer_info.as_ref().unwrap().peer_id,
+            subnet_node_data_metadata
+                .peer_info
+                .as_ref()
+                .unwrap()
+                .peer_id,
             peer_id.clone()
         );
 
-        // --- Is ``Registered`` if registered before subnet activation
+        // --- Queued while awaiting admission to the active subnet
         assert_eq!(
             subnet_node_data.classification.node_class,
-            SubnetNodeClass::Registered
+            SubnetNodeClass::Queued
         );
-        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Registered, u32::MAX));
+        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Queued, u32::MAX));
         // Check other classifications
-        assert!(!subnet_node_data.has_classification(&SubnetNodeClass::Validator, u32::MAX));
-        assert!(!subnet_node_data.has_classification(&SubnetNodeClass::Idle, u32::MAX));
-        assert!(!subnet_node_data.has_classification(&SubnetNodeClass::Included, u32::MAX));
+        assert!(!subnet_node_data.has_classification(&SubnetNodeClass::Active, u32::MAX));
+        assert!(!subnet_node_data.has_classification(&SubnetNodeClass::Probation, u32::MAX));
 
         let subnet_node_account = PeerIdSubnetNodeId::<Test>::get(subnet_id, peer_id.clone());
         assert_eq!(subnet_node_account, subnet_node_id);
@@ -1606,6 +1659,7 @@ pub fn build_activated_subnet_with_delegator_rewards(
                 expected_validator_id,
             );
 
+            fund_validator_registration(&coldkey);
             assert_ok!(Network::register_validator(
                 RuntimeOrigin::signed(coldkey.clone()),
                 hotkey.clone(),
@@ -1650,19 +1704,25 @@ pub fn build_activated_subnet_with_delegator_rewards(
         let subnet_node_id = TotalSubnetNodeUids::<Test>::get(subnet_id);
 
         let subnet_node_data = SubnetNodesData::<Test>::try_get(subnet_id, subnet_node_id).unwrap();
+        let subnet_node_data_metadata =
+            crate::SubnetNodeMetadata::<Test>::get(subnet_id, subnet_node_id).unwrap_or_default();
         assert_eq!(subnet_node_data.validator_id, validator_id);
 
         assert_eq!(
-            subnet_node_data.peer_info.as_ref().unwrap().peer_id,
+            subnet_node_data_metadata
+                .peer_info
+                .as_ref()
+                .unwrap()
+                .peer_id,
             peer_id.clone()
         );
 
-        // --- Is ``Validator`` if registered before subnet activation
+        // --- Bootstrap nodes are Active before subnet activation
         assert_eq!(
             subnet_node_data.classification.node_class,
-            SubnetNodeClass::Validator
+            SubnetNodeClass::Active
         );
-        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Validator, subnet_epoch));
+        assert!(subnet_node_data.has_classification(&SubnetNodeClass::Active, subnet_epoch));
 
         let subnet_node_account = PeerIdSubnetNodeId::<Test>::get(subnet_id, peer_id.clone());
         assert_eq!(subnet_node_account, subnet_node_id);
@@ -1678,9 +1738,9 @@ pub fn build_activated_subnet_with_delegator_rewards(
     assert_eq!(total_subnet_stake, amount_staked);
 
     let delegate_staker_account = 1000;
-    // Add 100e18 to account for block increase on activation
+    // Fund above the configured base for the fixture
     let min_subnet_delegate_stake =
-        Network::get_min_subnet_delegate_stake_balance(subnet_id) + 100e+18 as u128;
+        crate::MinSubnetDelegateStakeBalance::<Test>::get() + 100e+18 as u128;
 
     let _ = Balances::deposit_creating(
         &account(delegate_staker_account),
@@ -1901,17 +1961,6 @@ pub fn set_block_to_subnet_slot_epoch(epoch: u32, subnet_id: u32) {
     OverwatchEpochStartBlock::<Test>::put(block);
 }
 
-/// Run the subnet's assigned slot at the first local epoch where an active subnet may be paused.
-pub fn run_to_first_pause_eligible_subnet_slot(subnet_id: u32) {
-    let consensus_eligible_from_subnet_epoch = SubnetsData::<Test>::get(subnet_id)
-        .and_then(|subnet| subnet.consensus_eligible_from_subnet_epoch)
-        .expect("active subnet must have a consensus eligibility epoch");
-    let pause_epoch = consensus_eligible_from_subnet_epoch
-        .saturating_add(SubnetPauseCooldownEpochs::<Test>::get());
-    set_block_to_subnet_slot_epoch(pause_epoch, subnet_id);
-    Network::on_initialize(System::block_number());
-}
-
 /// Establish an anchored Overwatch epoch in fixtures with a static multiplier.
 /// Historical epochs with multiplier changes must seed their explicit start block instead.
 pub fn set_overwatch_epoch(epoch: u32) {
@@ -1923,6 +1972,7 @@ pub fn set_overwatch_epoch(epoch: u32) {
     System::set_block_number(start_block);
     CurrentOverwatchEpoch::<Test>::put(epoch);
     OverwatchEpochStartBlock::<Test>::put(start_block);
+    snapshot_overwatch_epoch();
 }
 
 pub fn queue_overwatch_settlement(epoch: u32) {
@@ -1932,18 +1982,34 @@ pub fn queue_overwatch_settlement(epoch: u32) {
         });
 
     seed_overwatch_settlement_snapshot(epoch);
+    // These isolated scoring fixtures bypass commit/reveal. Explicitly declare their synthetic
+    // submissions complete; lifecycle tests establish eligibility through the actual rollover.
+    let eligible = OverwatchEpochSnapshots::<Test>::get(epoch)
+        .unwrap()
+        .nodes
+        .keys()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    crate::OverwatchEpochRevealEligibility::<Test>::insert(
+        epoch,
+        frame_support::BoundedBTreeSet::<
+            u32,
+            <Test as crate::Config>::MaxOverwatchNodesUpperBound,
+        >::try_from(eligible)
+        .unwrap(),
+    );
     PendingOverwatchSettlement::<Test>::put(PendingOverwatchSettlementData {
         epoch,
         reveal_records,
     });
 }
 
-/// Seed the close-time economics and active ownership data used by a direct settlement fixture.
-/// Real epoch rollover writes this snapshot atomically with `PendingOverwatchSettlement`.
+/// Seed opening inputs for isolated settlement fixtures that bypass the epoch lifecycle.
+/// Lifecycle tests must seed this before submissions, or advance real hooks to open the epoch.
 pub fn seed_overwatch_settlement_snapshot(epoch: u32) {
     let mut nodes = BoundedBTreeMap::<
         u32,
-        OverwatchNodeSettlementSnapshot,
+        OverwatchNodeStakeSnapshot,
         <Test as crate::Config>::MaxOverwatchNodesUpperBound,
     >::new();
 
@@ -1967,7 +2033,7 @@ pub fn seed_overwatch_settlement_snapshot(epoch: u32) {
         nodes
             .try_insert(
                 overwatch_node_id,
-                OverwatchNodeSettlementSnapshot {
+                OverwatchNodeStakeSnapshot {
                     stake: OverwatchNodeStakeBalance::<Test>::get(overwatch_node_id),
                 },
             )
@@ -1975,14 +2041,44 @@ pub fn seed_overwatch_settlement_snapshot(epoch: u32) {
     }
 
     let multiplier = ActiveOverwatchEpochLengthMultiplier::<Test>::get();
-    OverwatchEpochSettlementSnapshots::<Test>::insert(
+    OverwatchEpochSnapshots::<Test>::insert(
         epoch,
-        OverwatchEpochSettlementSnapshot::<Test> {
+        OverwatchEpochSnapshot::<Test> {
             stake_weight_factor: OverwatchStakeWeightFactor::<Test>::get(),
             reward_budget: OVERWATCH_EPOCH_EMISSIONS.saturating_mul(multiplier as u128),
             nodes,
         },
     );
+}
+
+/// Explicitly open the current synthetic fixture epoch using its configured cohort.
+pub fn snapshot_overwatch_epoch() {
+    let snapshot = Network::capture_overwatch_epoch_snapshot(
+        ActiveOverwatchEpochLengthMultiplier::<Test>::get(),
+    )
+    .unwrap();
+    crate::OverwatchEpochSnapshots::<Test>::insert(CurrentOverwatchEpoch::<Test>::get(), snapshot);
+}
+
+/// Declare a participant in a low-level commit/reveal fixture without running registration.
+pub fn seed_overwatch_epoch_eligibility(node_id: u32) {
+    let epoch = CurrentOverwatchEpoch::<Test>::get();
+    let mut snapshot = crate::OverwatchEpochSnapshots::<Test>::get(epoch).unwrap_or_else(|| {
+        Network::capture_overwatch_epoch_snapshot(
+            ActiveOverwatchEpochLengthMultiplier::<Test>::get(),
+        )
+        .unwrap()
+    });
+    snapshot
+        .nodes
+        .try_insert(
+            node_id,
+            crate::OverwatchNodeStakeSnapshot {
+                stake: OverwatchNodeStakeBalance::<Test>::get(node_id),
+            },
+        )
+        .unwrap();
+    crate::OverwatchEpochSnapshots::<Test>::insert(epoch, snapshot);
 }
 
 pub fn set_block_to_overwatch_reveal_block(epoch: u32) {
@@ -2092,28 +2188,31 @@ pub fn get_simulated_consensus_data(subnet_id: u32, node_count: u32) -> Consensu
         });
     }
 
-    let included_subnet_nodes: Vec<crate::ConsensusSubnetNode> =
-        Network::get_active_classified_subnet_nodes(subnet_id, &SubnetNodeClass::Included, epoch)
-            .iter()
-            .map(crate::ConsensusSubnetNode::from)
-            .collect();
+    let admitted_subnet_nodes: Vec<crate::ConsensusSubnetNode> =
+        Network::get_admitted_classified_subnet_nodes(
+            subnet_id,
+            &SubnetNodeClass::Probation,
+            epoch,
+        )
+        .iter()
+        .map(crate::ConsensusSubnetNode::from)
+        .collect();
 
-    let (validator_ids, emergency_active) =
-        Network::effective_consensus_validator_ids(subnet_id, epoch);
-    let emergency = if emergency_active {
-        EmergencySubnetNodeElectionData::<Test>::get(subnet_id).map(|emergency_validator_data| {
-            Network::emergency_consensus_snapshot(&emergency_validator_data, validator_ids.clone())
-        })
-    } else {
-        None
-    };
-    let validator_identity_ids = validator_ids
+    let validator_ids = Network::effective_consensus_validator_ids(subnet_id);
+    let validator_identity_ids: BTreeMap<u32, u32> = validator_ids
         .iter()
         .filter_map(|subnet_node_id| {
             SubnetNodeValidatorId::<Test>::get(subnet_id, *subnet_node_id)
                 .map(|validator_id| (*subnet_node_id, validator_id))
         })
         .collect();
+
+    let weight_sum = data.iter().map(|entry| entry.score).sum();
+    let eligible_validator_identity_count = validator_identity_ids
+        .values()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .len() as u32;
 
     ConsensusData::<Test> {
         validator_id: subnet_id * max_subnet_nodes,
@@ -2126,9 +2225,10 @@ pub fn get_simulated_consensus_data(subnet_id: u32, node_count: u32) -> Consensu
         data,
         prioritize_queue_node_id: None,
         remove_queue_node_id: None,
-        subnet_nodes: included_subnet_nodes,
+        subnet_nodes: admitted_subnet_nodes,
         args: None,
-        emergency,
+        weight_sum,
+        eligible_validator_identity_count,
     }
 }
 
@@ -2149,31 +2249,16 @@ pub fn to_bounded<Len: frame_support::traits::Get<u32>>(s: &str) -> BoundedVec<u
     BoundedVec::try_from(s.as_bytes().to_vec()).expect("String too long")
 }
 
-// When using this function, manually add stake because some tests require fine tuning stake
-pub fn insert_overwatch_node(validator_id: u32, hotkey_n: u32) -> u32 {
-    let hotkey = account(hotkey_n);
-
+/// Insert Overwatch membership with an optional node hotkey override.
+/// `None` leaves the override absent so the validator hotkey is used. Seed stake separately.
+pub fn insert_overwatch_node(validator_id: u32, hotkey_n: Option<u32>) -> u32 {
     TotalOverwatchNodeUids::<Test>::mutate(|n: &mut u32| *n += 1);
     let current_uid = TotalOverwatchNodeUids::<Test>::get();
 
     OverwatchNodes::<Test>::insert(current_uid, ());
-    OverwatchNodeIdHotkey::<Test>::insert(current_uid, hotkey.clone());
-    OverwatchNodeValidatorId::<Test>::insert(current_uid, validator_id);
-    ValidatorOverwatchNodeId::<Test>::insert(validator_id, current_uid);
-    TotalOverwatchNodes::<Test>::mutate(|n: &mut u32| *n += 1);
-
-    // let stake_balance = OverwatchMinStakeBalance::<Test>::get();
-
-    // OverwatchNodeStakeBalance::<Test>::insert(hotkey.clone(), stake_balance);
-
-    current_uid
-}
-
-pub fn insert_overwatch_node_v2(validator_id: u32) -> u32 {
-    TotalOverwatchNodeUids::<Test>::mutate(|n: &mut u32| *n += 1);
-    let current_uid = TotalOverwatchNodeUids::<Test>::get();
-
-    OverwatchNodes::<Test>::insert(current_uid, ());
+    if let Some(hotkey_n) = hotkey_n {
+        OverwatchNodeIdHotkey::<Test>::insert(current_uid, account(hotkey_n));
+    }
     OverwatchNodeValidatorId::<Test>::insert(current_uid, validator_id);
     ValidatorOverwatchNodeId::<Test>::insert(validator_id, current_uid);
     TotalOverwatchNodes::<Test>::mutate(|n: &mut u32| *n += 1);
@@ -2188,7 +2273,16 @@ pub fn set_overwatch_node_stake(overwatch_node_id: u32, amount: u128) {
     TotalOverwatchNodeStakeBalance::<Test>::mutate(|mut n| *n += amount);
 }
 
+/// Seed a completed assessment for synthetic scoring and rollover fixtures.
 pub fn submit_weight(epoch: u32, subnet_id: u32, node_id: u32, weight: u128) {
+    // Finalization only counts reveals for live subnets.
+    if !SubnetsData::<Test>::contains_key(subnet_id) {
+        insert_subnet(subnet_id, SubnetState::Active, 0);
+    }
+    let hash = Network::hash_overwatch_commitment(node_id, subnet_id, epoch, weight, b"fixture");
+    crate::OverwatchCommits::<Test>::mutate(epoch, node_id, |commits| {
+        commits.try_insert(subnet_id, hash).unwrap();
+    });
     let mut reveals = OverwatchReveals::<Test>::get(epoch, node_id);
     let is_new = !reveals.contains_key(&subnet_id);
     reveals
@@ -2220,10 +2314,6 @@ pub fn submit_weight(epoch: u32, subnet_id: u32, node_id: u32, weight: u128) {
 pub fn new_subnet_data(id: u32, state: SubnetState, start_epoch: u32) -> SubnetData {
     let consensus_eligible_from_subnet_epoch =
         (state == SubnetState::Active).then_some(start_epoch);
-    let pause = (state == SubnetState::Paused).then_some(SubnetPauseData {
-        started_global_epoch: start_epoch,
-        started_subnet_epoch: start_epoch,
-    });
 
     SubnetData {
         id,
@@ -2235,7 +2325,6 @@ pub fn new_subnet_data(id: u32, state: SubnetState, start_epoch: u32) -> SubnetD
         consensus_mechanism: Default::default(),
         state,
         consensus_eligible_from_subnet_epoch,
-        pause,
     }
 }
 
@@ -2243,12 +2332,20 @@ pub fn new_subnet_data(id: u32, state: SubnetState, start_epoch: u32) -> SubnetD
 pub fn insert_subnet(id: u32, state: SubnetState, start_epoch: u32) {
     let data = new_subnet_data(id, state, start_epoch);
     SubnetsData::<Test>::insert(id, data);
+    crate::SubnetNetFlows::<Test>::insert(
+        id,
+        crate::SubnetNetFlow {
+            epoch: (System::block_number()) / EpochLength::get(),
+            flow: Default::default(),
+            ema: Default::default(),
+        },
+    );
 }
 
 pub fn insert_subnet_requirements(id: u32) {
     let delegate_staker_account = 1;
-    // Add 100e18 to account for block increase on activation
-    let mut min_subnet_delegate_stake = Network::get_min_subnet_delegate_stake_balance(id);
+    // Fund above the configured base for the fixture
+    let mut min_subnet_delegate_stake = crate::MinSubnetDelegateStakeBalance::<Test>::get();
     min_subnet_delegate_stake = min_subnet_delegate_stake
         + Network::percent_mul(min_subnet_delegate_stake, 10000000000000000);
     // let _ = Balances::deposit_creating(&account(delegate_staker_account), min_subnet_delegate_stake+500);
@@ -2272,7 +2369,7 @@ pub fn insert_subnet_requirements(id: u32) {
     assert_eq!(total_delegate_stake_balance, min_subnet_delegate_stake);
 }
 
-pub fn manual_insert_subnet_node_v2(
+pub fn manual_insert_subnet_node(
     validator_id: u32,
     subnet_id: u32,
     node_id: u32,
@@ -2282,24 +2379,30 @@ pub fn manual_insert_subnet_node_v2(
     class: SubnetNodeClass,
     start_epoch: u32,
 ) {
-    SubnetNodesData::<Test>::insert(
+    SubnetNodeMetadata::<Test>::insert(
         subnet_id,
         node_id,
-        SubnetNode::<Test> {
-            id: node_id,
-            validator_id: validator_id,
+        NodeMetadata {
             peer_info: Some(PeerInfo::<Test> {
                 peer_id: peer(peer_n),
                 multiaddr: get_multiaddr(Some(subnet_id), Some(node_id), None),
             }),
             bootnode_peer_info: None,
             client_peer_info: None,
+            unique: Some(BoundedVec::new()),
+            non_unique: Some(BoundedVec::new()),
+        },
+    );
+    SubnetNodesData::<Test>::insert(
+        subnet_id,
+        node_id,
+        SubnetNode {
+            id: node_id,
+            validator_id: validator_id,
             classification: SubnetNodeClassification {
                 node_class: class,
                 start_epoch: start_epoch,
             },
-            unique: Some(BoundedVec::new()),
-            non_unique: Some(BoundedVec::new()),
         },
     );
     SubnetNodeIdHotkey::<Test>::insert(subnet_id, node_id, account(hotkey_n));
@@ -2314,7 +2417,6 @@ pub fn manual_insert_validator(validator_id: u32, coldkey_n: u32, hotkey_n: u32)
         delegate_reward_rate: 0,
         last_delegate_reward_rate_update: 0,
         delegate_account: None,
-        identity: None,
     };
 
     ValidatorIdHotkey::<Test>::insert(validator_id, account(hotkey_n));
@@ -2330,9 +2432,9 @@ pub fn set_registration_epoch(id: u32, epoch: u32) {
     SubnetRegistrationEpoch::<Test>::insert(id, epoch);
 }
 
-// Helper to set active nodes count
-pub fn set_active_nodes(id: u32, count: u32) {
-    TotalActiveSubnetNodes::<Test>::insert(id, count);
+// Helper to set the admitted node count
+pub fn set_admitted_nodes(id: u32, count: u32) {
+    TotalAdmittedSubnetNodes::<Test>::insert(id, count);
 }
 
 // Helper to set delegate stake balance
@@ -2345,7 +2447,7 @@ pub fn set_reputation(id: u32, rep: u128) {
     SubnetReputation::<Test>::insert(id, rep);
 }
 
-pub fn run_subnet_consensus_step_v2(
+pub fn run_subnet_consensus_step(
     subnet_id: u32,
     prioritize_queue_node_id: Option<u32>,
     remove_queue_node_id: Option<u32>,
@@ -2370,8 +2472,6 @@ pub fn run_subnet_consensus_step_v2(
     let subnet_node_data_vec =
         get_subnet_node_consensus_data(subnet_id, max_subnet_nodes, 0, total_subnet_nodes);
 
-    seed_equal_validator_delegate_stake_for_subnet(subnet_id);
-
     assert_ok!(Network::propose_attestation(
         RuntimeOrigin::signed(validator_hotkey.clone()),
         subnet_id,
@@ -2394,7 +2494,7 @@ pub fn run_subnet_consensus_step_v2(
 
         let is_validator = match SubnetNodesData::<Test>::try_get(subnet_id, _n) {
             Ok(subnet_node) => {
-                subnet_node.has_classification(&SubnetNodeClass::Validator, subnet_epoch)
+                subnet_node.has_classification(&SubnetNodeClass::Active, subnet_epoch)
             }
             Err(()) => false,
         };
@@ -2420,7 +2520,7 @@ pub fn run_subnet_consensus_step_v2(
 
         let is_validator = match SubnetNodesData::<Test>::try_get(subnet_id, _n) {
             Ok(subnet_node) => {
-                subnet_node.has_classification(&SubnetNodeClass::Validator, subnet_epoch)
+                subnet_node.has_classification(&SubnetNodeClass::Active, subnet_epoch)
             }
             Err(()) => false,
         };
@@ -2455,4 +2555,32 @@ pub fn prepare_overwatch_validator(validator_id: u32) {
         CurrentOverwatchEpoch::<Test>::put(1);
     }
     OverwatchEpochStartBlock::<Test>::put(System::block_number());
+}
+
+/// Complete only removed-subnet garbage collection; unrelated individual-node jobs are untouched.
+pub fn drain_removed_subnets() {
+    for _ in 0..10_000 {
+        if crate::RemovedSubnetCleanupQueue::<Test>::iter_keys()
+            .next()
+            .is_none()
+        {
+            return;
+        }
+        Network::cleanup_removed_subnets(&mut WeightMeter::new());
+    }
+    panic!("removed-subnet cleanup did not converge");
+}
+
+/// Minimal live parent for unit fixtures that construct operational nodes without registration.
+pub fn ensure_test_subnet(subnet_id: u32) {
+    SubnetsData::<Test>::mutate_exists(subnet_id, |subnet| {
+        if subnet.is_none() {
+            *subnet = Some(SubnetData {
+                id: subnet_id,
+                state: SubnetState::Active,
+                consensus_eligible_from_subnet_epoch: Some(0),
+                ..Default::default()
+            });
+        }
+    });
 }

@@ -6,7 +6,7 @@
 
 // We make sure this pallet uses `no_std` for compiling to Wasm.
 #![cfg_attr(not(feature = "std"), no_std)]
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 // extern crate alloc;
 
@@ -27,7 +27,7 @@ use frame_system::pallet_prelude::OriginFor;
 use frame_system::{self as system, ensure_signed};
 pub use pallet::*;
 use scale_info::prelude::vec::Vec;
-use sp_core::OpaquePeerId as PeerId;
+use sp_core::{OpaquePeerId as PeerId, U256};
 use sp_runtime::traits::TrailingZeroInput;
 use sp_runtime::Saturating;
 use sp_std::collections::{btree_map::BTreeMap, btree_set::BTreeSet};
@@ -49,6 +49,8 @@ mod tests;
 // for each dispatchable and generates this pallet's weight.rs file. Learn more about benchmarking here: https://docs.substrate.io/test/benchmark/
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
+pub mod economics;
+pub use economics::NetworkEconomics;
 pub mod weights;
 pub use weights::*;
 
@@ -73,6 +75,9 @@ pub const NETWORK_EPOCH_PRELIMINARIES_SLOT: u32 = 0;
 
 /// General epoch slot for finalizing a previously queued Overwatch settlement.
 pub const NETWORK_OVERWATCH_SETTLEMENT_SLOT: u32 = NETWORK_EPOCH_PRELIMINARIES_SLOT + 1;
+
+/// Atomic units per whole native unit used to express the net-flow softmax parameter K.
+pub const NET_FLOW_ATOMIC_UNITS_PER_UNIT: u128 = 1_000_000_000_000_000_000;
 
 /// General epoch slot for calculating global subnet-emission allocations.
 pub const NETWORK_SUBNET_EMISSION_SLOT: u32 = NETWORK_OVERWATCH_SETTLEMENT_SLOT + 1;
@@ -101,7 +106,7 @@ pub const MIN_CHURN_LIMIT_MULTIPLIER: u32 = 1;
 /// Every Overwatch phase must contain at least this many blocks.
 pub const MIN_OVERWATCH_PHASE_BLOCKS: u32 = 1;
 
-/// Owner parameter changes take effect on the next subnet epoch.
+/// Registration queue duration changes take effect on the next subnet epoch.
 pub const OWNER_PARAMETER_ACTIVATION_DELAY_EPOCHS: u32 = 1;
 
 /// Each initial validator allowance must admit at least one registration.
@@ -109,9 +114,6 @@ pub const MIN_INITIAL_VALIDATOR_REGISTRATIONS: u32 = 1;
 
 /// Smallest validator-identity set that can participate in ordinary consensus.
 pub const MIN_CONSENSUS_VALIDATOR_IDENTITIES: u32 = 3;
-
-/// Reputation-factor changes must have a nonzero owner cooldown.
-pub const MIN_OWNER_FACTOR_COOLDOWN_EPOCHS: u32 = 1;
 
 /// Largest physical-subnet cardinality covered by the generated benchmark domains and weights.
 ///
@@ -129,20 +131,17 @@ pub const MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN: u32 = 512;
 pub const MAX_NON_ATTESTING_VALIDATORS_BENCHMARK_DOMAIN: u32 =
     MAX_SUBNET_NODES_BENCHMARK_DOMAIN - MIN_CONSENSUS_VALIDATOR_IDENTITIES;
 
-/// Largest registered-node cardinality covered by the generated benchmark weights.
+/// Largest queued-node cardinality covered by the generated benchmark weights.
 pub const MAX_REGISTERED_NODES_BENCHMARK_DOMAIN: u32 = 64;
-
-/// Largest emergency-validator cardinality covered by the generated benchmark weights.
-pub const MAX_EMERGENCY_SUBNET_NODES_BENCHMARK_DOMAIN: u32 = 64;
 
 /// Largest Overwatch committee cardinality covered by the generated benchmark weights.
 pub const MAX_OVERWATCH_NODES_BENCHMARK_DOMAIN: u32 = 64;
 
-/// Shared endpoint of the small and large active-node-removal benchmark models.
+/// Shared endpoint of the small and large admitted-node-removal benchmark models.
 ///
 /// This is a fitted-model boundary, not a runtime policy setting. Changing it requires
-/// regenerating both active-node-removal models.
-pub const ACTIVE_REMOVAL_ELECTION_MODEL_SPLIT: u32 = MAX_EMERGENCY_SUBNET_NODES_BENCHMARK_DOMAIN;
+/// regenerating both admitted-node-removal models.
+pub const ADMITTED_REMOVAL_ELECTION_MODEL_SPLIT: u32 = 64;
 
 /// Largest swap queue/call cardinality covered by the generated benchmark weights.
 pub const MAX_SWAP_QUEUE_BENCHMARK_DOMAIN: u32 = 1_000;
@@ -173,13 +172,36 @@ pub mod pallet {
     // Import various useful types required by all FRAME pallets.
     use super::*;
     use frame_support::pallet_prelude::*;
-    use frame_support::RuntimeDebugNoBound;
+    use frame_support::DebugNoBound;
     use frame_system::pallet_prelude::*;
     use sp_std::vec::Vec;
 
     #[pallet::pallet]
     #[pallet::without_storage_info]
     pub struct Pallet<T>(_);
+
+    #[pallet::genesis_config]
+    #[derive(frame_support::DefaultNoBound)]
+    pub struct GenesisConfig<T: Config> {
+        #[serde(skip)]
+        pub _config: core::marker::PhantomData<T>,
+    }
+
+    #[pallet::genesis_build]
+    impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
+        fn build(&self) {
+            // Epoch zero cannot register Overwatch nodes, but still has an explicit snapshot.
+            OverwatchEpochSnapshots::<T>::insert(
+                0,
+                OverwatchEpochSnapshot::<T> {
+                    stake_weight_factor: OverwatchStakeWeightFactor::<T>::get(),
+                    reward_budget: T::OverwatchEpochEmissions::get()
+                        .saturating_mul(ActiveOverwatchEpochLengthMultiplier::<T>::get() as u128),
+                    nodes: BoundedBTreeMap::new(),
+                },
+            );
+        }
+    }
 
     /// The pallet's configuration trait.
     ///
@@ -206,6 +228,10 @@ pub mod pallet {
         #[pallet::constant]
         type EpochLength: Get<u32>;
 
+        /// Time allowed to retry a failed consensus financial operation, measured in blocks.
+        #[pallet::constant]
+        type ConsensusOperationRetryPeriod: Get<BlockNumberFor<Self>>;
+
         /// Number of epochs per year
         #[pallet::constant]
         type EpochsPerYear: Get<u32>;
@@ -214,15 +240,18 @@ pub mod pallet {
         #[pallet::constant]
         type InitialTxRateLimit: Get<u32>;
 
-        /// Initial absolute delegate-stake balance required for a live subnet.
-        /// Governance may update the corresponding storage value after genesis.
+        /// Supply-derived monetary defaults and annual emission policy.
+        /// Governance may override the corresponding mutable storage values.
         #[pallet::constant]
-        type InitialMinSubnetDelegateStakeBalance: Get<u128>;
+        type Economics: Get<NetworkEconomics>;
 
-        /// Used in Randomness
+        /// Domain identifier for Network randomness and pallet accounts.
         #[pallet::constant]
         type PalletId: Get<PalletId>;
 
+        /// Runtime randomness provider; production uses the BABE-backed
+        /// `pallet-randomness`. Its cutoff is not a substitute for freezing the
+        /// candidate pool before the underlying entropy becomes known.
         type Randomness: Randomness<Self::Hash, BlockNumberFor<Self>>;
 
         #[pallet::constant]
@@ -270,7 +299,7 @@ pub mod pallet {
         #[pallet::constant]
         type MaxChurnLimitUpperBound: Get<u32>;
 
-        /// Runtime ceiling for the governance-configurable registered-node limit.
+        /// Runtime ceiling for registration-queue length and bootstrap validator inputs.
         #[pallet::constant]
         type MaxRegisteredNodesUpperBound: Get<u32>;
 
@@ -282,11 +311,7 @@ pub mod pallet {
         #[pallet::constant]
         type MaxSwapCallsPerBlockUpperBound: Get<u32>;
 
-        /// Runtime ceiling for the governance-configurable emergency subnet node count.
-        #[pallet::constant]
-        type MaxEmergencySubnetNodesUpperBound: Get<u32>;
-
-        /// Runtime ceiling for the governance-configurable maximum active nodes in each subnet.
+        /// Runtime ceiling for the governance-configurable maximum admitted nodes in each subnet.
         #[pallet::constant]
         type MaxSubnetNodesUpperBound: Get<u32>;
 
@@ -355,6 +380,14 @@ pub mod pallet {
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
+        ValidatorRegistered {
+            validator_id: u32,
+            coldkey: T::AccountId,
+            hotkey: T::AccountId,
+            delegate_reward_rate: u128,
+            delegate_account: Option<DelegateAccount<T::AccountId>>,
+            burn_amount: u128,
+        },
         // Subnets
         SubnetRegistered {
             owner: T::AccountId,
@@ -373,11 +406,14 @@ pub mod pallet {
         SubnetNodeRegistered {
             subnet_id: u32,
             subnet_node_id: u32,
+            validator_id: u32,
             coldkey: T::AccountId,
-            hotkey: T::AccountId,
-            data: SubnetNode<T>,
+            /// Optional node override; `None` uses the validator's hotkey.
+            hotkey: Option<T::AccountId>,
+            stake: u128,
+            burn_amount: u128,
         },
-        SubnetNodeActivated {
+        SubnetNodeAdmitted {
             subnet_id: u32,
             subnet_node_id: u32,
         },
@@ -387,13 +423,8 @@ pub mod pallet {
         },
         SubnetNodesPendingRemoval {
             subnet_id: u32,
-            active_subnet_node_ids: BoundedVec<u32, T::MaxSubnetNodesUpperBound>,
-            registered_subnet_node_ids: BoundedVec<u32, T::MaxRegisteredNodesUpperBound>,
-        },
-        SubnetNodeUpdateDelegateRewardRate {
-            subnet_id: u32,
-            subnet_node_id: u32,
-            delegate_reward_rate: u128,
+            admitted_subnet_node_ids: BoundedVec<u32, T::MaxSubnetNodesUpperBound>,
+            queued_subnet_node_ids: BoundedVec<u32, T::MaxRegisteredNodesUpperBound>,
         },
         ValidatorUpdateDelegateRewardRate {
             validator_id: u32,
@@ -403,11 +434,6 @@ pub mod pallet {
             subnet_id: u32,
             subnet_node_id: u32,
             peer_info: Option<PeerInfo<T>>,
-        },
-        SubnetNodeUpdateBootnode {
-            subnet_id: u32,
-            subnet_node_id: u32,
-            bootnode: Option<NetworkBytes<T>>,
         },
         SubnetNodeUpdateBootnodePeerInfo {
             subnet_id: u32,
@@ -429,18 +455,105 @@ pub mod pallet {
             subnet_node_id: u32,
             non_unique: Option<NetworkBytes<T>>,
         },
-        SubnetNodeUpdateDelegateAccount {
-            subnet_id: u32,
-            subnet_node_id: u32,
-            delegate_account: Option<DelegateAccount<T::AccountId>>,
-        },
         UpdateColdkey {
+            validator_id: u32,
             coldkey: T::AccountId,
             new_coldkey: T::AccountId,
         },
         UpdateHotkey {
+            validator_id: u32,
             hotkey: T::AccountId,
             new_hotkey: T::AccountId,
+        },
+        NodeHotkeyUpdated {
+            subnet_id: u32,
+            subnet_node_id: u32,
+            hotkey: Option<T::AccountId>,
+        },
+        ValidatorDelegateAccountUpdated {
+            validator_id: u32,
+            delegate_account: DelegateAccount<T::AccountId>,
+        },
+        SubnetDelegateStakeTransferred {
+            subnet_id: u32,
+            from_account: T::AccountId,
+            to_account: T::AccountId,
+            shares: u128,
+        },
+        ValidatorDelegateStakeTransferred {
+            validator_id: u32,
+            from_account: T::AccountId,
+            to_account: T::AccountId,
+            shares: u128,
+        },
+        /// One matured ledger entry was credited in full to the coldkey's wallet.
+        UnbondingClaimed {
+            coldkey: T::AccountId,
+            claim_block: u32,
+            network_amount: u128,
+            overwatch_amount: u128,
+        },
+        /// The account's queued-swap refund was credited in full to its wallet.
+        SwapRefundClaimed {
+            account_id: T::AccountId,
+            amount: u128,
+        },
+        OverwatchNodeRegistered {
+            overwatch_node_id: u32,
+            validator_id: u32,
+            coldkey: T::AccountId,
+            stake: u128,
+        },
+        /// Voluntary exit removed active membership; historical ownership and stake remain.
+        OverwatchNodeRemoved {
+            overwatch_node_id: u32,
+            validator_id: u32,
+        },
+        OverwatchNodeHotkeyUpdated {
+            overwatch_node_id: u32,
+            hotkey: Option<T::AccountId>,
+        },
+        OverwatchNodePeerIdUpdated {
+            subnet_id: u32,
+            overwatch_node_id: u32,
+            peer_id: PeerId,
+        },
+        /// Only the filtered commitments accepted by this call are included.
+        OverwatchWeightsCommitted {
+            overwatch_node_id: u32,
+            overwatch_epoch: u32,
+            commits: Vec<OverwatchCommit<T::Hash>>,
+        },
+        /// Accepted subnet weights, deduplicated by subnet ID. Salts are omitted.
+        OverwatchWeightsRevealed {
+            overwatch_node_id: u32,
+            overwatch_epoch: u32,
+            weights: Vec<(u32, u128)>,
+        },
+        SubnetRegistrationWhitelistRequired {
+            required: bool,
+        },
+        SubnetRegistrantUpdated {
+            coldkey: T::AccountId,
+            subnet_id: u32,
+            approved: bool,
+        },
+        ConsensusValidatorElected {
+            subnet_id: u32,
+            subnet_epoch: u32,
+            subnet_node_id: u32,
+            validator_id: u32,
+        },
+        NodeBurnRateUpdated {
+            subnet_id: u32,
+            previous_rate: u128,
+            new_rate: u128,
+        },
+        /// The allocation is available in `FinalSubnetEmissionWeights(epoch)`, even when empty.
+        SubnetEmissionWeightsFinalized {
+            epoch: u32,
+            subnets_emissions: u128,
+            subnet_count: u32,
         },
         QueuedNodePrioritized {
             subnet_id: u32,
@@ -450,15 +563,39 @@ pub mod pallet {
             subnet_id: u32,
             subnet_node_id: u32,
         },
-        NodeClassGraduation {
+        SubnetNodePromoted {
             subnet_id: u32,
             subnet_node_id: u32,
             classification: SubnetNodeClassification,
         },
 
         // Stake
-        StakeAdded(u32, T::AccountId, T::AccountId, u128),
-        StakeRemoved(u32, T::AccountId, T::AccountId, u128),
+        /// The coldkey added native balance to a subnet node's direct stake.
+        StakeAdded {
+            subnet_id: u32,
+            subnet_node_id: u32,
+            coldkey: T::AccountId,
+            amount: u128,
+        },
+        /// Direct node stake moved to the coldkey's unbonding ledger, not its wallet.
+        StakeRemoved {
+            subnet_id: u32,
+            subnet_node_id: u32,
+            coldkey: T::AccountId,
+            amount: u128,
+        },
+        /// The coldkey added native balance to an Overwatch node's direct stake.
+        OverwatchNodeStakeAdded {
+            overwatch_node_id: u32,
+            coldkey: T::AccountId,
+            amount: u128,
+        },
+        /// Overwatch stake moved to the coldkey's unbonding ledger, not its wallet.
+        OverwatchNodeStakeRemoved {
+            overwatch_node_id: u32,
+            coldkey: T::AccountId,
+            amount: u128,
+        },
         SubnetDelegateStakeAdded {
             subnet_id: u32,
             account_id: T::AccountId,
@@ -470,41 +607,6 @@ pub mod pallet {
             account_id: T::AccountId,
             balance: u128,
             shares_burned: u128,
-        },
-        SubnetDelegateStakeSwapped(u32, u32, T::AccountId, u128),
-        DelegateNodeStakeAdded {
-            account_id: T::AccountId,
-            subnet_id: u32,
-            subnet_node_id: u32,
-            amount: u128,
-        },
-        DelegateNodeStakeRemoved {
-            account_id: T::AccountId,
-            subnet_id: u32,
-            subnet_node_id: u32,
-            amount: u128,
-        },
-        DelegateNodeStakeSwapped {
-            account_id: T::AccountId,
-            from_subnet_id: u32,
-            from_subnet_node_id: u32,
-            to_subnet_id: u32,
-            to_subnet_node_id: u32,
-            amount: u128,
-        },
-        DelegateNodeToSubnetDelegateStakeSwapped {
-            account_id: T::AccountId,
-            from_subnet_id: u32,
-            from_subnet_node_id: u32,
-            to_subnet_id: u32,
-            amount: u128,
-        },
-        SubnetDelegateToNodeDelegateStakeSwapped {
-            account_id: T::AccountId,
-            from_subnet_id: u32,
-            to_subnet_id: u32,
-            to_subnet_node_id: u32,
-            amount: u128,
         },
         DelegateBalanceRemoved {
             account_id: T::AccountId,
@@ -531,9 +633,6 @@ pub mod pallet {
         SetMaxBootnodes(u32),
         SetMaxSubnetBootnodeAccess(u32),
         SetSubnetEnactmentEpochs(u32),
-        SetMaxSubnetPauseEpochs(u32),
-        SetMinSubnetRegistrationFee(u128),
-        SetMaxSubnetRegistrationFee(u128),
         SetMinRegistrationCost(u128),
         SetRegistrationCostDecayBlocks(u32),
         SetRegistrationCostAlpha(u128),
@@ -542,11 +641,7 @@ pub mod pallet {
         SetChurnLimits(u32, u32),
         SetChurnLimitMultipliers(u32, u32),
         SetQueueEpochs(u32, u32),
-        SetMinActivationGraceEpochs(u32),
-        SetMaxActivationGraceEpochs(u32),
-        SetMinIdleClassificationEpochs(u32),
-        SetMaxIdleClassificationEpochs(u32),
-        SetIncludedClassificationEpochs(u32, u32),
+        SetProbationRounds(u32, u32),
         SetSubnetStakesLimits(u128, u128),
         SetDelegateStakePercentages(u128, u128),
         SetMinMaxRegisteredNodes(u32, u32),
@@ -555,12 +650,9 @@ pub mod pallet {
         SetBaseValidatorReward(u128),
         SetBaseSlashPercentage(u128),
         SetMaxSlashAmount(u128),
-        SetValidatorDelegateStakeSlashConfig {
+        SetStrongRejectionThreshold {
             threshold: u128,
-            base_percentage: u128,
-            max_amount: u128,
         },
-        SetNetworkMinStakeBalance(u128),
         SetNetworkMaxStakeBalance(u128),
         SetMinActiveNodeStakeEpochs(u32),
         SetMinDelegateStakeDeposit(u128),
@@ -579,9 +671,6 @@ pub mod pallet {
         /// Excess-subnet removal schedule updated as
         /// `(activation_cooldown_epochs, check_interval_epochs)`.
         SetSubnetRemovalIntervals(u32, u32),
-        SetMinSubnetNodeConsecutiveIncludedEpochs(u32),
-        SetMaxSubnetNodeConsecutiveIncludedEpochs(u32),
-        SetSubnetPauseCooldownEpochs(u32),
         SetMaxSwapQueueCallsPerBlock(u32),
         SetMaxSubnetNodeMinWeightDecreaseReputationThreshold(u128),
         SetValidatorRewardK(u64),
@@ -591,16 +680,15 @@ pub mod pallet {
         SetNodeReputationFactors(u128, u128),
         SetMinSubnetReputation(u128),
         SetNotInConsensusSubnetReputationFactor(u128),
-        SetMaxPauseEpochsSubnetReputationFactor(u128),
         SetLessThanMinNodesSubnetReputationFactor(u128),
         SetValidatorAbsentSubnetReputationFactor(u128),
         SetInConsensusSubnetReputationFactor(u128),
         SetOverwatchWeightFactor(u128),
-        SetMaxEmergencyValidatorEpochsMultiplier(u128),
-        SetMaxEmergencySubnetNodes(u32),
         SetOverwatchStakeWeightFactor(u128),
         SetSubnetWeightFactors(SubnetWeightFactorsData),
+        SetSubnetDelegateStakeSmoothingAlpha(u128),
         SetSubnetNetFlowSmoothingAlpha(u128),
+        SetSubnetNetFlowK(u128),
         SetDefaultOverwatchSubnetWeight(u128),
         SetOverwatchValidatorWhitelist(u32, bool),
         SetValidatorRewardMidpoint(u128),
@@ -615,6 +703,8 @@ pub mod pallet {
             start_block: u32,
         },
         SetSubnetOwnerPercentage(u128),
+        SetSubnetRewardCapacitorReleasePercentage(u128),
+        SetMaxSubnetNodeConsensusWeight(u128),
         SetDelegateStakeCooldownEpochs(u32),
         SetNodeDelegateStakeCooldownEpochs(u32),
         SetStakeCooldownEpochs(u32),
@@ -624,9 +714,7 @@ pub mod pallet {
         SetMinSubnetRegistrationEpochs(u32),
         SetSubnetRegistrationEpochs(u32),
         SetMinMaxSubnetNodes(u32, u32),
-        SetMinStakeBalance(u128),
         SetTxRateLimit(u32),
-        SetMinSubnetDelegateStakeFactor(u128),
 
         // Consensus / Validation and Attestation
         ValidatorSubmission {
@@ -639,16 +727,39 @@ pub mod pallet {
             subnet_node_id: u32,
             epoch: u32,
         },
-        ValidatorSlashApplied {
+        /// Resume or unusable historical evidence cancelled this round without rewards or penalties.
+        ConsensusRoundCancelled {
             subnet_id: u32,
-            validator_id: u32,
+            subnet_epoch: u32,
+        },
+        /// A consensus penalty deducted from one subnet node's direct stake.
+        SubnetNodeSlashApplied {
+            subnet_id: u32,
             subnet_node_id: u32,
             attestation_percentage: u128,
             node_stake_amount: u128,
-            validator_delegate_stake_amount: u128,
         },
-        /// A delegate pool lost its final asset unit. Its old shares are permanently invalidated
-        /// and a fresh generation may be initialized after all slash liabilities settle.
+        /// The node slash was rolled back. Its financial deduction can be queued independently.
+        SubnetNodeSlashFailed {
+            subnet_id: u32,
+            subnet_node_id: u32,
+            error: sp_runtime::DispatchError,
+        },
+        /// Financial work is retained for retry without keeping its consensus round open.
+        ConsensusOperationsQueued {
+            subnet_id: u32,
+            /// FIFO IDs wrap with u64::wrapping_add, just like the queue cursors.
+            first_operation_id: u64,
+            operation_count: u32,
+            expires_at: BlockNumberFor<T>,
+        },
+        ConsensusOperationApplied {
+            operation: ConsensusOperation<T::AccountId>,
+        },
+        ConsensusOperationExpired {
+            operation: ConsensusOperation<T::AccountId>,
+        },
+        /// A delegate pool was emptied by withdrawal. Old shares are invalidated before reuse.
         ValidatorDelegatePoolReset {
             validator_id: u32,
             old_generation: u64,
@@ -692,6 +803,8 @@ pub mod pallet {
             prev_reputation: u128,
             new_reputation: u128,
         },
+        /// One final change per node per settlement: intermediate adjustments are calculated
+        /// locally. No event is emitted when the final reputation equals the starting value.
         NodeReputationUpdate {
             subnet_id: u32,
             subnet_node_id: u32,
@@ -740,49 +853,15 @@ pub mod pallet {
             value: u32,
             effective_subnet_epoch: u32,
         },
-        IdleClassificationEpochsUpdate {
+        ProbationRoundsUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u32,
-        },
-        IdleClassificationEpochsUpdateScheduled {
-            subnet_id: u32,
-            owner: T::AccountId,
-            value: u32,
-            effective_subnet_epoch: u32,
-        },
-        IncludedClassificationEpochsUpdate {
-            subnet_id: u32,
-            owner: T::AccountId,
-            value: u32,
-        },
-        IncludedClassificationEpochsUpdateScheduled {
-            subnet_id: u32,
-            owner: T::AccountId,
-            value: u32,
-            effective_subnet_epoch: u32,
         },
         BootnodesUpdated {
             subnet_id: u32,
             added: BTreeMap<PeerId, NetworkBytes<T>>,
             removed: BTreeSet<PeerId>,
-        },
-        SubnetPaused {
-            subnet_id: u32,
-            owner: T::AccountId,
-        },
-        SubnetUnpaused {
-            subnet_id: u32,
-            owner: T::AccountId,
-        },
-        SubnetForked {
-            subnet_id: u32,
-            owner: T::AccountId,
-            subnet_node_ids: Vec<u32>,
-        },
-        SubnetForkRevert {
-            subnet_id: u32,
-            owner: T::AccountId,
         },
         AddSubnetRegistrationInitialValidators {
             subnet_id: u32,
@@ -800,16 +879,10 @@ pub mod pallet {
             min: u128,
             max: u128,
         },
-        SubnetDelegateStakeRewardsPercentageUpdate {
+        SubnetDelegateStakeRewardsPercentageUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u128,
-        },
-        SubnetDelegateStakeRewardsPercentageUpdateScheduled {
-            subnet_id: u32,
-            owner: T::AccountId,
-            value: u128,
-            effective_subnet_epoch: u32,
         },
         MaxRegisteredNodesUpdate {
             subnet_id: u32,
@@ -849,65 +922,79 @@ pub mod pallet {
             owner: T::AccountId,
             value: u128,
         },
-        QueueImmunityEpochsUpdate {
+        QueueImmunityEpochsUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u32,
         },
-        QueueImmunityEpochsUpdateScheduled {
-            subnet_id: u32,
-            owner: T::AccountId,
-            value: u32,
-            effective_subnet_epoch: u32,
-        },
-        ConsensusValidatorNodeCountDecayUpdateScheduled {
-            subnet_id: u32,
-            owner: T::AccountId,
-            value: u128,
-            effective_subnet_epoch: u32,
-        },
-        ConsensusValidatorStakeWeightPowerUpdateScheduled {
-            subnet_id: u32,
-            owner: T::AccountId,
-            value: u128,
-            effective_subnet_epoch: u32,
-        },
-        SubnetNodeMinWeightDecreaseReputationThresholdUpdate {
+        ConsensusValidatorNodeCountDecayUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u128,
         },
-        SubnetNodeMinWeightDecreaseReputationThresholdUpdateScheduled {
-            subnet_id: u32,
-            owner: T::AccountId,
-            value: u128,
-            effective_subnet_epoch: u32,
-        },
-        MinSubnetNodeReputationUpdate {
+        ConsensusValidatorStakeWeightPowerUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u128,
         },
-        MinSubnetNodeReputationUpdateScheduled {
+        SubnetNodeMinWeightDecreaseReputationThresholdUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             value: u128,
-            effective_subnet_epoch: u32,
         },
-        SubnetReputationFactorsUpdateScheduled {
+        MinSubnetNodeReputationUpdated {
+            subnet_id: u32,
+            owner: T::AccountId,
+            value: u128,
+        },
+        SubnetReputationFactorsUpdated {
             subnet_id: u32,
             owner: T::AccountId,
             factors: SubnetReputationFactors,
-            effective_subnet_epoch: u32,
-        },
-        SubnetNodeConsecutiveIncludedEpochsUpdate {
-            subnet_id: u32,
-            owner: T::AccountId,
-            value: u32,
         },
         IdentityUpdated {
             validator_id: u32,
             identity: Option<IdentityData<T>>,
+        },
+        /// Validator pool shares were burned and their balance queued for a subnet pool.
+        /// `id` links to the queue lifecycle events; destination shares are not yet credited.
+        ValidatorToSubnetQueuedSwapCall {
+            id: u32,
+            account_id: T::AccountId,
+            from_validator_id: u32,
+            to_subnet_id: u32,
+            balance: u128,
+            shares_burned: u128,
+        },
+        /// Subnet pool shares were burned and their balance queued for a validator pool.
+        /// `id` links to the queue lifecycle events; destination shares are not yet credited.
+        SubnetToValidatorQueuedSwapCall {
+            id: u32,
+            account_id: T::AccountId,
+            from_subnet_id: u32,
+            to_validator_id: u32,
+            balance: u128,
+            shares_burned: u128,
+        },
+        /// Subnet pool shares were burned and their balance queued for a subnet pool.
+        /// `id` links to the queue lifecycle events; destination shares are not yet credited.
+        SubnetToSubnetQueuedSwapCall {
+            id: u32,
+            account_id: T::AccountId,
+            from_subnet_id: u32,
+            to_subnet_id: u32,
+            balance: u128,
+            shares_burned: u128,
+        },
+        /// Validator pool shares were burned and their balance queued for a validator pool.
+        /// `id` links to the queue lifecycle events; destination shares are not yet credited.
+        ValidatorToValidatorQueuedSwapCall {
+            id: u32,
+            account_id: T::AccountId,
+            from_validator_id: u32,
+            to_validator_id: u32,
+            balance: u128,
+            shares_burned: u128,
         },
         SwapCallQueued {
             id: u32,
@@ -934,10 +1021,6 @@ pub mod pallet {
             balance: u128,
             reason: SwapRefundReason,
         },
-        EmergencyValidatorSetExpired {
-            subnet_id: u32,
-        },
-        SetEmergencyValidatorCooldownEpochs(u32),
     }
 
     /// Errors that can be returned by this pallet.
@@ -953,9 +1036,7 @@ pub mod pallet {
         InvalidChurnLimit,
         InvalidChurnLimitMultiplier,
         InvalidRegistrationQueueEpochs,
-        InvalidIdleClassificationEpochs,
-        InvalidIncludedClassificationEpochs,
-        InvalidSubnetNodeConsecutiveIncludedEpochs,
+        InvalidProbationRounds,
         InvalidOverwatchEpochLengthMultiplier,
         /// Subnet must be registering or activated, this error usually occurs during the enactment period
         SubnetMustBeRegisteringOrActivated,
@@ -969,11 +1050,9 @@ pub mod pallet {
         SubnetNodeIdExhausted,
         /// The next subnet-node identifier already has ownership, stake, or node data.
         SubnetNodeIdOccupied,
-        /// Invalid validator id. Must be validator class
+        /// Validator identity is missing or invalid.
         InvalidValidatorId,
-        InvalidElectedSubnetNode,
         InvalidSubnetNodeClassification,
-        InvalidEmergencySubnetNodeId,
         /// Not subnet owner
         NotSubnetOwner,
         /// Not pending subnet owner
@@ -982,40 +1061,20 @@ pub mod pallet {
         NoPendingSubnetOwner,
         /// Pending subnet owner cannot be the zero account
         InvalidPendingSubnetOwner,
-        /// Cannot pause again until pause cooldown epochs is reached
-        SubnetPauseCooldownActive,
-        /// Pause cooldown must allow at least one complete subnet consensus round.
-        InvalidSubnetPauseCooldownEpochs,
         /// Must be less than maximum registrations per epoch
         InvalidTargetNodeRegistrationsPerEpoch,
         /// Peer ID already in use in subnet, peer, client, and bootnode peer ID must be unique
         PeerIdExist,
         /// Max subnet nodes reached
         MaxSubnetNodes,
-        /// Bootnode peer ID already in use in subnet
-        BootnodePeerIdExist,
-        /// Client peer ID already in use in subnet
-        ClientPeerIdExist,
-        /// Invalid client peer ID
-        InvalidClientPeerId,
         /// Bootnode already in use in subnet
         MultiaddrExist,
-        /// Hotkey doesn't have a subnet node
-        InvalidHotkeySubnetNodeId,
         /// Subnet name already exists
         SubnetNameExist,
         /// Subnet repository already exists
         SubnetRepoExist,
         /// Subnet doesn't exist
         InvalidSubnetId,
-        /// Subnet state must be active to perform this action
-        SubnetMustBeActive,
-        /// Subnet state must be paused to perform this action
-        SubnetMustBePaused,
-        InvalidMinEmergencySubnetNodes,
-        InvalidMaxEmergencySubnetNodes,
-        /// Subnet is paused, cannot perform this action
-        SubnetIsPaused,
         /// Transaction rate limiter exceeded
         TxRateLimitExceeded,
         /// PeerId format invalid
@@ -1026,8 +1085,6 @@ pub mod pallet {
         /// Coldkey not whitelisted to register
         ColdkeyRegistrationWhitelist,
         ValidatorIdNotInWhitelist,
-        /// Validator ID not whitelisted to register
-        NotInitialValidatorRegistrationWhitelist,
         MaxRegisteredNodes,
         MaxQueuedNodes,
         /// A validator identity already owns the maximum cumulative number of subnet nodes.
@@ -1074,8 +1131,6 @@ pub mod pallet {
         InvalidValidatorNodeDelegateStakeWeightTotal,
         /// The distance between the current rate and new rate is too large, see MaxSubnetDelegateStakeRewardsPercentageChange
         DelegateStakePercentageAbsDiffTooLarge,
-        /// Must unstake to register
-        MustUnstakeToRegister,
 
         // Admin
         /// Invalid maximimum subnets, must not exceed maximum allowable
@@ -1083,20 +1138,14 @@ pub mod pallet {
         InvalidMinDelegateStakeDeposit,
         InvalidMaxBootnodes,
         InvalidMaxSubnetBootnodeAccess,
-        InvalidMaxSubnetPauseEpochs,
         NoAvailableSlots,
         /// The monotonically increasing subnet identifier space has been exhausted.
         SubnetIdExhausted,
-        /// The subnet already owns an epoch slot and cannot be assigned another one.
-        SubnetSlotAlreadyAssigned,
-        /// Invalid min subnet nodes, must not be less than minimum allowable
-        InvalidMinSubnetNodes,
         /// Invalid maximimum subnet nodes, must not exceed maximimum allowable
         InvalidMaxSubnetNodes,
         /// Invalid percent number, must be in 1e18 format. Used for elements that only require correct format
         InvalidPercent,
-        /// Emergency validators are set, can't update this value
-        EmergencyValidatorsSet,
+        InvalidSubnetNetFlowK,
         MinSubnetNodeReputation,
         InvalidAbsentDecreaseReputationFactor,
         InvalidIncludedIncreaseReputationFactor,
@@ -1107,15 +1156,11 @@ pub mod pallet {
         InvalidNonAttestorDecreaseReputationFactor,
         InvalidValidatorRewardK,
         InvalidAttestorRewardExponent,
-        InvalidValidatorDelegateStakeSlashConfig,
+        InvalidStrongRejectionThreshold,
         /// Invalid values
         InvalidValues,
-        EmergencyValidatorsActive,
-        EmergencyValidatorCooldownActive,
-        EmergencyQueueMutationNotAllowed,
-        InvalidEmergencyValidatorDuration,
-        InvalidMinNodeBurnRate,
-        InvalidMaxNodeBurnRate,
+        /// Global unpause discarded this round; wait for the next assigned-slot election.
+        ConsensusRoundCancelled,
         InvalidDelegateStakeSubnetRemovalInterval,
         InvalidSubnetRemovalCheckInterval,
         InvalidMinSubnetRegistrationEpochs,
@@ -1131,8 +1176,6 @@ pub mod pallet {
         InvalidAmount,
         /// Not enough balance on Account to stake and keep alive
         NotEnoughBalanceToStake,
-        /// Not enough balance on Account to remove balance and keep alive
-        NotEnoughBalance,
         /// Amount will kill account
         BalanceWithdrawalError,
         /// Burn failed, amount will kill account
@@ -1142,7 +1185,6 @@ pub mod pallet {
         TransferToSelfNotAllowed,
         MaxStakeReached,
         MinDelegateStakeDepositNotReached,
-        MinNodeDelegateStakeDepositNotReached,
         // if min stake not met on both stake and unstake
         MinStakeNotReached,
         // delegate staking
@@ -1153,6 +1195,10 @@ pub mod pallet {
         StakeSlippageExceeded,
         /// Delegate-pool assets exist without any corresponding real shares.
         DelegatePoolInvariantViolation,
+        ConsensusOperationPoolGenerationMismatch,
+        NodeStakeReservedForPendingSlash,
+        PendingNodeSlashReservationLimit,
+        PendingNodeSlashReservationMissing,
         /// Rewards may only enter a pool with delegator-owned circulating shares.
         DelegatePoolNotActive,
         // Maximum unlockings reached for the unbonding ledger, see MaxUnbondings
@@ -1168,16 +1214,8 @@ pub mod pallet {
         /// The execution deadline must include the complete mandatory queue delay.
         InvalidSwapDeadline,
         NoStakeUnbondingsOrCooldownNotMet,
-        MinDelegateStake,
-        /// Elected node principal is locked until its snapshotted round can be settled.
-        ElectedValidatorCannotUnstake,
         /// Elected validator on current epoch cannot remove to ensure they are able to be rewarded or penalized
         ElectedValidatorCannotRemove,
-        /// Outgoing validator-pool stake is locked until every slashable elected round settles.
-        ValidatorDelegateStakeSlashLocked,
-        /// A subnet cannot be removed while its last elected round still requires settlement.
-        ConsensusRoundPendingSettlement,
-        MinActiveNodeStakeEpochs,
         /// Shares entered is zero, must be greater than
         SharesZero,
         /// Amount entered is zero, must be greater than
@@ -1186,8 +1224,6 @@ pub mod pallet {
         /// Consensus submission doesn't exist on this epoch
         InvalidSubnetConsensusSubmission,
         SubnetActivatedAlready,
-        /// Subnet not qualified for removal
-        InvalidSubnetRemoval,
 
         // Validation and Attestation
         /// Subnet rewards data already submitted by validator
@@ -1201,23 +1237,17 @@ pub mod pallet {
         AlreadyAttested,
         /// Score overflow
         ScoreOverflow,
-        /// Attestor weight overflow
-        AttestorWeightOverflow,
+        /// A node's normalized Q18 score exceeds the network consensus weight cap.
+        MaxSubnetNodeConsensusWeightExceeded,
+        /// Election-time voting weights are missing or inconsistent with the elected round.
+        InvalidConsensusAttestorWeightSnapshot,
         ElectionSlotInsertFail,
         /// Not the key owner
         NotKeyOwner,
         /// Subnet Node param A must be unique
         SubnetNodeUniqueParamTaken,
-        // Hotkey already registered to coldkey
-        HotkeyAlreadyRegisteredToColdkey,
         /// Burn amount exceeds maximum burn amount allowable
         MaxBurnAmountExceeded,
-        // Hotkey not registered to coldkey
-        OldHotkeyNotRegistered,
-        /// Identity is taken by another coldkey
-        IdentityTaken,
-        /// Identity field cannot be empty
-        IdentityFieldEmpty,
         /// No change between current and new delegate reward rate, make sure to increase or decrease it
         NoDelegateRewardRateChange,
         /// Invalid delegate reward rate above 100%
@@ -1229,8 +1259,6 @@ pub mod pallet {
         DelegateAccountRateIsNone,
         DelegateAccountCannotBeHotkey,
         DelegateAccountCannotBeColdkey,
-        NotDelegateAccountOwner,
-        NoDelegateAccountSet,
         /// Rate of change to great for decreasing reward rate, see MaxRewardRateDecrease
         SurpassesMaxRewardRateDecrease,
         /// Too many updates to reward rate in the NodeRewardRateUpdatePeriod
@@ -1242,7 +1270,6 @@ pub mod pallet {
         /// Hotkey has an owner and hotkeys must be unique to each node. If you're the owner, use a fresh hotkey
         HotkeyHasOwner,
         ColdkeyMatchesHotkey,
-        PeerIdsMustBeUnique,
         NoCommitFound,
         /// Reveal doesn't match commit or no commit
         RevealMismatch,
@@ -1250,8 +1277,14 @@ pub mod pallet {
         CommitsEmpty,
         /// Reveals vector is empty
         RevealsEmpty,
-        /// Already committed on this epoch and subnet ID
+        /// This Overwatch node already submitted its commitment batch for the epoch.
         AlreadyCommitted,
+        /// This Overwatch node already submitted its complete reveal batch for the epoch.
+        AlreadyRevealed,
+        /// An Overwatch commit or reveal batch contains a duplicate subnet ID.
+        DuplicateOverwatchSubnetId,
+        /// Reveal subnet IDs must exactly match the node's complete commitment set.
+        RevealSetMismatch,
         /// Invalid subnet weight, must be below percentage factor 1e18
         InvalidWeight,
         /// Maximum overwatch nodes reached
@@ -1262,6 +1295,8 @@ pub mod pallet {
         MaxOverwatchRevealRecords,
         /// Overwatch registration is disabled during the bootstrap Overwatch epoch (epoch zero)
         OverwatchEpochIsZero,
+        MissingOverwatchEpochSnapshot,
+        OverwatchNodeNotEligibleForEpoch,
         /// Account already in bootnode access list
         InBootnodeAccessList,
         /// Account not in bootnode access list
@@ -1286,46 +1321,16 @@ pub mod pallet {
         SwapCallNotFound,
         /// Validator identity is not authorized to operate an Overwatch node.
         ValidatorNotOverwatchWhitelisted,
-        /// Whitelist approval cannot be revoked while the validator owns an active node.
+        /// Whitelist approval cannot be revoked while the validator owns an active Overwatch node.
         ActiveOverwatchNodeCannotBeUnwhitelisted,
         MultiaddrInvalidVarint,
         MultiaddrInvalidProtocol,
         MultiaddrInvalidAddress,
         MultiaddrTruncated,
-    }
-
-    /// Subnet data
-    ///
-    /// # Fields
-    ///
-    /// * `id` - Unique identifier.
-    /// * `friendly_id` - Friendly ID always between 1-max subnets.
-    /// * `name` - Unique name of the subnet.
-    /// * `repo` - Unique repository of the subnet.
-    /// * `description` - Description of what the subnet does and use cases.
-    /// * `misc` - Misc data.
-    /// * `consensus_mechanism` - Consensus mechanism assigned to the subnet.
-    /// * `state` - Registered, Active, or Paused.
-    /// * `consensus_eligible_from_subnet_epoch` - First subnet epoch in which an active subnet may
-    ///   elect a validator. `None` while registered or paused.
-    /// * `pause` - Global and subnet epoch markers for the current pause. Present only while
-    ///   the subnet is paused.
-    #[derive(
-        Default,
-        Encode,
-        Decode,
-        Copy,
-        Clone,
-        PartialEq,
-        Eq,
-        RuntimeDebugNoBound,
-        scale_info::TypeInfo,
-    )]
-    pub struct SubnetPauseData {
-        /// General blockchain epoch in which the current pause began.
-        pub started_global_epoch: u32,
-        /// Phase-aware subnet epoch observed when the current pause began.
-        pub started_subnet_epoch: u32,
+        /// Queued swap principal is below the minimum queued swap balance.
+        SwapBalanceBelowMinimum,
+        /// The active node election index is missing or disagrees with its slot vector.
+        InvalidNodeElectionSlotIndex,
     }
 
     /// Consensus mechanism used by a subnet.
@@ -1334,12 +1339,13 @@ pub mod pallet {
     #[derive(
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Copy,
         Clone,
         PartialOrd,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         Ord,
         scale_info::TypeInfo,
     )]
@@ -1354,8 +1360,18 @@ pub mod pallet {
         }
     }
 
+    /// Subnet identity, metadata, and lifecycle state. Activation sets the first local
+    /// consensus epoch; registered subnets have no consensus eligibility yet.
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebugNoBound, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
     )]
     pub struct SubnetData {
         pub id: u32,
@@ -1367,14 +1383,12 @@ pub mod pallet {
         pub consensus_mechanism: ConsensusMechanism,
         pub state: SubnetState,
         pub consensus_eligible_from_subnet_epoch: Option<u32>,
-        pub pause: Option<SubnetPauseData>,
     }
 
     /// Operational states of a subnet in its lifecycle.
     ///
-    /// This enum tracks the current state of a subnet from registration through activation
-    /// and potential pausing. Subnets progress through these states based on time, owner
-    /// actions, and network conditions.
+    /// This enum tracks a subnet from registration through activation. Subnets progress through
+    /// these states based on time, owner actions, and network conditions.
     ///
     /// # Variants
     ///
@@ -1386,19 +1400,13 @@ pub mod pallet {
     /// * `Active` - The subnet can perform preparation maintenance. It participates in
     ///   consensus once its `consensus_eligible_from_subnet_epoch` has been reached.
     ///
-    /// * `Paused` - The subnet has been temporarily suspended by the owner. While paused,
-    ///   no new election or operational maintenance occurs and no new nodes can register,
-    ///   but an already-elected historical round may still be submitted, attested, allocated,
-    ///   and settled. Existing nodes and stake remain in place. The owner can resume the subnet
-    ///   to return it to `Active`, or it may be removed after maximum-pause enforcement.
-    ///
     /// # State Transitions
     ///
     /// The typical lifecycle is:
     /// ```text
-    /// Registered → Active ⇄ Paused
-    ///            ↓        ↓       ↓
-    ///          Removed (terminal state, not in enum)
+    /// Registered → Active
+    ///     ↓           ↓
+    /// Removed (terminal state, not in enum)
     /// ```
     #[derive(
         Default,
@@ -1407,11 +1415,12 @@ pub mod pallet {
         Copy,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialOrd,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         Ord,
         scale_info::TypeInfo,
     )]
@@ -1419,7 +1428,6 @@ pub mod pallet {
         #[default]
         Registered,
         Active,
-        Paused,
     }
 
     /// Configuration data for a subnet during its registration phase before activation.
@@ -1455,7 +1463,15 @@ pub mod pallet {
     ///   the subnet owner and whitelisted accounts. This is informational metadata for
     ///   network coordination.
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebugNoBound, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
     )]
     #[scale_info(skip_type_params(T))]
     pub struct RegistrationSubnetData<T: Config> {
@@ -1484,16 +1500,12 @@ pub mod pallet {
     /// * `description` - A text description explaining the subnet's purpose and functionality.
     /// * `misc` - Miscellaneous metadata that doesn't fit other categories.
     /// * `consensus_mechanism` - Consensus mechanism assigned to the subnet.
-    /// * `state` - The current operational state of the subnet (e.g., active, paused, removed).
+    /// * `state` - The current operational state of the subnet (registered or active).
     ///   See `SubnetState` for possible values.
     /// * `consensus_eligible_from_subnet_epoch` - First subnet-local epoch in which an active subnet
-    ///   may elect a validator. This is absent for registered and paused subnets.
-    /// * `pause_started_global_epoch` - General blockchain epoch in which the current pause
-    ///   episode began. This is present only while the subnet is paused.
-    /// * `pause_started_subnet_epoch` - Phase-aware subnet-local epoch in which the current
-    ///   pause episode began. This is present only while the subnet is paused.
-    /// * `churn_limit` - Maximum number of nodes that can change classification (join/leave
-    ///   active participation) per epoch, preventing network instability from rapid turnover.
+    ///   may elect a validator. This is absent for registered subnets.
+    /// * `churn_limit` - Maximum Queued nodes admitted as Probation per eligible subnet epoch.
+    ///   This does not limit Probation-to-Active promotions or node removals.
     /// * `churn_limit_multiplier` - The multiplier for the ChurnLimit
     /// * `min_stake` - Minimum stake required for a node to register and participate in this subnet.
     /// * `max_stake` - Maximum stake a single node can hold in this subnet, promoting
@@ -1503,23 +1515,21 @@ pub mod pallet {
     /// * `target_node_registrations_per_epoch` - Target number of new node registrations per
     ///   epoch, used to dynamically adjust burn rates.
     /// * `subnet_node_queue_epochs` - Number of epochs nodes spend in the queue before being
-    ///   eligible for activation.
+    ///   eligible for admission as Probation.
     /// * `pending_subnet_node_queue_epochs` - A scheduled queue-duration update and the subnet
     ///   epoch when it becomes effective.
-    /// * `idle_classification_epochs` - Number of epochs a node remains in `Idle` classification
-    ///   before transitioning to `Included`.
-    /// * `included_classification_epochs` - Number of epochs a node remains in `Included`
-    ///   classification before becoming eligible for `Validator` status.
+    /// * `probation_rounds` - Consecutive qualifying inclusions required for promotion to Active,
+    ///   together with full reputation. Non-qualifying rounds do not advance the counter.
     /// * `delegate_stake_percentage` - Percentage of subnet rewards allocated to delegate stakers,
     ///   represented as a fixed-point number (where 1e18 = 100%).
     /// * `node_burn_rate_alpha` - Smoothing factor (alpha) used in the exponential moving average
     ///   calculation for dynamic burn rate adjustments. Must be <= 1e18 (100%).
-    /// * `max_registered_nodes` - Maximum total number of nodes allowed to be registered in
-    ///   this subnet simultaneously.
+    /// * `max_registered_nodes` - Maximum registration-queue length, separate from the
+    ///   network-wide cap on admitted Probation and Active nodes in each subnet.
     /// * `owner` - Optional account ID of the subnet owner who created and manages the subnet.
     /// * `pending_owner` - Optional account ID of a pending new owner during ownership transfer.
-    /// * `registration_epoch` - Optional epoch when the subnet was registered. Present during
-    ///   the enactment period before activation.
+    /// * `registration_epoch` - Optional logical registration epoch, shifted forward on global
+    ///   resume. Present throughout registration and enactment; removed on activation.
     /// * `slot_index` - Optional slot index if the subnet is scheduled for consensus operations
     ///   in a specific slot rotation.
     /// * `bootnode_access` - Set of coldkey accounts that are authorized to register and operate
@@ -1528,11 +1538,10 @@ pub mod pallet {
     ///   allowing new nodes to discover and join the network.
     /// * `total_nodes` - Total count of all registered nodes in the subnet, regardless of
     ///   classification or activity status.
-    /// * `total_active_nodes` - Count of nodes that are actively participating in consensus
-    ///   (nodes with `Idle`, `Included`, or `Validator` classification).
+    /// * `total_admitted_nodes` - Population occupying subnet capacity: Probation and Active.
     /// * `total_electable_nodes` - Count of nodes eligible to be elected as validators
-    ///   (nodes with `Validator` classification).
-    /// * `current_min_delegate_stake` - The current minimum required subnet delegate stake balance.
+    ///   (physical Active election slots; effective eligibility excludes pending removals).
+    /// * `current_min_delegate_stake` - The governance-configured base delegate balance for all subnets.
     pub const DEFAULT_ABSENT_DECREASE_REPUTATION_FACTOR: u128 = 100000000000000000;
     pub const DEFAULT_INCLUDED_INCREASE_REPUTATION_FACTOR: u128 = 100000000000000000;
     pub const DEFAULT_BELOW_MIN_WEIGHT_DECREASE_REPUTATION_FACTOR: u128 = 100000000000000000;
@@ -1545,12 +1554,13 @@ pub mod pallet {
     #[derive(
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Copy,
         Clone,
         PartialOrd,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         Ord,
         scale_info::TypeInfo,
     )]
@@ -1581,96 +1591,16 @@ pub mod pallet {
     }
 
     #[derive(
-        Encode,
-        Decode,
-        Copy,
-        Clone,
-        PartialOrd,
-        PartialEq,
-        Eq,
-        RuntimeDebugNoBound,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    pub struct PendingSubnetReputationFactors {
-        pub effective_subnet_epoch: u32,
-        pub factors: SubnetReputationFactors,
-    }
-
-    #[derive(
-        Encode,
-        Decode,
-        Copy,
-        Clone,
-        PartialOrd,
-        PartialEq,
-        Eq,
-        RuntimeDebugNoBound,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    pub struct SubnetReputationFactorSchedule {
-        pub current: SubnetReputationFactors,
-        pub pending: Option<PendingSubnetReputationFactors>,
-    }
-
-    impl Default for SubnetReputationFactorSchedule {
-        fn default() -> Self {
-            Self {
-                current: SubnetReputationFactors::default(),
-                pending: None,
-            }
-        }
-    }
-
-    impl SubnetReputationFactorSchedule {
-        pub fn factors_for_epoch(&self, evaluated_subnet_epoch: u32) -> SubnetReputationFactors {
-            match self.pending {
-                Some(pending) if pending.effective_subnet_epoch <= evaluated_subnet_epoch => {
-                    pending.factors
-                }
-                _ => self.current,
-            }
-        }
-
-        pub fn pending_after(
-            &self,
-            current_subnet_epoch: u32,
-        ) -> Option<PendingSubnetReputationFactors> {
-            self.pending
-                .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch)
-        }
-    }
-
-    #[derive(
         Default,
         Encode,
         Decode,
-        Clone,
-        PartialEq,
-        Eq,
-        RuntimeDebugNoBound,
-        PartialOrd,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    pub struct EmergencyConsensusSnapshot {
-        pub subnet_node_ids: Vec<u32>,
-        pub reputation_factors: SubnetReputationFactors,
-        pub min_subnet_node_reputation: u128,
-        pub min_weight_decrease_reputation_threshold: u128,
-    }
-
-    #[derive(
-        Default,
-        Encode,
-        Decode,
+        codec::DecodeWithMemTracking,
         Copy,
         Clone,
         PartialOrd,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         Ord,
         scale_info::TypeInfo,
     )]
@@ -1694,25 +1624,17 @@ pub mod pallet {
                 || self.validator_absent_decrease.is_some()
                 || self.validator_non_consensus_decrease.is_some()
         }
-
-        pub fn requires_no_emergency_validators(&self) -> bool {
-            self.absent_decrease.is_some()
-                || self.below_min_weight_decrease.is_some()
-                || self.non_attestor_decrease.is_some()
-                || self.non_consensus_attestor_decrease.is_some()
-                || self.validator_absent_decrease.is_some()
-                || self.validator_non_consensus_decrease.is_some()
-        }
     }
 
     #[derive(
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialOrd,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         Ord,
         scale_info::TypeInfo,
     )]
@@ -1727,31 +1649,21 @@ pub mod pallet {
         pub consensus_mechanism: ConsensusMechanism,
         pub state: SubnetState,
         pub consensus_eligible_from_subnet_epoch: Option<u32>,
-        pub pause_started_global_epoch: Option<u32>,
-        pub pause_started_subnet_epoch: Option<u32>,
         pub churn_limit: u32,
         pub churn_limit_multiplier: u32,
         pub min_stake: u128,
         pub max_stake: u128,
         pub queue_immunity_epochs: u32,
-        pub pending_queue_immunity_epochs: Option<PendingOwnerU32Update<T>>,
         pub target_node_registrations_per_epoch: u32,
         pub node_registrations_this_epoch: u32,
         pub subnet_node_queue_epochs: u32,
-        pub pending_subnet_node_queue_epochs: Option<PendingOwnerU32Update<T>>,
-        pub idle_classification_epochs: u32,
-        pub pending_idle_classification_epochs: Option<PendingOwnerU32Update<T>>,
-        pub included_classification_epochs: u32,
-        pub pending_included_classification_epochs: Option<PendingOwnerU32Update<T>>,
+        pub pending_subnet_node_queue_epochs: Option<PendingU32Update<T>>,
+        pub probation_rounds: u32,
         pub delegate_stake_percentage: u128,
-        pub pending_delegate_stake_percentage:
-            Option<PendingSubnetDelegateStakeRewardsPercentageUpdate<T>>,
         pub last_delegate_stake_rewards_update: u32,
         pub consensus_validator_node_count_decay: u128,
-        pub pending_consensus_validator_node_count_decay: Option<PendingOwnerU128Update<T>>,
         pub last_consensus_validator_node_count_decay_update: Option<u32>,
         pub consensus_validator_stake_weight_power: u128,
-        pub pending_consensus_validator_stake_weight_power: Option<PendingOwnerU128Update<T>>,
         pub last_consensus_validator_stake_weight_power_update: Option<u32>,
         pub node_burn_rate_alpha: u128,
         pub current_node_burn_rate: u128,
@@ -1761,11 +1673,8 @@ pub mod pallet {
         pub registration_epoch: Option<u32>,
         pub slot_index: Option<u32>,
         pub subnet_node_min_weight_decrease_reputation_threshold: u128,
-        pub pending_subnet_node_min_weight_decrease_reputation_threshold:
-            Option<PendingOwnerU128Update<T>>,
         pub reputation: u128,
         pub min_subnet_node_reputation: u128,
-        pub pending_min_subnet_node_reputation: Option<PendingOwnerU128Update<T>>,
         pub absent_decrease_reputation_factor: u128,
         pub included_increase_reputation_factor: u128,
         pub below_min_weight_decrease_reputation_factor: u128,
@@ -1773,11 +1682,10 @@ pub mod pallet {
         pub non_consensus_attestor_decrease_reputation_factor: u128,
         pub validator_absent_subnet_node_reputation_factor: u128,
         pub validator_non_consensus_subnet_node_reputation_factor: u128,
-        pub pending_reputation_factors: Option<PendingSubnetReputationFactors>,
         pub bootnode_access: BTreeSet<T::AccountId>,
         pub bootnodes: BTreeMap<PeerId, NetworkBytes<T>>,
         pub total_nodes: u32,
-        pub total_active_nodes: u32,
+        pub total_admitted_nodes: u32,
         pub total_electable_nodes: u32,
         pub current_min_delegate_stake: u128,
         pub total_subnet_stake: u128,
@@ -1786,7 +1694,16 @@ pub mod pallet {
     }
 
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, Ord, PartialOrd, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        Ord,
+        PartialOrd,
+        scale_info::TypeInfo,
     )]
     pub struct DelegateAccount<AccountId> {
         pub account_id: AccountId,
@@ -1806,10 +1723,11 @@ pub mod pallet {
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         PartialOrd,
         Ord,
         scale_info::TypeInfo,
@@ -1820,62 +1738,70 @@ pub mod pallet {
         pub multiaddr: Option<NetworkBytes<T>>,
     }
 
-    /// A subnet node representing a participant in a subnet.
-    ///
-    /// This struct contains all the identity, network, and operational data for a node
-    /// participating in a subnet. Nodes progress through different classification levels
-    /// and can earn rewards based on their performance and delegate stake.
-    ///
-    /// # Fields
-    ///
-    /// * `id` - The unique subnet node ID assigned when the node registers to the subnet.
-    ///   This ID is used throughout consensus operations to reference the node.
-    /// * `hotkey` - The unique hotkey account associated with this node. The hotkey is used
-    ///   for signing transactions and identifying the node operator.
-    /// * `validator_id` - The validator identity ID that owns this subnet node.
-    /// * `peer_info` - The optional peer ID and multiaddress used for subnet communication and
-    ///   peer-to-peer networking.
-    /// * `bootnode_peer_info` - The peer ID and multiaddress used when this node operates as a bootnode,
-    ///   helping new nodes discover and connect to the subnet network.
-    /// * `client_peer_info` - The peer ID and multiaddress used when this node operates in client-only
-    ///   mode, allowing it to participate in the network without full consensus responsibilities.
-    /// * `classification` - The current classification status of the node, tracking its
-    ///   progression through registration, activation, and validator eligibility stages.
-    ///   See `SubnetNodeClassification` for details on lifecycle stages.
-    /// * `unique` - Optional field for storing unique, node-specific data that must be distinct
-    ///   across all nodes in the subnet. Can be used for custom node identifiers or properties.
-    ///   Limited to `T::MaxVectorLength` bytes.
-    /// * `non_unique` - Optional field for storing miscellaneous data that doesn't need to be
-    ///   unique across nodes. Can be used for metadata, configuration, or other supplementary
-    ///   information. Limited to `T::MaxVectorLength` bytes.
+    /// Live operational state shared by admitted storage, queued storage, and the queue.
+    /// Networking/descriptive payloads belong to `SubnetNodeMetadata`.
     #[derive(
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        Debug,
         PartialOrd,
         Ord,
         scale_info::TypeInfo,
     )]
-    #[scale_info(skip_type_params(T))]
-    pub struct SubnetNode<T: Config> {
+    pub struct SubnetNode {
         pub id: u32,
         pub validator_id: u32,
+        pub classification: SubnetNodeClassification,
+    }
+
+    /// Optional metadata, keyed by (subnet ID, node ID) across admission and deferred cleanup.
+    #[derive(
+        frame_support::DefaultNoBound,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
+    )]
+    #[scale_info(skip_type_params(T))]
+    pub struct NodeMetadata<T: Config> {
         pub peer_info: Option<PeerInfo<T>>,
         pub bootnode_peer_info: Option<PeerInfo<T>>,
         pub client_peer_info: Option<PeerInfo<T>>,
-        pub classification: SubnetNodeClassification,
         pub unique: Option<NetworkBytes<T>>,
         pub non_unique: Option<NetworkBytes<T>>,
+    }
+
+    impl<T: Config> NodeMetadata<T> {
+        pub fn is_empty(&self) -> bool {
+            self.peer_info.is_none()
+                && self.bootnode_peer_info.is_none()
+                && self.client_peer_info.is_none()
+                && self.unique.is_none()
+                && self.non_unique.is_none()
+        }
     }
 
     /// Subnet Node Info
     /// RPC helper
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebugNoBound, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
     )]
     #[scale_info(skip_type_params(T))]
     pub struct SubnetNodeInfo<T: Config> {
@@ -1893,13 +1819,21 @@ pub mod pallet {
         pub stake_balance: u128,
         pub subnet_node_reputation: Option<u128>,
         pub node_slot_index: Option<u32>,
-        pub consecutive_idle_epochs: u32,
-        pub consecutive_included_epochs: u32,
+        pub probation_progress: u32,
     }
 
     /// RPC helper for node stakes
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, PartialOrd, Ord, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        scale_info::TypeInfo,
     )]
     pub struct SubnetNodeStakeInfo<AccountId> {
         pub subnet_id: Option<u32>,
@@ -1923,10 +1857,11 @@ pub mod pallet {
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         PartialOrd,
         Ord,
         scale_info::TypeInfo,
@@ -1937,38 +1872,12 @@ pub mod pallet {
         pub balance: u128,
     }
 
-    /// Classification levels for subnet nodes, representing their participation status.
-    ///
-    /// This enum defines the lifecycle stages of a subnet node, from initial registration
-    /// through active participation in consensus. Nodes progress through these classes
-    /// based on their participation and performance, with automatic transitions occurring
-    /// during consensus epochs.
-    ///
-    /// The ordering of variants is significant for the `has_classification` function,
-    /// which checks if a node has reached at least a certain classification level.
-    ///
-    /// # Variants
-    ///
-    /// * `Registered` - The subnet node has been registered but is not yet included in
-    ///   consensus operations. Nodes in this class are waiting in the queue to become active.
-    ///   This is the default initial state for new nodes.
-    /// * `Idle` - The subnet node is activated and waiting for their first consensus epoch.
-    ///   Nodes remain in this class until they appear in a successful consensus submission,
-    ///   at which point they automatically transition to `Included`.
-    /// * `Included` - The subnet node has been included in at least one successful consensus
-    ///   epoch. This indicates the node is actively participating and being scored by validators.
-    ///   Nodes automatically transition from `Idle` to `Included` after their first appearance
-    ///   in consensus data.
-    /// * `Validator` - The subnet node is eligible to become a validator and submit consensus
-    ///   data. Nodes automatically transition from `Included` to `Validator` after appearing
-    ///   in a successful consensus epoch while in the `Included` class.
-    ///
-    /// # State Transitions
-    ///
-    /// The typical progression is:
-    /// ```text
-    /// Registered → Idle → Included → Validator
-    /// ```
+    /// Ordered node lifecycle: Queued -> Probation -> Active.
+    /// Queued nodes await capacity and queue maturity. Admitted Probation nodes can be scored
+    /// but cannot vote, propose, or earn node rewards. Ordinary strongly endorsed inclusions
+    /// advance probation; promotion also requires full reputation. Active nodes can participate
+    /// in consensus and earn rewards. Bootstrap registrations enter Active directly.
+    /// The order supports minimum-class checks; SCALE and precompile codes are 0, 1, and 2.
     #[derive(
         Default,
         EnumIter,
@@ -1976,57 +1885,47 @@ pub mod pallet {
         Copy,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialOrd,
         PartialEq,
         Eq,
-        RuntimeDebug,
+        Debug,
         Ord,
         scale_info::TypeInfo,
     )]
     pub enum SubnetNodeClass {
         #[default]
-        Registered,
-        Idle,
-        Included,
-        Validator,
-    }
-
-    impl SubnetNodeClass {
-        /// Increments the node class, but if already at the highest level, stays at Validator.
-        pub fn next(&self) -> Self {
-            let new_value = (*self as usize) + 1; // Increment the enum value
-            Self::from_repr(new_value).unwrap_or(*self) // If out of bounds, return the current value
-        }
-
-        /// Decrements the node class, but if already at the lowest level, stays at Registered.
-        pub fn previous(&self) -> Self {
-            if *self == Self::Registered {
-                return Self::Registered; // Stay at the lowest level
-            }
-            let new_value = (*self as usize) - 1; // Decrement the enum value
-            Self::from_repr(new_value).unwrap_or(*self) // If out of bounds, return the current value
-        }
+        Queued = 0,
+        Probation = 1,
+        Active = 2,
     }
 
     #[derive(
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialEq,
         Eq,
-        RuntimeDebug,
+        Debug,
         Ord,
         PartialOrd,
         scale_info::TypeInfo,
     )]
     pub struct SubnetNodeClassification {
         pub node_class: SubnetNodeClass,
+        /// Queued: first logical queue epoch, excluding all global paused blocks.
+        /// Probation/Active: first ordinary subnet-local epoch for this classification.
+        /// Admission replaces the queued timestamp with the ordinary subnet epoch.
+        /// Probation progress is tracked separately as qualifying inclusions, not elapsed time.
         pub start_epoch: u32,
     }
 
-    impl<T: Config> SubnetNode<T> {
+    impl SubnetNode {
+        /// Supply a logical queue epoch for Queued nodes and an ordinary subnet epoch for
+        /// admitted nodes, matching the clock of this node's stored classification.
         pub fn has_classification(&self, required: &SubnetNodeClass, subnet_epoch: u32) -> bool {
             self.classification.node_class >= *required
                 && self.classification.start_epoch <= subnet_epoch
@@ -2039,15 +1938,25 @@ pub mod pallet {
     /// only needs the node ID, validator identity, and proposal-time classification. Keeping the
     /// hot historical submission compact prevents unrelated RPC payload size from dominating the
     /// proof charged to `on_initialize`.
-    #[derive(Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebug, scale_info::TypeInfo)]
+    #[derive(
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        scale_info::TypeInfo,
+    )]
     pub struct ConsensusSubnetNode {
         pub id: u32,
         pub validator_id: u32,
         pub classification: SubnetNodeClassification,
     }
 
-    impl<T: Config> From<&SubnetNode<T>> for ConsensusSubnetNode {
-        fn from(node: &SubnetNode<T>) -> Self {
+    impl From<&SubnetNode> for ConsensusSubnetNode {
+        fn from(node: &SubnetNode) -> Self {
             Self {
                 id: node.id,
                 validator_id: node.validator_id,
@@ -2060,7 +1969,15 @@ pub mod pallet {
     ///
     /// Scoring is calculated off-chain between subnet nodes hosting AI subnets together
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebugNoBound, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
     )]
     pub struct SubnetNodeConsensusData {
         pub subnet_node_id: u32,
@@ -2101,10 +2018,11 @@ pub mod pallet {
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         PartialOrd,
         Ord,
         scale_info::TypeInfo,
@@ -2142,7 +2060,15 @@ pub mod pallet {
     ///   metadata, signatures, or other information for off-chain verification or
     ///   coordination purposes.
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebugNoBound, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
     )]
     #[scale_info(skip_type_params(T))]
     pub struct AttestEntry<T: Config> {
@@ -2153,7 +2079,17 @@ pub mod pallet {
     }
 
     /// Snapshotted attestor weights for a subnet consensus submission.
-    #[derive(Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebug, scale_info::TypeInfo)]
+    #[derive(
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        scale_info::TypeInfo,
+    )]
     pub struct ConsensusAttestorWeightSnapshot {
         pub weights: BTreeMap<u32, u128>,
         pub total_weight: u128,
@@ -2161,7 +2097,16 @@ pub mod pallet {
 
     /// Immutable rules governing one elected subnet consensus round.
     #[derive(
-        Default, Encode, Decode, Copy, Clone, PartialEq, Eq, RuntimeDebug, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Copy,
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        scale_info::TypeInfo,
     )]
     pub struct ConsensusPolicySnapshot {
         pub min_attestation_percentage: u128,
@@ -2174,9 +2119,7 @@ pub mod pallet {
         pub attestor_min_reward_factor: u128,
         pub base_slash_percentage: u128,
         pub max_slash_amount: u128,
-        pub validator_delegate_stake_slash_threshold: u128,
-        pub base_validator_delegate_stake_slash_percentage: u128,
-        pub max_validator_delegate_stake_slash_amount: u128,
+        pub strong_rejection_threshold: u128,
         pub validator_absent_subnet_reputation_factor: u128,
         pub in_consensus_subnet_reputation_factor: u128,
         pub not_in_consensus_subnet_reputation_factor: u128,
@@ -2187,24 +2130,31 @@ pub mod pallet {
         pub subnet_delegate_stake_rewards_percentage: u128,
         pub consensus_validator_node_count_decay: u128,
         pub consensus_validator_stake_weight_power: u128,
-        pub idle_classification_epochs: u32,
-        pub included_classification_epochs: u32,
+        pub probation_rounds: u32,
         pub queue_immunity_epochs: u32,
         pub reputation_factors: SubnetReputationFactors,
     }
 
     /// Validator identity, candidate set, and immutable policy selected for a subnet epoch.
-    #[derive(Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebug, scale_info::TypeInfo)]
+    #[derive(
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        scale_info::TypeInfo,
+    )]
     pub struct ElectedConsensusRound {
         pub validator_subnet_node_id: u32,
         pub validator_id: u32,
-        pub emergency: Option<EmergencyConsensusSnapshot>,
         pub eligible_subnet_node_ids: Vec<u32>,
         pub eligible_validator_identity_ids: BTreeMap<u32, u32>,
         /// Direct node principal exposed to penalties for this round. Later stake additions must
         /// not inherit liability for conduct that predates them.
         pub validator_node_stake_balance: u128,
-        pub validator_delegate_stake_balance: u128,
         pub policy: ConsensusPolicySnapshot,
     }
 
@@ -2218,8 +2168,6 @@ pub mod pallet {
     ///   proposed this consensus data.
     /// * `validator_node_stake_balance` - Direct node principal snapshotted at election and
     ///   therefore exposed to this round's node penalty.
-    /// * `validator_delegate_stake_balance` - The validator identity pool balance snapshotted
-    ///   when this round's validator was elected.
     /// * `validator_epoch_progress` - The percent process of the epoch when the validator submitted
     ///   consensus data, represented as 1e18.
     /// * `validator_reward_factor` - The reward factor of the validator.
@@ -2235,14 +2183,13 @@ pub mod pallet {
     /// * `data_length` - The number of peers included in the consensus data. This provides
     ///   quick access to the size of the consensus without iterating through the data vector.
     /// * `data` - A vector of consensus data entries, where each entry contains a subnet
-    ///   node ID and their corresponding score. Only peers with `Included` classification
+    ///   node ID and their corresponding score. Only Probation and Active peers
     ///   are present in this vector.
     /// * `attests` - A map of subnet node IDs to their attestation entries. Each entry
     ///   contains the block number when the attestation was made and optional attestation
     ///   data. This tracks which validators have attested to this consensus submission.
-    /// * `subnet_nodes` - A vector of all active subnet nodes that are eligible for
-    ///   consensus and rewards. This includes nodes with `Idle` classification and above,
-    ///   retrieved at the time of consensus submission for efficient processing.
+    /// * `subnet_nodes` - Admitted Probation and Active nodes captured at proposal time
+    ///   for settlement. Only nodes captured as Active can attest and earn node rewards.
     /// * `prioritize_queue_node_id` - Optional node ID from the registration queue to
     ///   move to the front of the queue. This is set by the proposing validator and
     ///   executed during consensus finalization if the submission is accepted.
@@ -2250,7 +2197,15 @@ pub mod pallet {
     ///   This is set by the proposing validator and executed during consensus finalization
     ///   if the submission is accepted and the node has passed its immunity period.
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebugNoBound, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
     )]
     #[scale_info(skip_type_params(T))]
     pub struct ConsensusSubmissionData<T: Config> {
@@ -2258,7 +2213,6 @@ pub mod pallet {
         pub validator_subnet_node_id: u32,
         /// Direct node principal snapshotted when this round's validator was elected.
         pub validator_node_stake_balance: u128,
-        pub validator_delegate_stake_balance: u128,
         pub validator_epoch_progress: u128,
         pub validator_reward_factor: u128,
         pub attestation_ratio: u128,
@@ -2272,7 +2226,6 @@ pub mod pallet {
         pub subnet_nodes: Vec<ConsensusSubnetNode>,
         pub prioritize_queue_node_id: Option<u32>,
         pub remove_queue_node_id: Option<u32>,
-        pub emergency: Option<EmergencyConsensusSnapshot>,
     }
 
     /// Reasons for a subnet's removal from the network.
@@ -2285,7 +2238,7 @@ pub mod pallet {
     ///
     /// * `MinReputation` - The subnet has went below the minimum reputation value
     ///   allowed and is being removed as a consequence of repeated violations or failures.
-    /// * `MinSubnetNodes` - The subnet's active node count has fallen below the minimum
+    /// * `MinSubnetNodes` - The subnet's admitted node count has fallen below the minimum
     ///   required threshold, making it unable to maintain consensus and operation.
     /// * `MinSubnetDelegateStake` - The subnet's delegate stake balance has fallen below
     ///   the minimum required supply, indicating insufficient economic support to continue.
@@ -2296,9 +2249,16 @@ pub mod pallet {
     /// * `MaxSubnets` - The network has reached maximum subnet capacity, and this subnet
     ///   was removed as the lowest-rated subnet to make room for new registrations.
     /// * `Owner` - The subnet owner voluntarily removed their own subnet.
-    /// * `PauseExpired` - The subnet was paused and the pause period expired without
-    ///   being resumed, resulting in automatic removal.
-    #[derive(Encode, Decode, Clone, PartialEq, Eq, RuntimeDebug, scale_info::TypeInfo)]
+    #[derive(
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        scale_info::TypeInfo,
+    )]
     pub enum SubnetRemovalReason {
         MinReputation,
         MinSubnetNodes,
@@ -2307,12 +2267,11 @@ pub mod pallet {
         EnactmentPeriod,
         MaxSubnets,
         Owner,
-        PauseExpired,
     }
 
     /// Internal result of a weight-guarded preliminary subnet-removal attempt.
     #[must_use]
-    #[derive(Clone, Copy, PartialEq, Eq, RuntimeDebug)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) enum SubnetRemovalOutcome {
         /// The subnet was removed and its reserved cleanup weight was consumed.
         Removed,
@@ -2343,9 +2302,8 @@ pub mod pallet {
     ///   validators have attested to this consensus submission. Each entry contains the block
     ///   number when the attestation was made and optional attestation data. The proposer is added
     ///   automatically when it submits the consensus data.
-    /// * `subnet_nodes` - A vector of all active subnet nodes that are eligible for consensus
-    ///   and rewards at the time of submission. This includes nodes with `Idle` classification
-    ///   and above, captured during proposal for efficient processing during reward distribution.
+    /// * `subnet_nodes` - Admitted Probation and Active nodes captured at proposal time
+    ///   for settlement. Only nodes captured as Active can attest and earn node rewards.
     /// * `prioritize_queue_node_id` - Optional node ID from the registration queue to move
     ///   to the front of the queue. Set by the proposing validator and executed during consensus
     ///   finalization if the submission achieves sufficient attestation. The node must exist
@@ -2355,13 +2313,21 @@ pub mod pallet {
     ///   submission achieves sufficient attestation and the node has passed its immunity period.
     /// * `data` - A vector of consensus data entries submitted by the elected validator,
     ///   where each entry contains a subnet node ID and their corresponding performance score.
-    ///   Only peers with `Included` classification are retained, and duplicates are automatically
+    ///   Only Probation and Active peers are retained, and duplicates are automatically
     ///   removed based on subnet node ID.
     /// * `args` - Optional arbitrary arguments for subnet-specific validation and coordination.
     ///   This data is not used in any onchain logic but allows subnets to pass custom parameters
     ///   that validators can use for off-chain validation or coordination purposes.
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebugNoBound, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
     )]
     #[scale_info(skip_type_params(T))]
     pub struct ConsensusData<T: Config> {
@@ -2377,7 +2343,11 @@ pub mod pallet {
         pub remove_queue_node_id: Option<u32>,
         pub data: Vec<SubnetNodeConsensusData>, // Data submitted by chosen validator
         pub args: Option<ValidatorArgs<T>>, // Optional arguements to pass for subnet to validate
-        pub emergency: Option<EmergencyConsensusSnapshot>,
+        /// Checked total of the canonical proposal scores; immutable after proposal creation.
+        pub weight_sum: u128,
+        /// Distinct identities in `validator_identity_ids`, after proposal-time quarantine filtering.
+        /// This denominator is immutable; the number of actual attesting identities is not.
+        pub eligible_validator_identity_count: u32,
     }
 
     /// Subnet epoch data
@@ -2387,7 +2357,15 @@ pub mod pallet {
     /// * `subnet_epoch` - The subnet epoch
     /// * `subnet_epoch_progression` - The subnet epoch progression as a percentage using 1e18 as 1.0
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebugNoBound, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
     )]
     pub struct SubnetEpochData {
         pub subnet_epoch: u32,
@@ -2396,7 +2374,7 @@ pub mod pallet {
 
     /// This struct represents the breakdown of how total subnet rewards are allocated
     /// across different participants in the subnet ecosystem. It is generated during
-    /// the `calculate_rewards` process and provides a complete view of reward distribution
+    /// the `calculate_rewards_with_policy` process and provides a complete view of reward distribution
     /// for a single epoch.
     ///
     /// # Fields
@@ -2414,10 +2392,18 @@ pub mod pallet {
     ///   to delegate stakers. These are participants who have staked tokens to support the
     ///   subnet and share in its rewards.
     /// * `subnet_node_rewards` - The portion of subnet rewards allocated for distribution
-    ///   among all active subnet nodes based on their consensus scores. This represents
+    ///   among eligible historical Active nodes based on their consensus scores. This represents
     ///   the reward pool that will be split according to node performance.
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebugNoBound, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
     )]
     pub struct RewardsData {
         pub overall_subnet_reward: u128,
@@ -2430,53 +2416,18 @@ pub mod pallet {
     #[derive(
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialOrd,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         Ord,
         scale_info::TypeInfo,
     )]
     #[scale_info(skip_type_params(T))]
-    pub struct PendingSubnetDelegateStakeRewardsPercentageUpdate<T: Config> {
-        pub value: u128,
-        pub effective_subnet_epoch: u32,
-        pub owner: T::AccountId,
-    }
-
-    #[derive(
-        Encode,
-        Decode,
-        Clone,
-        PartialOrd,
-        PartialEq,
-        Eq,
-        RuntimeDebugNoBound,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    #[scale_info(skip_type_params(T))]
-    pub struct PendingOwnerU32Update<T: Config> {
+    pub struct PendingU32Update<T: Config> {
         pub value: u32,
-        pub effective_subnet_epoch: u32,
-        pub owner: T::AccountId,
-    }
-
-    #[derive(
-        Encode,
-        Decode,
-        Clone,
-        PartialOrd,
-        PartialEq,
-        Eq,
-        RuntimeDebugNoBound,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    #[scale_info(skip_type_params(T))]
-    pub struct PendingOwnerU128Update<T: Config> {
-        pub value: u128,
         pub effective_subnet_epoch: u32,
         pub owner: T::AccountId,
     }
@@ -2485,17 +2436,18 @@ pub mod pallet {
 
     /// A closed Overwatch epoch waiting to be finalized.
     ///
-    /// This compact header records cardinalities used for hook weight selection. Close-time
-    /// membership and economic inputs live in the separately keyed settlement snapshot.
+    /// This compact header records reveal cardinalities used for hook weight selection. Opening
+    /// membership and economic inputs remain in the separately keyed epoch snapshot.
     #[derive(
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Copy,
         Clone,
         PartialOrd,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         Ord,
         scale_info::TypeInfo,
     )]
@@ -2504,41 +2456,40 @@ pub mod pallet {
         pub reveal_records: u32,
     }
 
-    /// Close-time economic data for one Overwatch node participating in settlement.
+    /// Opening stake for one eligible Overwatch node.
     #[derive(
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Copy,
         Clone,
         PartialOrd,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         Ord,
         scale_info::TypeInfo,
     )]
-    pub struct OverwatchNodeSettlementSnapshot {
+    pub struct OverwatchNodeStakeSnapshot {
         pub stake: u128,
     }
 
-    /// Economic and membership inputs captured when an Overwatch epoch closes.
+    /// Economic and membership inputs captured before an Overwatch epoch opens.
     ///
     /// This remains separate from [`PendingOverwatchSettlementData`] so the pending header stays
-    /// compact enough for hook weight selection. Stake, factor, and budget values remain fixed;
-    /// structural node removal may only delete that node's entry before finalization. An empty
-    /// `nodes` map is a valid snapshot and distinguishes a closed epoch with no revealers from a
-    /// missing snapshot.
-    #[derive(Encode, Decode, RuntimeDebugNoBound, scale_info::TypeInfo)]
+    /// compact enough for hook weight selection. Stake, factor, and budget stay fixed. Only
+    /// governance disqualification can remove eligibility; voluntary exit retains accepted work.
+    /// An empty cohort is valid and is distinct from a missing snapshot.
+    #[derive(Encode, Decode, codec::DecodeWithMemTracking, DebugNoBound, scale_info::TypeInfo)]
     #[scale_info(skip_type_params(T))]
-    pub struct OverwatchEpochSettlementSnapshot<T: Config> {
+    pub struct OverwatchEpochSnapshot<T: Config> {
         pub stake_weight_factor: u128,
         pub reward_budget: u128,
-        pub nodes:
-            BoundedBTreeMap<u32, OverwatchNodeSettlementSnapshot, T::MaxOverwatchNodesUpperBound>,
+        pub nodes: BoundedBTreeMap<u32, OverwatchNodeStakeSnapshot, T::MaxOverwatchNodesUpperBound>,
     }
 
-    impl<T: Config> Default for OverwatchEpochSettlementSnapshot<T> {
+    impl<T: Config> Default for OverwatchEpochSnapshot<T> {
         fn default() -> Self {
             Self {
                 stake_weight_factor: 0,
@@ -2548,7 +2499,7 @@ pub mod pallet {
         }
     }
 
-    impl<T: Config> Clone for OverwatchEpochSettlementSnapshot<T> {
+    impl<T: Config> Clone for OverwatchEpochSnapshot<T> {
         fn clone(&self) -> Self {
             Self {
                 stake_weight_factor: self.stake_weight_factor,
@@ -2558,7 +2509,7 @@ pub mod pallet {
         }
     }
 
-    impl<T: Config> PartialEq for OverwatchEpochSettlementSnapshot<T> {
+    impl<T: Config> PartialEq for OverwatchEpochSnapshot<T> {
         fn eq(&self, other: &Self) -> bool {
             self.stake_weight_factor == other.stake_weight_factor
                 && self.reward_budget == other.reward_budget
@@ -2566,13 +2517,13 @@ pub mod pallet {
         }
     }
 
-    impl<T: Config> Eq for OverwatchEpochSettlementSnapshot<T> {}
+    impl<T: Config> Eq for OverwatchEpochSnapshot<T> {}
 
     /// Cardinalities accumulated while an Overwatch epoch is accepting reveals.
     ///
     /// Reveal rows identify participating nodes directly. Per-subnet counts retain only the
     /// bounded information needed to update the global record count when a node is removed.
-    #[derive(Encode, Decode, RuntimeDebugNoBound, scale_info::TypeInfo)]
+    #[derive(Encode, Decode, codec::DecodeWithMemTracking, DebugNoBound, scale_info::TypeInfo)]
     #[scale_info(skip_type_params(T))]
     pub struct OverwatchRevealStats<T: Config> {
         pub records: u32,
@@ -2606,9 +2557,9 @@ pub mod pallet {
 
     impl<T: Config> Eq for OverwatchRevealStats<T> {}
 
-    /// Close-time node inputs retained for the latest effective Overwatch signal.
-    /// Structural removal may purge a node before this signal is superseded.
-    #[derive(Encode, Decode, RuntimeDebugNoBound, scale_info::TypeInfo)]
+    /// Opening stake and accepted reveals retained for the latest effective Overwatch signal.
+    /// Governance disqualification may purge a node before this signal is superseded.
+    #[derive(Encode, Decode, codec::DecodeWithMemTracking, DebugNoBound, scale_info::TypeInfo)]
     #[scale_info(skip_type_params(T))]
     pub struct LatestOverwatchNodeSignalInput<T: Config> {
         pub stake: u128,
@@ -2632,9 +2583,9 @@ pub mod pallet {
 
     impl<T: Config> Eq for LatestOverwatchNodeSignalInput<T> {}
 
-    /// Reproducible close-time input retained for the latest effective Overwatch signal.
+    /// Opening stake and accepted reveals retained for the latest effective Overwatch signal.
     /// Its node map is purge-only between finalizations.
-    #[derive(Encode, Decode, RuntimeDebugNoBound, scale_info::TypeInfo)]
+    #[derive(Encode, Decode, codec::DecodeWithMemTracking, DebugNoBound, scale_info::TypeInfo)]
     #[scale_info(skip_type_params(T))]
     pub struct LatestFinalizedOverwatchSignalInput<T: Config> {
         pub source_epoch: u32,
@@ -2664,7 +2615,7 @@ pub mod pallet {
     impl<T: Config> Eq for LatestFinalizedOverwatchSignalInput<T> {}
 
     /// Latest-only raw Overwatch subnet weights used by future emission allocations.
-    #[derive(Encode, Decode, RuntimeDebugNoBound, scale_info::TypeInfo)]
+    #[derive(Encode, Decode, codec::DecodeWithMemTracking, DebugNoBound, scale_info::TypeInfo)]
     #[scale_info(skip_type_params(T))]
     pub struct EffectiveOverwatchSignal<T: Config> {
         pub source_epoch: u32,
@@ -2692,14 +2643,23 @@ pub mod pallet {
 
     impl<T: Config> Eq for EffectiveOverwatchSignal<T> {}
 
-    /// Deterministic outputs derived from retained close-time inputs.
+    /// Deterministic outputs derived from retained opening stakes and accepted reveals.
     pub(crate) struct DerivedOverwatchSignal<T: Config> {
         pub subnet_weights: BoundedBTreeMap<u32, u128, T::MaxPhysicalSubnetsUpperBound>,
         pub node_scores: BTreeMap<u32, u128>,
     }
 
     #[derive(
-        Default, Encode, Decode, Clone, PartialEq, Eq, PartialOrd, Ord, scale_info::TypeInfo,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        scale_info::TypeInfo,
     )]
     pub struct OverwatchCommit<Hash> {
         pub subnet_id: u32,
@@ -2719,10 +2679,11 @@ pub mod pallet {
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         PartialOrd,
         Ord,
         scale_info::TypeInfo,
@@ -2780,7 +2741,17 @@ pub mod pallet {
     /// subnets_emissions: Total emissions for all subnets
     /// subnet_weights: Map of subnet ids to their weights
     ///
-    #[derive(Default, Encode, Decode, Clone, PartialEq, Eq, RuntimeDebug, scale_info::TypeInfo)]
+    #[derive(
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        scale_info::TypeInfo,
+    )]
     pub struct DistributionData {
         pub subnets_emissions: u128,
         pub subnet_weights: BTreeMap<u32, u128>,
@@ -2791,14 +2762,24 @@ pub mod pallet {
     /// Network principal remains part of locked non-Overwatch TVL accounting while it cools down.
     /// Overwatch principal shares the same claim schedule but is excluded from that TVL.
     #[derive(
-        Default, Encode, Decode, Clone, Copy, PartialEq, Eq, RuntimeDebug, TypeInfo, MaxEncodedLen,
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        Debug,
+        TypeInfo,
+        MaxEncodedLen,
     )]
     pub struct UnbondingEntry {
         pub network: u128,
         pub overwatch: u128,
     }
 
-    #[derive(Clone, Copy, PartialEq, Eq, RuntimeDebug)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) enum UnbondingSource {
         Network,
         Overwatch,
@@ -2807,9 +2788,9 @@ pub mod pallet {
     /// This type value is referenced in:
     /// - PrevSubnetActivationEpoch
     /// - TotalNodes
-    /// - TotalActiveNodes
+    /// - TotalAdmittedNodes
     /// - LastSubnetDelegateStakeRewardsUpdate
-    /// - SubnetNodeConsecutiveIncludedEpochs
+    /// - SubnetNodeProbationProgress
     /// - PeerIdSubnetNodeId
     /// - BootnodePeerIdSubnetNodeId
     /// - ClientPeerIdSubnetNodeId
@@ -2874,28 +2855,23 @@ pub mod pallet {
         true
     }
     /// This type value is referenced in:
-    /// - TxPause
+    /// - NetworkPaused
     #[pallet::type_value]
     pub fn DefaultBoolFalse() -> bool {
         false
     }
     /// This type value is referenced in:
     /// - SubnetNodesData
-    /// - RegisteredSubnetNodesData
+    /// - QueuedSubnetNodesData
     #[pallet::type_value]
-    pub fn DefaultSubnetNode<T: Config>() -> SubnetNode<T> {
+    pub fn DefaultSubnetNode() -> SubnetNode {
         return SubnetNode {
             id: 0,
             validator_id: 0,
-            peer_info: None,
-            bootnode_peer_info: None,
-            client_peer_info: None,
             classification: SubnetNodeClassification {
-                node_class: SubnetNodeClass::Registered,
+                node_class: SubnetNodeClass::Queued,
                 start_epoch: 0,
             },
-            unique: None,
-            non_unique: None,
         };
     }
 
@@ -2908,15 +2884,15 @@ pub mod pallet {
     /// This type value is referenced in:
     /// - SubnetMinStakeBalance
     #[pallet::type_value]
-    pub fn DefaultSubnetMinStakeBalance() -> u128 {
-        100e+18 as u128
+    pub fn DefaultSubnetMinStakeBalance<T: Config>() -> u128 {
+        T::Economics::get().subnet_min_stake
     }
     /// This type value is referenced in:
     /// - NetworkMaxStakeBalance
     /// - SubnetMaxStakeBalance
     #[pallet::type_value]
-    pub fn DefaultNetworkMaxStakeBalance() -> u128 {
-        1000e+18 as u128
+    pub fn DefaultNetworkMaxStakeBalance<T: Config>() -> u128 {
+        T::Economics::get().max_stake
     }
     /// This type value is referenced in:
     /// - MinActiveNodeStakeEpochs
@@ -2926,17 +2902,10 @@ pub mod pallet {
         T::EpochsPerYear::get() / 365
     }
     /// This type value is referenced in:
-    /// - MinSubnetDelegateStakeFactor
-    #[pallet::type_value]
-    pub fn DefaultMinSubnetDelegateStakeFactor() -> u128 {
-        // 50%
-        500_000_000_000_000_000
-    }
-    /// This type value is referenced in:
     /// - MinSubnetDelegateStakeBalance
     #[pallet::type_value]
     pub fn DefaultMinSubnetDelegateStakeBalance<T: Config>() -> u128 {
-        T::InitialMinSubnetDelegateStakeBalance::get()
+        T::Economics::get().min_subnet_delegate_stake
     }
     /// This type value is referenced in:
     /// - MinDelegateStakeDeposit
@@ -2978,8 +2947,8 @@ pub mod pallet {
     /// This type value is referenced in:
     /// - BaseValidatorReward
     #[pallet::type_value]
-    pub fn DefaultBaseValidatorReward() -> u128 {
-        1e+18 as u128
+    pub fn DefaultBaseValidatorReward<T: Config>() -> u128 {
+        T::Economics::get().base_validator_reward
     }
     /// This type value is referenced in:
     /// - ValidatorRewardK
@@ -3011,27 +2980,15 @@ pub mod pallet {
     /// This type value is referenced in:
     /// - MaxSlashAmount
     #[pallet::type_value]
-    pub fn DefaultMaxSlashAmount() -> u128 {
-        1e+18 as u128
+    pub fn DefaultMaxSlashAmount<T: Config>() -> u128 {
+        T::Economics::get().max_slash
     }
     /// This type value is referenced in:
-    /// - ValidatorDelegateStakeSlashThreshold
+    /// - StrongRejectionThreshold
     #[pallet::type_value]
-    pub fn DefaultValidatorDelegateStakeSlashThreshold() -> u128 {
+    pub fn DefaultStrongRejectionThreshold() -> u128 {
         // Fixed-point representation of one third, rounded down.
         333333333333333333
-    }
-    /// This type value is referenced in:
-    /// - BaseValidatorDelegateStakeSlashPercentage
-    #[pallet::type_value]
-    pub fn DefaultBaseValidatorDelegateStakeSlashPercentage() -> u128 {
-        0
-    }
-    /// This type value is referenced in:
-    /// - MaxValidatorDelegateStakeSlashAmount
-    #[pallet::type_value]
-    pub fn DefaultMaxValidatorDelegateStakeSlashAmount() -> u128 {
-        0
     }
     /// This type value is referenced in:
     /// - ConsensusValidatorIdentityAttestationPercentage
@@ -3039,10 +2996,6 @@ pub mod pallet {
     pub fn DefaultConsensusValidatorIdentityAttestationPercentage() -> u128 {
         // 10%
         100000000000000000
-    }
-    #[pallet::type_value]
-    pub fn DefaultSubnetOwnerFactorCooldownEpochs() -> u32 {
-        MIN_OWNER_FACTOR_COOLDOWN_EPOCHS
     }
     /// This type value is referenced in:
     /// - MinSubnetNodes
@@ -3099,6 +3052,16 @@ pub mod pallet {
         // 23%
         230000000000000000
     }
+    #[pallet::type_value]
+    pub fn DefaultSubnetRewardCapacitorReleasePercentage() -> u128 {
+        // 10%, in Q18.
+        100_000_000_000_000_000
+    }
+    #[pallet::type_value]
+    pub fn DefaultMaxSubnetNodeConsensusWeight() -> u128 {
+        // 50%, in Q18.
+        500_000_000_000_000_000
+    }
     /// This type value is referenced in:
     /// - ChurnLimit
     #[pallet::type_value]
@@ -3113,14 +3076,14 @@ pub mod pallet {
     /// - MinChurnLimit
     #[pallet::type_value]
     pub fn DefaultMinChurnLimit() -> u32 {
-        // Must allow at least one node activation per epoch
+        // Must allow at least one node admission per eligible epoch
         1
     }
     /// This type value is referenced in:
     /// - MaxChurnLimit
     #[pallet::type_value]
     pub fn DefaultMaxChurnLimit() -> u32 {
-        // Must only enable up to 64 node activations per epoch
+        // Must only enable up to 64 node admissions per eligible epoch
         64
     }
     #[pallet::type_value]
@@ -3133,19 +3096,12 @@ pub mod pallet {
         T::EpochsPerYear::get() / 52
     }
     /// This type value is referenced in:
-    /// - MaxSubnetPauseEpochs
-    #[pallet::type_value]
-    pub fn DefaultMaxSubnetPauseEpochs<T: Config>() -> u32 {
-        // 3 months
-        T::EpochsPerYear::get() / 4
-    }
-    /// This type value is referenced in:
     /// - MinQueueEpochs
     /// - SubnetNodeQueueEpochs
     /// - QueueImmunityEpochs
     #[pallet::type_value]
     pub fn DefaultMinRegistrationQueueEpochs() -> u32 {
-        // Require at least one epoch in registration queue
+        // Default queue maturity threshold: three subnet epochs.
         3
     }
     /// This type value is referenced in:
@@ -3155,59 +3111,33 @@ pub mod pallet {
         // Max queue of 1 month
         T::EpochsPerYear::get() / 12
     }
+
     /// This type value is referenced in:
-    /// - MinIdleClassificationEpochs
+    /// - MinProbationRounds
     #[pallet::type_value]
-    pub fn DefaultMinIdleClassificationEpochs() -> u32 {
-        // Require at least one epoch in the queue classification
+    pub fn DefaultMinProbationRounds() -> u32 {
+        // Require at least one qualifying inclusion before promotion.
         1
     }
     /// This type value is referenced in:
-    /// - MaxIdleClassificationEpochs
+    /// - MaxProbationRounds
     #[pallet::type_value]
-    pub fn DefaultMaxIdleClassificationEpochs<T: Config>() -> u32 {
-        // Max queue classification of one week
+    pub fn DefaultMaxProbationRounds<T: Config>() -> u32 {
+        // Bound qualifying inclusions by one nominal week of subnet rounds.
         T::EpochsPerYear::get() / 52
     }
-    /// This type value is referenced in:
-    /// - MinIncludedClassificationEpochs
-    #[pallet::type_value]
-    pub fn DefaultMinIncludedClassificationEpochs() -> u32 {
-        // Require at least one epoch in the included classification
-        1
-    }
-    /// This type value is referenced in:
-    /// - MaxIncludedClassificationEpochs
-    #[pallet::type_value]
-    pub fn DefaultMaxIncludedClassificationEpochs<T: Config>() -> u32 {
-        // Max queue classification of one week
-        T::EpochsPerYear::get() / 52
-    }
-    /// This type value is referenced in:
-    /// - MinSubnetNodeConsecutiveIncludedEpochs
-    #[pallet::type_value]
-    pub fn DefaultMinSubnetNodeConsecutiveIncludedEpochs() -> u32 {
-        // Require at least 3 epoch in the included classification
-        3
-    }
-    /// This type value is referenced in:
-    /// - MinSubnetNodeConsecutiveIncludedEpochs
-    #[pallet::type_value]
-    pub fn DefaultMaxSubnetNodeConsecutiveIncludedEpochs() -> u32 {
-        // Require at least 3 epoch in the included classification
-        16
-    }
+
     /// This type value is referenced in:
     /// - MinSubnetMinStake
     #[pallet::type_value]
-    pub fn DefaultMinSubnetMinStake() -> u128 {
-        100e+18 as u128
+    pub fn DefaultMinSubnetMinStake<T: Config>() -> u128 {
+        T::Economics::get().subnet_min_stake
     }
     /// This type value is referenced in:
     /// - MaxSubnetMinStake
     #[pallet::type_value]
-    pub fn DefaultMaxSubnetMinStake() -> u128 {
-        250e+18 as u128
+    pub fn DefaultMaxSubnetMinStake<T: Config>() -> u128 {
+        T::Economics::get().max_subnet_min_stake
     }
     /// This type value is referenced in:
     /// - MinDelegateStakePercentage
@@ -3235,16 +3165,11 @@ pub mod pallet {
     pub fn DefaultMaxMaxRegisteredNodes() -> u32 {
         64
     }
+
     /// This type value is referenced in:
-    /// - IdleClassificationEpochs
+    /// - ProbationRounds
     #[pallet::type_value]
-    pub fn DefaultIdleClassificationEpochs() -> u32 {
-        2
-    }
-    /// This type value is referenced in:
-    /// - IncludedClassificationEpochs
-    #[pallet::type_value]
-    pub fn DefaultIncludedClassificationEpochs() -> u32 {
+    pub fn DefaultProbationRounds() -> u32 {
         2
     }
     /// This type value is referenced in:
@@ -3344,8 +3269,8 @@ pub mod pallet {
         DEFAULT_VALIDATOR_NON_CONSENSUS_SUBNET_NODE_REPUTATION_FACTOR
     }
     #[pallet::type_value]
-    pub fn DefaultSubnetReputationFactorSchedule() -> SubnetReputationFactorSchedule {
-        SubnetReputationFactorSchedule::default()
+    pub fn DefaultSubnetReputationFactors() -> SubnetReputationFactors {
+        SubnetReputationFactors::default()
     }
     #[pallet::type_value]
     pub fn DefaultMinNodeReputationFactor() -> u128 {
@@ -3384,11 +3309,6 @@ pub mod pallet {
     }
     #[pallet::type_value]
     pub fn DefaultNotInConsensusSubnetReputationFactor() -> u128 {
-        // 12.5%
-        125000000000000000
-    }
-    #[pallet::type_value]
-    pub fn DefaultMaxPauseEpochsSubnetReputationFactor() -> u128 {
         // 12.5%
         125000000000000000
     }
@@ -3453,8 +3373,8 @@ pub mod pallet {
     /// This type value is referenced in:
     /// - OverwatchMinStakeBalance
     #[pallet::type_value]
-    pub fn DefaultOverwatchMinStakeBalance() -> u128 {
-        100e+18 as u128
+    pub fn DefaultOverwatchMinStakeBalance<T: Config>() -> u128 {
+        T::Economics::get().overwatch_min_stake
     }
     /// This type value is referenced in:
     /// - DelegateStakeWeightFactor
@@ -3505,9 +3425,8 @@ pub mod pallet {
     /// This type value is referenced in:
     /// - BaseNodeBurnAmount
     #[pallet::type_value]
-    pub fn DefaulBaseNodeBurnAmount() -> u128 {
-        // 0.00001
-        10000000000000
+    pub fn DefaulBaseNodeBurnAmount<T: Config>() -> u128 {
+        T::Economics::get().base_node_burn
     }
     /// This type value is referenced in:
     /// - NodeBurnRateAlpha
@@ -3517,24 +3436,16 @@ pub mod pallet {
         500_000_000_000_000_000
     }
     /// This type value is referenced in:
-    /// - SubnetPauseCooldownEpochs
-    #[pallet::type_value]
-    pub fn DefaultSubnetPauseCooldownEpochs<T: Config>() -> u32 {
-        // A subnet must complete at least one local consensus round before it can pause again.
-        1
-    }
-    /// This type value is referenced in:
     /// - LastRegistrationCost
     #[pallet::type_value]
-    pub fn DefaultLastRegistrationCost() -> u128 {
-        1000000000000000000
+    pub fn DefaultLastRegistrationCost<T: Config>() -> u128 {
+        T::Economics::get().initial_registration_cost
     }
     /// This type value is referenced in:
     /// - MinRegistrationCost
     #[pallet::type_value]
-    pub fn DefaultMinRegistrationCost() -> u128 {
-        // Always should be less than `LastRegistrationCost`
-        100000000000000000
+    pub fn DefaultMinRegistrationCost<T: Config>() -> u128 {
+        T::Economics::get().min_registration_cost
     }
     /// This type value is referenced in:
     /// - RegistrationCostDecayBlocks
@@ -3572,19 +3483,6 @@ pub mod pallet {
         100000000000000000
     }
     #[pallet::type_value]
-    pub fn DefaultMaxEmergencyValidatorEpochsMultiplier() -> u128 {
-        // 200%, doubles the target seudo fork epochs
-        2000000000000000000
-    }
-    #[pallet::type_value]
-    pub fn DefaultMaxEmergencySubnetNodes() -> u32 {
-        64
-    }
-    #[pallet::type_value]
-    pub fn DefaultEmergencyValidatorCooldownEpochs<T: Config>() -> u32 {
-        T::EpochsPerYear::get() / 12
-    }
-    #[pallet::type_value]
     pub fn DefaultSubnetWeightFactors() -> SubnetWeightFactorsData {
         return SubnetWeightFactorsData {
             delegate_stake: 400000000000000000,
@@ -3592,9 +3490,20 @@ pub mod pallet {
             net_flow: 200000000000000000,
         };
     }
+    /// Approximately ten general epochs of half-life: 1 - 2^(-1/10), in Q18.
     #[pallet::type_value]
     pub fn DefaultSubnetNetFlowSmoothingAlpha() -> u128 {
-        250000000000000000
+        66_967_008_463_192_584
+    }
+    /// Initial softmax sensitivity K, in whole native units.
+    #[pallet::type_value]
+    pub fn DefaultSubnetNetFlowK() -> u128 {
+        500
+    }
+    /// Per-block EMA response: approximately 63% of a balance gap over ten general epochs.
+    #[pallet::type_value]
+    pub fn DefaultSubnetDelegateStakeSmoothingAlpha<T: Config>() -> u128 {
+        PERCENTAGE_FACTOR_U128 / (10 * u128::from(T::EpochLength::get().max(1)))
     }
     #[pallet::type_value]
     pub fn DefaultOverwatchSubnetWeightValue() -> u128 {
@@ -3610,12 +3519,84 @@ pub mod pallet {
     pub type TotalSubnetUids<T: Config> =
         StorageValue<_, u32, ValueQuery, <T as Config>::InitialSubnetUid>;
 
-    #[pallet::storage]
-    pub type SubnetNetFlow<T: Config> = StorageMap<_, Identity, u32, i128, ValueQuery>;
+    /// Signed Q18-scaled atomic token amount. Magnitude supports the full u128 balance range.
+    #[derive(
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub struct SignedNetFlow {
+        pub negative: bool,
+        pub magnitude: U256,
+    }
+
+    /// Pending external flow for `epoch` and the EMA through the preceding completed epoch.
+    #[derive(
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub struct SubnetNetFlow {
+        pub epoch: u32,
+        pub flow: SignedNetFlow,
+        pub ema: SignedNetFlow,
+    }
 
     #[pallet::storage]
-    pub type SubnetNetFlowSmoothedWeight<T: Config> =
-        StorageMap<_, Identity, u32, u128, ValueQuery>;
+    pub type SubnetNetFlows<T: Config> = StorageMap<_, Identity, u32, SubnetNetFlow, OptionQuery>;
+
+    /// Per-general-epoch Q18 EMA response: 0 < alpha <= 1e18.
+    #[pallet::storage]
+    pub type SubnetNetFlowSmoothingAlpha<T: Config> =
+        StorageValue<_, u128, ValueQuery, DefaultSubnetNetFlowSmoothingAlpha>;
+
+    /// Positive softmax sensitivity K, in whole native units; never relative to pool balance.
+    #[pallet::storage]
+    pub type SubnetNetFlowK<T: Config> = StorageValue<_, u128, ValueQuery, DefaultSubnetNetFlowK>;
+
+    /// Q18-scaled pool balance at `last_updated_block`, exclusively for `delegate_stake`.
+    #[derive(
+        Default,
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        DebugNoBound,
+        scale_info::TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub struct SubnetDelegateStakeEma {
+        pub balance: U256,
+        pub last_updated_block: u32,
+    }
+
+    #[pallet::storage]
+    pub type SubnetDelegateStakeEmas<T: Config> =
+        StorageMap<_, Identity, u32, SubnetDelegateStakeEma, OptionQuery>;
+
+    /// Per-block Q18 EMA coefficient, strictly between zero and one. Smaller means smoother.
+    #[pallet::storage]
+    pub type SubnetDelegateStakeSmoothingAlpha<T: Config> =
+        StorageValue<_, u128, ValueQuery, DefaultSubnetDelegateStakeSmoothingAlpha<T>>;
 
     /// For informational purposes only, not used in conditinal logic
     /// Subnet Id -> Friendly UID
@@ -3627,11 +3608,11 @@ pub mod pallet {
     #[pallet::storage] // subnet_id => count
     pub type FriendlyUidSubnetId<T> = StorageMap<_, Identity, u32, u32, OptionQuery>;
 
-    /// Count of all registered, active, and paused subnets.
+    /// Count of all registered and active subnets.
     #[pallet::storage]
     pub type TotalSubnets<T> = StorageValue<_, u32, ValueQuery>;
 
-    /// Count of non-registered subnets, including both active and paused subnets.
+    /// Count of active subnets.
     #[pallet::storage]
     pub type TotalActiveSubnets<T> = StorageValue<_, u32, ValueQuery>;
 
@@ -3640,22 +3621,19 @@ pub mod pallet {
     #[pallet::storage] // subnet_id => data struct
     pub type SubnetsData<T> = StorageMap<_, Identity, u32, SubnetData>;
 
-    /// Epoch subnet registered on
-    #[pallet::storage] // subnet_id => blocks
+    /// Logical registration epoch for a pending subnet. Global unpause shifts this anchor
+    /// by the number of general epoch boundaries crossed while paused plus one extra epoch,
+    /// extending the minimum activation wait and both registration/enactment windows.
+    /// Same-block pause/unpause also grants the extra epoch. Removed on activation.
+    #[pallet::storage] // subnet_id => epoch
     pub type SubnetRegistrationEpoch<T> = StorageMap<_, Identity, u32, u32>;
 
     /// Owner of subnet (defaulted to registerer of subnet)
     #[pallet::storage] // subnet_id => AccountId
     pub type SubnetOwner<T: Config> = StorageMap<_, Identity, u32, T::AccountId>;
 
-    /// Minimum completed subnet consensus rounds between activation/unpause and the next pause.
-    /// Governance may update this immediately, but the value must be at least one.
-    #[pallet::storage]
-    pub type SubnetPauseCooldownEpochs<T> =
-        StorageValue<_, u32, ValueQuery, DefaultSubnetPauseCooldownEpochs<T>>;
-
-    /// Most recent epoch a subnet was activated on
-    /// Used to calculate subnet removal intervals
+    /// Logical epoch of the most recent subnet activation, used for the capacity-removal cooldown.
+    /// Global unpause shifts it by the crossed general epoch boundaries plus one grace epoch.
     #[pallet::storage]
     pub type PrevSubnetActivationEpoch<T> = StorageValue<_, u32, ValueQuery, DefaultZeroU32>;
 
@@ -3664,14 +3642,15 @@ pub mod pallet {
     //
 
     /// The last fee paid to register a subnet
-    /// Default is 1.0, also the starting fee on genesis
+    /// The initial price comes from the runtime's supply-derived monetary policy.
     #[pallet::storage]
     pub type LastRegistrationCost<T> =
-        StorageValue<_, u128, ValueQuery, DefaultLastRegistrationCost>;
+        StorageValue<_, u128, ValueQuery, DefaultLastRegistrationCost<T>>;
 
     /// The minimum subnet registration fee
     #[pallet::storage]
-    pub type MinRegistrationCost<T> = StorageValue<_, u128, ValueQuery, DefaultMinRegistrationCost>;
+    pub type MinRegistrationCost<T> =
+        StorageValue<_, u128, ValueQuery, DefaultMinRegistrationCost<T>>;
 
     /// Last block the price was updated
     #[pallet::storage]
@@ -3720,75 +3699,22 @@ pub mod pallet {
     //
 
     /// Election slots
-    /// List of every subnet node ID that can be elected as validator (Validator classification only)
-    /// All validator class subnet nodes are in this list, and all in this list are validator class subnet nodes
+    /// List of every subnet node ID that can be elected as validator (Active classification only)
+    /// All Active subnet nodes are in this list, and all in this list are Active subnet nodes
     #[pallet::storage]
     pub type SubnetNodeElectionSlots<T> = StorageMap<_, Identity, u32, Vec<u32>, ValueQuery>;
 
-    /// Data for emergency subnet validator election
-    ///
-    /// This is used to track the emergency validator election data for a subnet
-    ///
-    /// subnet_node_ids: List of subnet node ids that are eligible for emergency validator election
-    /// target_emergency_validators_epochs: The number of epochs to elect emergency validators for
-    /// max_emergency_validators_epoch: The epoch at which the emergency validator election will end
-    /// total_epochs: (mutable) The total number of epochs to elect emergency validators for
-    #[derive(
-        Default,
-        Encode,
-        Decode,
-        Clone,
-        PartialEq,
-        Eq,
-        RuntimeDebugNoBound,
-        PartialOrd,
-        Ord,
-        scale_info::TypeInfo,
-    )]
-    pub struct EmergencySubnetValidatorData {
-        pub subnet_node_ids: Vec<u32>,
-        pub target_emergency_validators_epochs: u32,
-        pub max_emergency_validators_epoch: u32,
-        pub total_epochs: u32,
-        pub activated: bool,
-        pub started_subnet_epoch: u32,
-        pub reputation_factors: SubnetReputationFactors,
-        pub min_subnet_node_reputation: u128,
-        pub min_weight_decrease_reputation_threshold: u128,
-    }
-
-    #[pallet::storage]
-    pub type EmergencySubnetNodeElectionData<T> =
-        StorageMap<_, Identity, u32, EmergencySubnetValidatorData, OptionQuery>;
-
-    #[pallet::storage]
-    pub type MaxEmergencySubnetNodes<T> =
-        StorageValue<_, u32, ValueQuery, DefaultMaxEmergencySubnetNodes>;
-
-    /// The multiplier used to get the EmergencySubnetValidatorData.max_emergency_validators_epoch
-    /// Example: `current subnet epoch + target_emergency_validators_epochs * MaxEmergencyValidatorEpochsMultiplier`
-    #[pallet::storage]
-    pub type MaxEmergencyValidatorEpochsMultiplier<T> =
-        StorageValue<_, u128, ValueQuery, DefaultMaxEmergencyValidatorEpochsMultiplier>;
-
-    #[pallet::storage]
-    pub type LastEmergencyValidatorEndEpoch<T> = StorageMap<_, Identity, u32, u32, ValueQuery>;
-
-    #[pallet::storage]
-    pub type EmergencyValidatorCooldownEpochs<T: Config> =
-        StorageValue<_, u32, ValueQuery, DefaultEmergencyValidatorCooldownEpochs<T>>;
-
-    /// Subnet count of electable nodes
+    /// Physical Active election-slot count in a subnet; pending removals are filtered at election.
     #[pallet::storage]
     pub type TotalSubnetElectableNodes<T> = StorageMap<_, Identity, u32, u32, ValueQuery>;
 
-    /// Network wide count of electable nodes
+    /// Active election-slot count across existing subnets; excludes removal residuals.
     #[pallet::storage]
     pub type TotalElectableNodes<T> = StorageValue<_, u32, ValueQuery>;
 
     /// Track election slots to avoid iterating
     #[pallet::storage]
-    pub type NodeSlotIndex<T> = StorageDoubleMap<
+    pub type NodeElectionSlotIndex<T> = StorageDoubleMap<
         _,
         Identity,
         u32, // subnet_id
@@ -3798,22 +3724,22 @@ pub mod pallet {
         OptionQuery,
     >;
 
-    /// Count of nodes in the network
+    /// Count of queued and admitted nodes belonging to existing subnets; excludes removal residuals.
     #[pallet::storage]
     pub type TotalNodes<T> = StorageValue<_, u32, ValueQuery, DefaultZeroU32>;
 
-    /// Count of active nodes in the network (non-registered nodes)
+    /// Count of admitted Probation and Active nodes across existing subnets.
     #[pallet::storage]
-    pub type TotalActiveNodes<T> = StorageValue<_, u32, ValueQuery, DefaultZeroU32>;
+    pub type TotalAdmittedNodes<T> = StorageValue<_, u32, ValueQuery, DefaultZeroU32>;
 
     /// Count of total nodes in a subnet
     #[pallet::storage] // subnet_uid --> u32
     #[pallet::getter(fn total_subnet_nodes)]
     pub type TotalSubnetNodes<T> = StorageMap<_, Identity, u32, u32, ValueQuery>;
 
-    /// Count of active nodes in a subnet
+    /// Count of admitted Probation and Active nodes in a subnet
     #[pallet::storage] // subnet_uid --> u32
-    pub type TotalActiveSubnetNodes<T> = StorageMap<_, Identity, u32, u32, ValueQuery>;
+    pub type TotalAdmittedSubnetNodes<T> = StorageMap<_, Identity, u32, u32, ValueQuery>;
 
     // ============================================
     // Collective
@@ -3832,11 +3758,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type NewRegistrationCostMultiplier<T> =
         StorageValue<_, u128, ValueQuery, DefaultNewRegistrationCostMultiplier>;
-
-    /// Max epochs a subnet can be in the pause state for
-    #[pallet::storage]
-    pub type MaxSubnetPauseEpochs<T> =
-        StorageValue<_, u32, ValueQuery, DefaultMaxSubnetPauseEpochs<T>>;
 
     /// Number of epochs after `PrevSubnetActivationEpoch` before excess-subnet removal is allowed.
     /// Allows newly activated subnets time to increase delegate stake. Zero disables the cooldown.
@@ -3915,7 +3836,7 @@ pub mod pallet {
         StorageValue<_, u32, ValueQuery, DefaultMaxChurnLimitMultiplier<T>>;
 
     //
-    // Registered classification
+    // Queued classification
     //
 
     /// Min SubnetNodeQueueEpochs a subnet can set
@@ -3929,32 +3850,16 @@ pub mod pallet {
         StorageValue<_, u32, ValueQuery, DefaultMaxRegistrationQueueEpochs<T>>;
 
     //
-    // Idle classification
+    // Probation classification
     //
 
-    /// Min IdleClassificationEpochs a subnet can set
+    /// Min ProbationRounds a subnet can set
     #[pallet::storage]
-    pub type MinIdleClassificationEpochs<T> =
-        StorageValue<_, u32, ValueQuery, DefaultMinIdleClassificationEpochs>;
+    pub type MinProbationRounds<T> = StorageValue<_, u32, ValueQuery, DefaultMinProbationRounds>;
 
-    /// Max IdleClassificationEpochs a subnet can set
+    /// Max ProbationRounds a subnet can set
     #[pallet::storage]
-    pub type MaxIdleClassificationEpochs<T> =
-        StorageValue<_, u32, ValueQuery, DefaultMaxIdleClassificationEpochs<T>>;
-
-    //
-    // Included classification
-    //
-
-    /// Min IncludedClassificationEpochs a subnet can set
-    #[pallet::storage]
-    pub type MinIncludedClassificationEpochs<T> =
-        StorageValue<_, u32, ValueQuery, DefaultMinIncludedClassificationEpochs>;
-
-    /// Max IncludedClassificationEpochs a subnet can set
-    #[pallet::storage]
-    pub type MaxIncludedClassificationEpochs<T> =
-        StorageValue<_, u32, ValueQuery, DefaultMaxIncludedClassificationEpochs<T>>;
+    pub type MaxProbationRounds<T> = StorageValue<_, u32, ValueQuery, DefaultMaxProbationRounds<T>>;
 
     #[pallet::storage]
     pub type MaxSubnetNodeMinWeightDecreaseReputationThreshold<T> =
@@ -3966,18 +3871,18 @@ pub mod pallet {
 
     /// Min value the SubnetMinStake a subnet can set
     #[pallet::storage]
-    pub type MinSubnetMinStake<T> = StorageValue<_, u128, ValueQuery, DefaultMinSubnetMinStake>;
+    pub type MinSubnetMinStake<T> = StorageValue<_, u128, ValueQuery, DefaultMinSubnetMinStake<T>>;
 
     /// Max value the SubnetMinStake a subnet can set
     #[pallet::storage]
-    pub type MaxSubnetMinStake<T> = StorageValue<_, u128, ValueQuery, DefaultMaxSubnetMinStake>;
+    pub type MaxSubnetMinStake<T> = StorageValue<_, u128, ValueQuery, DefaultMaxSubnetMinStake<T>>;
 
     /// Network maximum stake balance per Subnet Node
     /// A subnet staker can have greater than the max stake balance.
     /// Subnets can't set max stake above this value
     #[pallet::storage]
     pub type NetworkMaxStakeBalance<T> =
-        StorageValue<_, u128, ValueQuery, DefaultNetworkMaxStakeBalance>;
+        StorageValue<_, u128, ValueQuery, DefaultNetworkMaxStakeBalance<T>>;
 
     /// The MinDelegateStakePercentage a subnet can set
     #[pallet::storage]
@@ -4036,7 +3941,8 @@ pub mod pallet {
     /// Base reward per epoch for validators
     /// This is the base reward to subnet validators on successful attestation
     #[pallet::storage]
-    pub type BaseValidatorReward<T> = StorageValue<_, u128, ValueQuery, DefaultBaseValidatorReward>;
+    pub type BaseValidatorReward<T> =
+        StorageValue<_, u128, ValueQuery, DefaultBaseValidatorReward<T>>;
 
     /// Sigmoid steepness for getting factor of what percentage of the base reward a validator receives
     /// Used in `get_validator_reward_multiplier`
@@ -4063,24 +3969,12 @@ pub mod pallet {
 
     /// Maximum amount any validator can be slashed
     #[pallet::storage]
-    pub type MaxSlashAmount<T> = StorageValue<_, u128, ValueQuery, DefaultMaxSlashAmount>;
+    pub type MaxSlashAmount<T> = StorageValue<_, u128, ValueQuery, DefaultMaxSlashAmount<T>>;
 
-    /// Stake-weighted attestation rate below which a validator's delegate pool may be slashed.
+    /// Distinct-identity support below which rejected proposals incur reputation penalties.
     #[pallet::storage]
-    pub type ValidatorDelegateStakeSlashThreshold<T> =
-        StorageValue<_, u128, ValueQuery, DefaultValidatorDelegateStakeSlashThreshold>;
-
-    /// Maximum percentage of the elected-round pool snapshot lost at zero attestation.
-    /// A zero value disables validator delegate-pool slashing.
-    #[pallet::storage]
-    pub type BaseValidatorDelegateStakeSlashPercentage<T> =
-        StorageValue<_, u128, ValueQuery, DefaultBaseValidatorDelegateStakeSlashPercentage>;
-
-    /// Absolute cap on one elected round's validator delegate-pool slash.
-    /// A zero value disables validator delegate-pool slashing.
-    #[pallet::storage]
-    pub type MaxValidatorDelegateStakeSlashAmount<T> =
-        StorageValue<_, u128, ValueQuery, DefaultMaxValidatorDelegateStakeSlashAmount>;
+    pub type StrongRejectionThreshold<T> =
+        StorageValue<_, u128, ValueQuery, DefaultStrongRejectionThreshold>;
 
     /// Network-wide percentage of eligible validator identities required to attest. The value is
     /// snapshotted into each elected consensus round and is controlled by the admin collective.
@@ -4109,11 +4003,6 @@ pub mod pallet {
     pub type ConsensusValidatorNodeCountDecay<T> =
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultConsensusValidatorNodeCountDecay>;
 
-    /// A subnet owner's node-count decay update scheduled for a future subnet epoch.
-    #[pallet::storage]
-    pub type PendingConsensusValidatorNodeCountDecay<T: Config> =
-        StorageMap<_, Identity, u32, PendingOwnerU128Update<T>, OptionQuery>;
-
     /// Last global epoch a subnet owner updated the subnet's consensus validator node count decay.
     #[pallet::storage]
     pub type LastConsensusValidatorNodeCountDecayUpdate<T> =
@@ -4129,11 +4018,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type ConsensusValidatorStakeWeightPower<T> =
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultConsensusValidatorStakeWeightPower>;
-
-    /// A subnet owner's stake-weight power update scheduled for a future subnet epoch.
-    #[pallet::storage]
-    pub type PendingConsensusValidatorStakeWeightPower<T: Config> =
-        StorageMap<_, Identity, u32, PendingOwnerU128Update<T>, OptionQuery>;
 
     /// Network lower bound for subnet owner stake-weight power updates.
     #[pallet::storage]
@@ -4159,10 +4043,11 @@ pub mod pallet {
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         PartialOrd,
         Ord,
         scale_info::TypeInfo,
@@ -4177,9 +4062,6 @@ pub mod pallet {
     pub type SubnetWeightFactors<T: Config> =
         StorageValue<_, SubnetWeightFactorsData, ValueQuery, DefaultSubnetWeightFactors>;
 
-    #[pallet::storage]
-    pub type SubnetNetFlowSmoothingAlpha<T> =
-        StorageValue<_, u128, ValueQuery, DefaultSubnetNetFlowSmoothingAlpha>;
     //
     // Subnet owner
     //
@@ -4219,58 +4101,37 @@ pub mod pallet {
     #[pallet::getter(fn subnet_repo)]
     pub type SubnetRepo<T> = StorageMap<_, Blake2_128Concat, Vec<u8>, u32>;
 
-    /// Max amount of nodes that can activate per epoch
+    /// Maximum nodes that can be admitted from the queue per eligible epoch.
     #[pallet::storage] // subnet_uid --> u32
     pub type ChurnLimit<T> = StorageMap<_, Identity, u32, u32, ValueQuery, DefaultChurnLimit>;
 
     /// The epoch multiplier for the ChurnLimit
-    /// If the churn limit is 4 and the multiplier is 2, 4 nodes can be activated every 4 epochs
-    /// If the churn limit is 4 and the multiplier is 1, 4 nodes can be activated every 1 epoch
+    /// If the churn limit is 4 and the multiplier is 2, up to 4 nodes can be admitted every 2 epochs
+    /// If the churn limit is 4 and the multiplier is 1, 4 nodes can be admitted every 1 epoch
     #[pallet::storage]
     pub type ChurnLimitMultiplier<T> =
         StorageMap<_, Identity, u32, u32, ValueQuery, DefaultChurnLimitMultiplier>;
 
-    /// Length of epochs a node must be in the registration queue before they can activate
-    /// Note: Registration classification epochs
+    /// Queue maturity in subnet epochs before admission into Probation.
     #[pallet::storage] // subnet_uid --> u32
     pub type SubnetNodeQueueEpochs<T> =
         StorageMap<_, Identity, u32, u32, ValueQuery, DefaultMinRegistrationQueueEpochs>;
 
     #[pallet::storage]
     pub type PendingSubnetNodeQueueEpochs<T: Config> =
-        StorageMap<_, Identity, u32, PendingOwnerU32Update<T>, OptionQuery>;
+        StorageMap<_, Identity, u32, PendingU32Update<T>, OptionQuery>;
 
-    /// Length of epochs a Idle classified node must be in that class for
+    /// Consecutive qualifying inclusions required for Probation -> Active promotion.
+    /// Promotion also requires full reputation; this is a round count, not a waiting timer.
     #[pallet::storage] // subnet_uid --> u32
-    pub type IdleClassificationEpochs<T> =
-        StorageMap<_, Identity, u32, u32, ValueQuery, DefaultIdleClassificationEpochs>;
+    pub type ProbationRounds<T> =
+        StorageMap<_, Identity, u32, u32, ValueQuery, DefaultProbationRounds>;
 
+    /// Consecutive qualifying inclusions for each admitted Probation node.
+    /// Only ordinary accepted nonzero-total-score rounds with identity supermajority change it.
+    /// Endorsed omission clears it; promotion and physical removal delete it.
     #[pallet::storage]
-    pub type PendingIdleClassificationEpochs<T: Config> =
-        StorageMap<_, Identity, u32, PendingOwnerU32Update<T>, OptionQuery>;
-
-    /// Length of epochs an Included classified node must be consecutively in that class for
-    /// This can be used in tandem with SubnetNodeReputation to ensure a node is included
-    /// in consensus data before they are activated instead of automatically being upgraded
-    /// to validator. (see rewards.rs to see how a node is upgraded to the Validator class)
-    #[pallet::storage] // subnet_uid --> u32
-    pub type IncludedClassificationEpochs<T> =
-        StorageMap<_, Identity, u32, u32, ValueQuery, DefaultIncludedClassificationEpochs>;
-
-    #[pallet::storage]
-    pub type PendingIncludedClassificationEpochs<T: Config> =
-        StorageMap<_, Identity, u32, PendingOwnerU32Update<T>, OptionQuery>;
-
-    /// Count of epochs an Idle node has been active in this class
-    /// subnet_id --> uid --> count of epochs in a row
-    #[pallet::storage]
-    pub type SubnetNodeIdleConsecutiveEpochs<T> =
-        StorageDoubleMap<_, Identity, u32, Identity, u32, u32, ValueQuery, DefaultZeroU32>;
-
-    /// Count of epochs in a row an Included node has been in consensus
-    /// subnet_id --> uid --> count of epochs in a row
-    #[pallet::storage]
-    pub type SubnetNodeConsecutiveIncludedEpochs<T> =
+    pub type SubnetNodeProbationProgress<T> =
         StorageDoubleMap<_, Identity, u32, Identity, u32, u32, ValueQuery, DefaultZeroU32>;
 
     /// Immunity period for queued nodes to not be removed from queue
@@ -4279,40 +4140,27 @@ pub mod pallet {
     pub type QueueImmunityEpochs<T: Config> =
         StorageMap<_, Identity, u32, u32, ValueQuery, DefaultMinRegistrationQueueEpochs>;
 
-    #[pallet::storage]
-    pub type PendingQueueImmunityEpochs<T: Config> =
-        StorageMap<_, Identity, u32, PendingOwnerU32Update<T>, OptionQuery>;
-
     /// Min required stake balance for a Subnet Node in a specified subnet
     #[pallet::storage]
     pub type SubnetMinStakeBalance<T> =
-        StorageMap<_, Identity, u32, u128, ValueQuery, DefaultSubnetMinStakeBalance>;
+        StorageMap<_, Identity, u32, u128, ValueQuery, DefaultSubnetMinStakeBalance<T>>;
 
     /// Max stake balance for a Subnet Node in a specified subnet
     /// A node can go over this amount as a balance but cannot add more above it
     #[pallet::storage]
     pub type SubnetMaxStakeBalance<T> =
-        StorageMap<_, Identity, u32, u128, ValueQuery, DefaultNetworkMaxStakeBalance>;
+        StorageMap<_, Identity, u32, u128, ValueQuery, DefaultNetworkMaxStakeBalance<T>>;
 
     #[pallet::storage]
     pub type SubnetDelegateStakeRewardsPercentage<T> =
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultDelegateStakeRewardsPercentage>;
-
-    #[pallet::storage]
-    pub type PendingSubnetDelegateStakeRewardsPercentage<T: Config> = StorageMap<
-        _,
-        Identity,
-        u32,
-        PendingSubnetDelegateStakeRewardsPercentageUpdate<T>,
-        OptionQuery,
-    >;
 
     /// The last block the subent set SubnetDelegateStakeRewardsPercentage
     #[pallet::storage]
     pub type LastSubnetDelegateStakeRewardsUpdate<T> =
         StorageMap<_, Identity, u32, u32, ValueQuery, DefaultZeroU32>;
 
-    /// Maximum registered nodes in a subnet set by the subnet
+    /// Owner-configured maximum registration-queue length; excludes admitted nodes.
     #[pallet::storage] // subnet_uid --> u32
     pub type MaxRegisteredNodes<T> =
         StorageMap<_, Identity, u32, u32, ValueQuery, DefaultMaxMaxRegisteredNodes>;
@@ -4324,10 +4172,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type SubnetNodeMinWeightDecreaseReputationThreshold<T> =
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultZeroU128>;
-
-    #[pallet::storage]
-    pub type PendingSubnetNodeMinWeightDecreaseReputationThreshold<T: Config> =
-        StorageMap<_, Identity, u32, PendingOwnerU128Update<T>, OptionQuery>;
 
     /// Total subnet UIDs. Used to get each nodes UID
     #[pallet::storage] // subnet_id --> u32
@@ -4343,7 +4187,20 @@ pub mod pallet {
     pub type SubnetNodeIdHotkey<T: Config> =
         StorageDoubleMap<_, Identity, u32, Identity, u32, T::AccountId, OptionQuery>;
 
-    /// Mapping of subnet nodes
+    /// Optional networking/descriptive fields for admitted and queued nodes.
+    /// All-absent metadata has no entry; `Some(empty_bytes)` remains present.
+    /// Removed nodes may retain this record until their bounded idle cleanup runs.
+    #[pallet::storage]
+    pub type SubnetNodeMetadata<T: Config> =
+        StorageDoubleMap<_, Identity, u32, Identity, u32, NodeMetadata<T>, OptionQuery>;
+
+    /// Residual metadata, hotkey overrides and probation progress for removed nodes.
+    /// A full queue falls back to synchronous cleanup, so idle starvation cannot grow unbounded state.
+    #[pallet::storage]
+    pub type NodeMetadataCleanupQueue<T: Config> =
+        StorageValue<_, BoundedVec<(u32, u32), ConstU32<64>>, ValueQuery>;
+
+    /// Admitted Probation and Active nodes, including quarantined nodes until physical cleanup.
     /// subnet_id --> uid --> data
     #[pallet::storage]
     pub type SubnetNodesData<T: Config> = StorageDoubleMap<
@@ -4352,31 +4209,32 @@ pub mod pallet {
         u32,
         Identity,
         u32,
-        SubnetNode<T>,
+        SubnetNode,
         ValueQuery,
-        DefaultSubnetNode<T>,
+        DefaultSubnetNode,
     >;
 
+    /// Queued nodes, including quarantined entries already removed from SubnetNodeQueue.
     #[pallet::storage]
-    pub type RegisteredSubnetNodesData<T: Config> = StorageDoubleMap<
+    pub type QueuedSubnetNodesData<T: Config> = StorageDoubleMap<
         _,
         Identity,
         u32,
         Identity,
         u32,
-        SubnetNode<T>,
+        SubnetNode,
         ValueQuery,
-        DefaultSubnetNode<T>,
+        DefaultSubnetNode,
     >;
 
-    /// Logically quarantined active nodes awaiting metered physical cleanup.
+    /// Logically quarantined admitted nodes awaiting metered physical cleanup.
     #[pallet::storage]
-    pub type PendingActiveNodeRemovals<T: Config> =
+    pub type PendingAdmittedNodeRemovals<T: Config> =
         StorageMap<_, Identity, u32, BoundedBTreeSet<u32, T::MaxSubnetNodesUpperBound>, ValueQuery>;
 
-    /// Logically quarantined registered nodes awaiting metered physical cleanup.
+    /// Logically quarantined queued nodes awaiting metered physical cleanup.
     #[pallet::storage]
-    pub type PendingRegisteredNodeRemovals<T: Config> = StorageMap<
+    pub type PendingQueuedNodeRemovals<T: Config> = StorageMap<
         _,
         Identity,
         u32,
@@ -4385,8 +4243,7 @@ pub mod pallet {
     >;
 
     #[pallet::storage]
-    pub type SubnetNodeQueue<T: Config> =
-        StorageMap<_, Identity, u32, Vec<SubnetNode<T>>, ValueQuery>;
+    pub type SubnetNodeQueue<T: Config> = StorageMap<_, Identity, u32, Vec<SubnetNode>, ValueQuery>;
 
     /// Each subnet nodes peer_id, conditions uniqueness
     /// subnet_id --> peer_id --> subnet_node_id
@@ -4513,10 +4370,11 @@ pub mod pallet {
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         PartialOrd,
         Ord,
         scale_info::TypeInfo,
@@ -4528,17 +4386,17 @@ pub mod pallet {
         pub delegate_reward_rate: u128,
         pub last_delegate_reward_rate_update: u32,
         pub delegate_account: Option<DelegateAccount<T::AccountId>>,
-        pub identity: Option<IdentityData<T>>,
     }
 
     #[derive(
         Default,
         Encode,
         Decode,
+        codec::DecodeWithMemTracking,
         Clone,
         PartialEq,
         Eq,
-        RuntimeDebugNoBound,
+        DebugNoBound,
         PartialOrd,
         Ord,
         scale_info::TypeInfo,
@@ -4562,13 +4420,18 @@ pub mod pallet {
             delegate_reward_rate: 0,
             last_delegate_reward_rate_update: 0,
             delegate_account: None,
-            identity: None,
         };
     }
 
     #[pallet::storage]
     pub type ValidatorsData<T: Config> =
         StorageMap<_, Identity, u32, ValidatorData<T>, ValueQuery, DefaultValidatorData<T>>;
+
+    /// Optional public identity, separate from the operational record read during rewards.
+    /// Absence means no identity; an explicitly empty identity remains a stored value.
+    #[pallet::storage]
+    pub type ValidatorMetadata<T: Config> =
+        StorageMap<_, Identity, u32, IdentityData<T>, OptionQuery>;
 
     #[pallet::storage]
     pub type ColdkeyValidatorId<T: Config> =
@@ -4614,37 +4477,6 @@ pub mod pallet {
         u128,
         ValueQuery,
         DefaultZeroU128,
-    >;
-
-    /// Nominal settlement block for the latest elected round involving this node position.
-    ///
-    /// The key is the exact slashable position rather than the validator identity so an election
-    /// in one subnet does not unnecessarily freeze that identity's unrelated node positions. This
-    /// timestamp is only a conservative compatibility signal; the authoritative lock is the
-    /// outstanding-liability count below, which cannot expire before actual settlement.
-    #[pallet::storage]
-    pub type NodeStakeSlashLockUntil<T> = StorageDoubleMap<
-        _,
-        Identity,
-        u32, // subnet id
-        Identity,
-        u32, // subnet node id
-        u32,
-        ValueQuery,
-    >;
-
-    /// Number of elected, slash-enabled rounds that have not settled this exact node position.
-    /// A count, rather than an unlock block, keeps overlapping and delayed rounds locked until
-    /// each one has actually applied (or definitively skipped) its snapshotted economic penalty.
-    #[pallet::storage]
-    pub type NodeStakePendingSlashLiabilityCount<T> = StorageDoubleMap<
-        _,
-        Identity,
-        u32, // subnet id
-        Identity,
-        u32, // subnet node id
-        u32,
-        ValueQuery,
     >;
 
     //
@@ -4708,19 +4540,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type TotalValidatorDelegateStakeBalance<T> = StorageValue<_, u128, ValueQuery>;
 
-    /// Validator identity => nominal settlement block for its latest slash-enabled election.
-    /// The pending-liability count below is authoritative if actual settlement is delayed.
-    #[pallet::storage]
-    pub type ValidatorDelegateStakeSlashLockUntil<T> =
-        StorageMap<_, Identity, u32, u32, ValueQuery>;
-
-    /// Number of slash-enabled elected rounds that still expose a validator delegate pool.
-    /// The identity-wide count covers simultaneous elections in multiple subnets without letting
-    /// one settlement unlock principal committed to another outstanding round.
-    #[pallet::storage]
-    pub type ValidatorDelegateStakePendingSlashLiabilityCount<T> =
-        StorageMap<_, Identity, u32, u32, ValueQuery>;
-
     //
     // Node burn
     //
@@ -4736,7 +4555,7 @@ pub mod pallet {
     #[pallet::storage]
     #[pallet::getter(fn base_burn_amount)]
     pub type BaseNodeBurnAmount<T: Config> =
-        StorageValue<_, u128, ValueQuery, DefaulBaseNodeBurnAmount>;
+        StorageValue<_, u128, ValueQuery, DefaulBaseNodeBurnAmount<T>>;
 
     /// Minimum burn rate as a percentage (using 1e18 precision)
     /// e.g., 1e18 = 100% minimum rate
@@ -4780,7 +4599,25 @@ pub mod pallet {
 
     /// Pause the network
     #[pallet::storage]
-    pub type TxPause<T> = StorageValue<_, bool, ValueQuery, DefaultBoolFalse>;
+    pub type NetworkPaused<T> = StorageValue<_, bool, ValueQuery, DefaultBoolFalse>;
+
+    /// First block of the current global pause. Repeated pause calls preserve this marker.
+    /// Resume uses it to shift pending subnet windows and the active Overwatch epoch.
+    #[pallet::storage]
+    pub type NetworkPauseStartBlock<T> = StorageValue<_, u32, OptionQuery>;
+
+    /// Actual blocks elapsed in completed global pauses. The queue clock subtracts this
+    /// counter and freezes at NetworkPauseStartBlock during an ongoing pause. No grace epochs
+    /// are added here, so the clock never moves backwards when the network resumes.
+    #[pallet::storage]
+    pub type TotalNetworkPausedBlocks<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// Latest real global unpause. Rounds elected at or before this block cannot accept new
+    /// proposals/attestations. The preceding epoch is cancelled at the next subnet slot;
+    /// older skipped rounds expire with consensus history and never block elections.
+    /// Keeping one cutoff makes consensus invalidation O(1), independently of node counts.
+    #[pallet::storage]
+    pub type LastNetworkUnpauseBlock<T> = StorageValue<_, u32, OptionQuery>;
 
     //
     // Validate / Attestation
@@ -4793,26 +4630,11 @@ pub mod pallet {
 
     /// Exact-once settlement fence for each elected round.
     ///
-    /// `false` means elected and pending; `true` means its economic outcome was processed and its
-    /// liability counts were released. `OptionQuery` distinguishes an untracked/manual fixture
-    /// from either real state without rewriting the large historical election record.
+    /// `false` means elected; `true` means its economic outcome was processed. An unfinished
+    /// outcome never blocks subsequent elections. `None` means no tracked settlement.
     #[pallet::storage]
     pub type ConsensusRoundSettlementStatus<T> =
         StorageDoubleMap<_, Identity, u32, Identity, u32, bool, OptionQuery>;
-
-    /// The single unsettled consensus epoch for a subnet.
-    ///
-    /// Election is suppressed while this pointer exists, which bounds pending work to one round
-    /// per subnet and lets later assigned slots retry it without scanning historical elections.
-    #[pallet::storage]
-    pub type PendingConsensusRoundSettlementEpoch<T> =
-        StorageMap<_, Identity, u32, u32, OptionQuery>;
-
-    /// General emission epoch whose immutable allocation funds a pending subnet round.
-    /// Retrying later must use this historical budget rather than a newer epoch's allocation.
-    #[pallet::storage]
-    pub type ConsensusRoundSettlementEmissionEpoch<T> =
-        StorageDoubleMap<_, Identity, u32, Identity, u32, u32, OptionQuery>;
 
     #[pallet::storage] // subnet ID => epoch  => data
     pub type SubnetConsensusSubmission<T: Config> =
@@ -4847,7 +4669,8 @@ pub mod pallet {
         OptionQuery,
     >;
 
-    /// Proposal-time attestor weight snapshots used for stake-weighted consensus.
+    /// Immutable election-time weights for every eligible node. Proposal quarantine determines
+    /// the subset used for quorum, without changing this map or its full-election total.
     #[pallet::storage]
     pub type SubnetConsensusAttestorWeights<T> = StorageDoubleMap<
         _,
@@ -4859,11 +4682,304 @@ pub mod pallet {
         OptionQuery,
     >;
 
+    /// Next subnet epoch whose consensus history is to be pruned.
+    #[pallet::storage]
+    pub type ConsensusHistoryPruneCursor<T> = StorageMap<_, Identity, u32, u32, OptionQuery>;
+
+    #[derive(
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        Debug,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub enum RemovedSubnetCleanupStage {
+        ChurnLimit,
+        ChurnLimitMultiplier,
+        SubnetNodeQueueEpochs,
+        PendingSubnetNodeQueueEpochs,
+        ProbationRounds,
+        SubnetMinStakeBalance,
+        SubnetMaxStakeBalance,
+        SubnetDelegateStakeRewardsPercentage,
+        LastSubnetDelegateStakeRewardsUpdate,
+        NodeRegistrationInitialValidatorIds,
+        InitialValidatorData,
+        MaxRegisteredNodes,
+        TargetNodeRegistrationsPerEpoch,
+        NodeBurnRateAlpha,
+        CurrentNodeBurnRate,
+        QueueImmunityEpochs,
+        ConsensusValidatorNodeCountDecay,
+        LastConsensusValidatorNodeCountDecayUpdate,
+        ConsensusValidatorStakeWeightPower,
+        LastConsensusValidatorStakeWeightPowerUpdate,
+        SubnetBootnodeAccess,
+        SubnetBootnodes,
+        SubnetReputation,
+        MinSubnetNodeReputation,
+        NodeRegistrationsThisEpoch,
+        SubnetNodeMinWeightDecreaseReputationThreshold,
+        SubnetReputationFactorsConfig,
+        SubnetNetFlows,
+        SubnetDelegateStakeEmas,
+        SubnetRewardCapacitor,
+        TotalSubnetNodeUids,
+        SubnetNodeElectionSlots,
+        SubnetNodeQueue,
+        PendingAdmittedNodeRemovals,
+        PendingQueuedNodeRemovals,
+        ConsensusHistoryPruneCursor,
+        Nodes,
+        QueuedNodes,
+        NodeMetadata,
+        Peers,
+        BootnodePeers,
+        ClientPeers,
+        Multiaddrs,
+        UniqueParams,
+        NodeHotkeys,
+        NodeReputations,
+        NodeProbationProgress,
+        OverwatchPeers,
+        NodeElectionIndexes,
+        Attestations,
+        Submissions,
+        SubmissionMaxItems,
+        ProposalArgs,
+        AttestorWeights,
+        SettlementStatus,
+        Elections,
+    }
+
+    impl RemovedSubnetCleanupStage {
+        /// Stable order of the singleton and prefix cleanup stages.
+        pub const ALL: [Self; 56] = [
+            Self::ChurnLimit,
+            Self::ChurnLimitMultiplier,
+            Self::SubnetNodeQueueEpochs,
+            Self::PendingSubnetNodeQueueEpochs,
+            Self::ProbationRounds,
+            Self::SubnetMinStakeBalance,
+            Self::SubnetMaxStakeBalance,
+            Self::SubnetDelegateStakeRewardsPercentage,
+            Self::LastSubnetDelegateStakeRewardsUpdate,
+            Self::NodeRegistrationInitialValidatorIds,
+            Self::InitialValidatorData,
+            Self::MaxRegisteredNodes,
+            Self::TargetNodeRegistrationsPerEpoch,
+            Self::NodeBurnRateAlpha,
+            Self::CurrentNodeBurnRate,
+            Self::QueueImmunityEpochs,
+            Self::ConsensusValidatorNodeCountDecay,
+            Self::LastConsensusValidatorNodeCountDecayUpdate,
+            Self::ConsensusValidatorStakeWeightPower,
+            Self::LastConsensusValidatorStakeWeightPowerUpdate,
+            Self::SubnetBootnodeAccess,
+            Self::SubnetBootnodes,
+            Self::SubnetReputation,
+            Self::MinSubnetNodeReputation,
+            Self::NodeRegistrationsThisEpoch,
+            Self::SubnetNodeMinWeightDecreaseReputationThreshold,
+            Self::SubnetReputationFactorsConfig,
+            Self::SubnetNetFlows,
+            Self::SubnetDelegateStakeEmas,
+            Self::SubnetRewardCapacitor,
+            Self::TotalSubnetNodeUids,
+            Self::SubnetNodeElectionSlots,
+            Self::SubnetNodeQueue,
+            Self::PendingAdmittedNodeRemovals,
+            Self::PendingQueuedNodeRemovals,
+            Self::ConsensusHistoryPruneCursor,
+            Self::Nodes,
+            Self::QueuedNodes,
+            Self::NodeMetadata,
+            Self::Peers,
+            Self::BootnodePeers,
+            Self::ClientPeers,
+            Self::Multiaddrs,
+            Self::UniqueParams,
+            Self::NodeHotkeys,
+            Self::NodeReputations,
+            Self::NodeProbationProgress,
+            Self::OverwatchPeers,
+            Self::NodeElectionIndexes,
+            Self::Attestations,
+            Self::Submissions,
+            Self::SubmissionMaxItems,
+            Self::ProposalArgs,
+            Self::AttestorWeights,
+            Self::SettlementStatus,
+            Self::Elections,
+        ];
+    }
+
+    /// One compact work record per removed subnet. Financial exit state is never scheduled.
+    #[pallet::storage]
+    pub type RemovedSubnetCleanupQueue<T> =
+        StorageMap<_, Identity, u32, RemovedSubnetCleanupStage, OptionQuery>;
+
+    /// Last removed subnet visited by idle cleanup, in storage-key order.
+    #[pallet::storage]
+    pub type RemovedSubnetCleanupLastSubnet<T> = StorageValue<_, u32, OptionQuery>;
+
+    /// Last assigned slot visited by idle pruning, in storage-key order.
+    #[pallet::storage]
+    pub type ConsensusHistoryPruneLastSlot<T> = StorageValue<_, u32, OptionQuery>;
+
     /// Epoch -> {total_issuance, (subnet_id, weight)}
     /// Set each epoch
     #[pallet::storage]
     pub type FinalSubnetEmissionWeights<T> =
         StorageMap<_, Identity, u32, DistributionData, ValueQuery>;
+
+    /// Scheduled rewards retained after failed consensus. Successful nonzero-score rounds
+    /// release the configured percentage of their normal allocation through the reward split.
+    #[pallet::storage]
+    pub type SubnetRewardCapacitor<T> = StorageMap<_, Identity, u32, u128, ValueQuery>;
+
+    /// Q18 fraction of the normal round allocation released from the capacitor at settlement.
+    /// Defaults to 10%; zero disables releases.
+    #[pallet::storage]
+    pub type SubnetRewardCapacitorReleasePercentage<T> =
+        StorageValue<_, u128, ValueQuery, DefaultSubnetRewardCapacitorReleasePercentage>;
+
+    /// Maximum normalized Q18 score of one node in a proposal, across all subnets.
+    /// Defaults to 50%. Checked after filtering and deduplication at submission time;
+    /// updates do not change already accepted proposals. Empty/zero-score proposals are valid.
+    #[pallet::storage]
+    pub type MaxSubnetNodeConsensusWeight<T> =
+        StorageValue<_, u128, ValueQuery, DefaultMaxSubnetNodeConsensusWeight>;
+
+    #[derive(
+        Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen,
+    )]
+    pub struct PendingConsensusOperation<AccountId, BlockNumber> {
+        pub operation: ConsensusOperation<AccountId>,
+        pub expires_at: BlockNumber,
+    }
+
+    /// Frozen validator-pool routing for one node reward. Generation prevents paying a reset pool.
+    #[derive(
+        Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen,
+    )]
+    pub struct ConsensusValidatorPoolAllocation {
+        pub validator_id: u32,
+        pub generation: u64,
+        pub rate: u128,
+    }
+
+    /// Financial operations retry independently of reputation, membership, and round finalization.
+    #[derive(
+        Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen,
+    )]
+    pub enum ConsensusOperation<AccountId> {
+        #[codec(index = 0)]
+        OwnerReward { recipient: AccountId, amount: u128 },
+        #[codec(index = 1)]
+        NodeReward {
+            subnet_id: u32,
+            subnet_node_id: u32,
+            amount: u128,
+            validator_pool: Option<ConsensusValidatorPoolAllocation>,
+            delegate_account: Option<(AccountId, u128)>,
+        },
+        #[codec(index = 2)]
+        ValidatorReward {
+            subnet_id: u32,
+            subnet_node_id: u32,
+            amount: u128,
+        },
+        #[codec(index = 3)]
+        SubnetDelegateReward {
+            subnet_id: u32,
+            generation: u64,
+            amount: u128,
+        },
+        #[codec(index = 4)]
+        NodeSlash {
+            subnet_id: u32,
+            subnet_node_id: u32,
+            amount: u128,
+            attestation_percentage: u128,
+        },
+    }
+
+    /// Positions form a wrapping FIFO sequence; tail is the next insertion position.
+    #[derive(
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        Clone,
+        Copy,
+        Default,
+        PartialEq,
+        Eq,
+        Debug,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub struct ConsensusOperationQueueState {
+        pub head: u64,
+        pub tail: u64,
+    }
+
+    /// One global FIFO of failed consensus financial operations, with frozen payment inputs.
+    #[pallet::storage]
+    pub type PendingConsensusOperations<T: Config> = StorageMap<
+        _,
+        Identity,
+        u64,
+        PendingConsensusOperation<T::AccountId, BlockNumberFor<T>>,
+        OptionQuery,
+    >;
+
+    /// Small FIFO index; processing never decodes the complete pending-reward backlog.
+    #[pallet::storage]
+    pub type PendingConsensusOperationsQueue<T> =
+        StorageValue<_, ConsensusOperationQueueState, ValueQuery>;
+
+    #[derive(
+        Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen,
+    )]
+    pub struct PendingNodeSlashReservation<BlockNumber> {
+        pub expires_at: BlockNumber,
+        pub amount: u128,
+    }
+
+    /// A node can acquire at most one new slash deadline per subnet epoch. Two spare entries
+    /// cover the endpoints of the retry window; same-block liabilities share one deadline.
+    pub struct MaxPendingNodeSlashReservations<T>(core::marker::PhantomData<T>);
+    impl<T: Config> Get<u32> for MaxPendingNodeSlashReservations<T> {
+        fn get() -> u32 {
+            use sp_runtime::SaturatedConversion;
+            T::ConsensusOperationRetryPeriod::get()
+                .saturated_into::<u32>()
+                .saturating_div(T::EpochLength::get().max(1))
+                .saturating_add(2)
+        }
+    }
+
+    /// Withdrawal lookup for active slash reservations. Expired entries never lock stake,
+    /// even if the global retry queue has not yet had idle time to remove them.
+    #[pallet::storage]
+    pub type PendingNodeSlashReservations<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        u32,
+        Identity,
+        u32,
+        BoundedVec<
+            PendingNodeSlashReservation<BlockNumberFor<T>>,
+            MaxPendingNodeSlashReservations<T>,
+        >,
+        ValueQuery,
+    >;
 
     //
     // Reputation
@@ -4897,10 +5013,6 @@ pub mod pallet {
         StorageMap<_, Identity, u32, u128, ValueQuery, DefaultMinSubnetNodeReputation>;
 
     #[pallet::storage]
-    pub type PendingMinSubnetNodeReputation<T: Config> =
-        StorageMap<_, Identity, u32, PendingOwnerU128Update<T>, OptionQuery>;
-
-    #[pallet::storage]
     pub type SubnetNodeReputation<T> = StorageDoubleMap<
         _,
         Identity,
@@ -4911,19 +5023,15 @@ pub mod pallet {
         OptionQuery,
     >;
 
+    /// Owner-configurable node reputation factors, captured by each new consensus election.
     #[pallet::storage]
-    pub type SubnetOwnerFactorCooldownEpochs<T> =
-        StorageValue<_, u32, ValueQuery, DefaultSubnetOwnerFactorCooldownEpochs>;
-
-    /// Owner-configurable node reputation factors for a subnet, with one pending epoch snapshot.
-    #[pallet::storage]
-    pub type SubnetReputationFactorSchedules<T> = StorageMap<
+    pub type SubnetReputationFactorsConfig<T> = StorageMap<
         _,
         Identity,
         u32,
-        SubnetReputationFactorSchedule,
+        SubnetReputationFactors,
         ValueQuery,
-        DefaultSubnetReputationFactorSchedule,
+        DefaultSubnetReputationFactors,
     >;
 
     // Subnet Reputation
@@ -4939,11 +5047,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type NotInConsensusSubnetReputationFactor<T> =
         StorageValue<_, u128, ValueQuery, DefaultNotInConsensusSubnetReputationFactor>;
-
-    /// Subnet reputation factor when a paused subnet is passed the max pause epochs (set by collective)
-    #[pallet::storage]
-    pub type MaxPauseEpochsSubnetReputationFactor<T> =
-        StorageValue<_, u128, ValueQuery, DefaultMaxPauseEpochsSubnetReputationFactor>;
 
     /// Subnet reputation factor when a subnet has less than the required minimum electable nodes (set by collective)
     #[pallet::storage]
@@ -5011,12 +5114,7 @@ pub mod pallet {
     // Delegate Staking
     //
 
-    /// Percentage of the average live-subnet delegation required for subnet survival.
-    #[pallet::storage]
-    pub type MinSubnetDelegateStakeFactor<T> =
-        StorageValue<_, u128, ValueQuery, DefaultMinSubnetDelegateStakeFactor>;
-
-    /// Absolute delegate-stake minimum required for every live subnet.
+    /// Network-wide base delegate balance required for activation and live-subnet survival.
     #[pallet::storage]
     pub type MinSubnetDelegateStakeBalance<T: Config> =
         StorageValue<_, u128, ValueQuery, DefaultMinSubnetDelegateStakeBalance<T>>;
@@ -5133,24 +5231,31 @@ pub mod pallet {
     #[pallet::storage]
     pub type OverwatchEpochStartBlock<T> = StorageValue<_, u32, ValueQuery, DefaultZeroU32>;
 
-    /// Block at which global transaction pause froze the active Overwatch epoch.
-    #[pallet::storage]
-    pub type OverwatchTxPauseStartBlock<T> = StorageValue<_, u32, OptionQuery>;
-
     /// The closed epoch awaiting reward and score finalization.
     #[pallet::storage]
     pub type PendingOverwatchSettlement<T> =
         StorageValue<_, PendingOverwatchSettlementData, OptionQuery>;
 
-    /// Close-time settlement inputs keyed by the closed Overwatch epoch.
+    /// Opening economic and membership snapshots keyed by Overwatch epoch.
     ///
-    /// Exactly one entry is created alongside each pending settlement and both are consumed by
-    /// successful finalization. Structural node removal may delete the node's pending entry;
-    /// otherwise the captured inputs stay fixed. Keeping this as one bounded value prevents
-    /// partially assembled node snapshots from becoming visible.
+    /// Contains at most the active epoch and one pending epoch. Rollover preserves the completed
+    /// snapshot and creates the next one; successful settlement consumes only its pending entry.
+    /// Governance may disqualify entries, but deposits, withdrawals and voluntary exits cannot
+    /// change a captured balance or accepted assessment.
     #[pallet::storage]
-    pub type OverwatchEpochSettlementSnapshots<T: Config> =
-        StorageMap<_, Identity, u32, OverwatchEpochSettlementSnapshot<T>, OptionQuery>;
+    pub type OverwatchEpochSnapshots<T: Config> =
+        StorageMap<_, Identity, u32, OverwatchEpochSnapshot<T>, OptionQuery>;
+
+    /// Nodes that revealed every commitment in the closed epoch, captured before commit cleanup.
+    /// Missing eligibility blocks settlement; an explicit empty set finalizes an empty result.
+    #[pallet::storage]
+    pub type OverwatchEpochRevealEligibility<T: Config> = StorageMap<
+        _,
+        Identity,
+        u32,
+        BoundedBTreeSet<u32, T::MaxOverwatchNodesUpperBound>,
+        OptionQuery,
+    >;
 
     /// Reveal cardinalities for the active Overwatch epoch.
     #[pallet::storage]
@@ -5252,7 +5357,7 @@ pub mod pallet {
         OptionQuery,
     >;
 
-    /// Reproducible close-time inputs retained for the latest effective Overwatch signal.
+    /// Opening stakes and accepted reveals retained for the latest effective Overwatch signal.
     /// Approved removal may purge a node without rewriting finalized history.
     #[pallet::storage]
     pub type LatestFinalizedOverwatchSignalInputs<T: Config> =
@@ -5304,8 +5409,10 @@ pub mod pallet {
 
     #[pallet::storage]
     pub type OverwatchMinStakeBalance<T> =
-        StorageValue<_, u128, ValueQuery, DefaultOverwatchMinStakeBalance>;
+        StorageValue<_, u128, ValueQuery, DefaultOverwatchMinStakeBalance<T>>;
 
+    /// The default overwatch node weight submission if submission is absent from
+    /// a node.
     #[pallet::storage]
     pub type DefaultOverwatchSubnetWeight<T> =
         StorageValue<_, u128, ValueQuery, DefaultOverwatchSubnetWeightValue>;
@@ -5315,7 +5422,18 @@ pub mod pallet {
     //
 
     /// Why escrowed queued-swap principal was returned instead of credited to destination shares.
-    #[derive(Encode, Decode, Clone, Copy, PartialEq, Eq, RuntimeDebug, TypeInfo, MaxEncodedLen)]
+    #[derive(
+        Encode,
+        Decode,
+        codec::DecodeWithMemTracking,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        Debug,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
     pub enum SwapRefundReason {
         Expired,
         MinimumSharesNotMet,
@@ -5326,7 +5444,7 @@ pub mod pallet {
     }
 
     /// Internal disposition of one queue item inspected by the bounded executor.
-    #[derive(Clone, Copy, PartialEq, Eq, RuntimeDebug)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) enum SwapExecutionOutcome {
         Completed,
         NotReady,
@@ -5338,7 +5456,7 @@ pub mod pallet {
     /// The source determines the cooldown that is snapshotted into the queue item. Keeping this
     /// explicit prevents a swap (including its refund path) from shortening the source pool's
     /// configured withdrawal delay.
-    #[derive(Clone, Copy, PartialEq, Eq, RuntimeDebug)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) enum QueuedSwapSource {
         SubnetDelegate,
         ValidatorDelegate,
@@ -5356,7 +5474,8 @@ pub mod pallet {
         },
     }
 
-    #[derive(Encode, Decode, Clone, PartialEq, Eq, TypeInfo)]
+    #[derive(Encode, Decode, codec::DecodeWithMemTracking, Clone, PartialEq, Eq, TypeInfo)]
+    /// Swap deadlines are inclusive running-block timestamps, excluding global pauses.
     pub enum QueuedSwapCall<AccountId> {
         // swap_from_subnet_to_subnet
         SwapToSubnetDelegateStake {
@@ -5364,7 +5483,7 @@ pub mod pallet {
             to_subnet_id: u32,
             balance: u128,
             min_shares_out: u128,
-            execute_before_block: u32,
+            execute_before_running_block: u32,
         },
         // swap_from_validator_to_validator
         SwapToValidatorDelegateStake {
@@ -5372,7 +5491,7 @@ pub mod pallet {
             to_validator_id: u32,
             balance: u128,
             min_shares_out: u128,
-            execute_before_block: u32,
+            execute_before_running_block: u32,
         },
     }
 
@@ -5383,7 +5502,7 @@ pub mod pallet {
                     to_subnet_id,
                     balance,
                     min_shares_out,
-                    execute_before_block,
+                    execute_before_running_block,
                     ..
                 } => fmt
                     .debug_struct("QueuedSwapCall::SwapToSubnetDelegateStake")
@@ -5391,13 +5510,13 @@ pub mod pallet {
                     .field("to_subnet_id", to_subnet_id)
                     .field("balance", balance)
                     .field("min_shares_out", min_shares_out)
-                    .field("execute_before_block", execute_before_block)
+                    .field("execute_before_running_block", execute_before_running_block)
                     .finish(),
                 Self::SwapToValidatorDelegateStake {
                     to_validator_id,
                     balance,
                     min_shares_out,
-                    execute_before_block,
+                    execute_before_running_block,
                     ..
                 } => fmt
                     .debug_struct("QueuedSwapCall::SwapToValidatorDelegateStake")
@@ -5405,18 +5524,19 @@ pub mod pallet {
                     .field("to_validator_id", to_validator_id)
                     .field("balance", balance)
                     .field("min_shares_out", min_shares_out)
-                    .field("execute_before_block", execute_before_block)
+                    .field("execute_before_running_block", execute_before_running_block)
                     .finish(),
             }
         }
     }
 
-    #[derive(Encode, Decode, Clone, PartialEq, Eq, TypeInfo)]
+    #[derive(Encode, Decode, codec::DecodeWithMemTracking, Clone, PartialEq, Eq, TypeInfo)]
     pub struct QueuedSwapItem<AccountId> {
         pub id: u32,
         pub call: QueuedSwapCall<AccountId>,
-        pub queued_at_block: u32,
-        /// Snapshotted source-pool cooldown (with a one-epoch minimum).
+        /// Queue entry time on the shared running-block clock, excluding global pauses.
+        pub queued_at_running_block: u32,
+        /// Snapshotted source-pool cooldown in running blocks (with a one-epoch minimum).
         pub execute_after_blocks: u32,
     }
 
@@ -5425,7 +5545,7 @@ pub mod pallet {
             fmt.debug_struct("QueuedSwapItem")
                 .field("id", &self.id)
                 .field("call", &self.call)
-                .field("queued_at_block", &self.queued_at_block)
+                .field("queued_at_running_block", &self.queued_at_running_block)
                 .field("execute_after_blocks", &self.execute_after_blocks)
                 .finish()
         }
@@ -5455,16 +5575,16 @@ pub mod pallet {
             }
         }
 
-        pub fn get_execute_before_block(&self) -> u32 {
+        pub fn get_execute_before_running_block(&self) -> u32 {
             match self {
                 QueuedSwapCall::SwapToSubnetDelegateStake {
-                    execute_before_block,
+                    execute_before_running_block,
                     ..
                 }
                 | QueuedSwapCall::SwapToValidatorDelegateStake {
-                    execute_before_block,
+                    execute_before_running_block,
                     ..
-                } => *execute_before_block,
+                } => *execute_before_running_block,
             }
         }
     }
@@ -5493,6 +5613,18 @@ pub mod pallet {
     /// Exact non-Overwatch principal escrowed by `SwapCallQueue`.
     #[pallet::storage]
     pub type TotalQueuedSwapPrincipal<T> = StorageValue<_, u128, ValueQuery>;
+
+    /// Default minimum queued swap principal: the economics minimum subnet delegate stake.
+    #[pallet::type_value]
+    pub fn DefaultMinQueuedSwapBalance<T: Config>() -> u128 {
+        T::Economics::get().min_subnet_delegate_stake
+    }
+
+    /// Minimum principal one `SwapCallQueue` item must escrow, so that holding queue slots
+    /// costs capital that scales with the denial. Root can change it with `System::set_storage`.
+    #[pallet::storage]
+    pub type MinQueuedSwapBalance<T: Config> =
+        StorageValue<_, u128, ValueQuery, DefaultMinQueuedSwapBalance<T>>;
 
     /// Immediately claimable principal from queued swaps that expired or could not satisfy their
     /// destination constraints. A scalar per account makes settlement independent of the bounded
@@ -5838,6 +5970,8 @@ pub mod pallet {
     /// The [`weight`] macro is used to assign a weight to each call.
     #[pallet::call]
     impl<T: Config> Pallet<T> {
+        /// Create a validator identity, burning `Economics::validator_registration_burn`
+        /// from the signing coldkey in addition to the transaction fee.
         #[pallet::call_index(0)]
         #[pallet::weight(T::WeightInfo::register_validator())]
         pub fn register_validator(
@@ -5899,7 +6033,13 @@ pub mod pallet {
             ValidatorColdkeyHotkey::<T>::remove(&coldkey);
             ColdkeyValidatorId::<T>::insert(new_coldkey.clone(), validator_id);
             ValidatorColdkey::<T>::insert(validator_id, new_coldkey.clone());
-            ValidatorColdkeyHotkey::<T>::insert(new_coldkey, current_hotkey);
+            ValidatorColdkeyHotkey::<T>::insert(&new_coldkey, current_hotkey);
+
+            Self::deposit_event(Event::UpdateColdkey {
+                validator_id,
+                coldkey,
+                new_coldkey,
+            });
 
             Ok(())
         }
@@ -5950,7 +6090,13 @@ pub mod pallet {
                     Ok(())
                 },
             )?;
-            HotkeyValidatorId::<T>::insert(new_hotkey, validator_id);
+            HotkeyValidatorId::<T>::insert(&new_hotkey, validator_id);
+
+            Self::deposit_event(Event::UpdateHotkey {
+                validator_id,
+                hotkey: current_hotkey,
+                new_hotkey,
+            });
 
             Ok(())
         }
@@ -5994,7 +6140,11 @@ pub mod pallet {
         }
 
         #[pallet::call_index(5)]
-        #[pallet::weight(T::WeightInfo::update_validator_identity())]
+        #[pallet::weight(
+            T::WeightInfo::update_validator_identity()
+                .max(T::WeightInfo::update_validator_identity_create())
+                .max(T::WeightInfo::update_validator_identity_clear())
+        )]
         pub fn update_validator_identity(
             origin: OriginFor<T>,
             validator_id: u32,
@@ -6039,11 +6189,7 @@ pub mod pallet {
         /// * `subnet_node_id` - Subnet node ID of activator.
         ///
         #[pallet::call_index(7)]
-        #[pallet::weight(
-            T::WeightInfo::activate_subnet().saturating_add(
-                Pallet::<T>::pending_node_removal_marker_clear_weight()
-            )
-        )]
+        #[pallet::weight(T::WeightInfo::activate_subnet())]
         pub fn activate_subnet(origin: OriginFor<T>, subnet_id: u32) -> DispatchResultWithPostInfo {
             let coldkey: T::AccountId = ensure_signed(origin)?;
 
@@ -6057,27 +6203,8 @@ pub mod pallet {
             Self::do_activate_subnet(subnet_id)
         }
 
-        #[pallet::call_index(8)]
-        #[pallet::weight(T::WeightInfo::owner_pause_subnet())]
-        pub fn owner_pause_subnet(origin: OriginFor<T>, subnet_id: u32) -> DispatchResult {
-            Self::is_paused()?;
-            Self::do_owner_pause_subnet(origin, subnet_id)
-        }
-
-        #[pallet::call_index(9)]
-        #[pallet::weight(T::WeightInfo::owner_unpause_subnet())]
-        #[frame_support::transactional]
-        pub fn owner_unpause_subnet(origin: OriginFor<T>, subnet_id: u32) -> DispatchResult {
-            Self::is_paused()?;
-            Self::do_owner_unpause_subnet(origin, subnet_id)
-        }
-
         #[pallet::call_index(10)]
-        #[pallet::weight(
-            T::WeightInfo::owner_deactivate_subnet().saturating_add(
-                T::WeightInfo::do_remove_registered_subnet_initial_validator_cleanup()
-            ).saturating_add(Pallet::<T>::pending_node_removal_marker_clear_weight())
-        )]
+        #[pallet::weight(T::WeightInfo::owner_deactivate_subnet())]
         pub fn owner_deactivate_subnet(origin: OriginFor<T>, subnet_id: u32) -> DispatchResult {
             Self::is_paused()?;
             Self::do_owner_deactivate_subnet(origin, subnet_id)
@@ -6160,26 +6287,15 @@ pub mod pallet {
             Self::do_owner_update_registration_queue_epochs(origin, subnet_id, value)
         }
 
-        #[pallet::call_index(18)]
-        #[pallet::weight(T::WeightInfo::owner_update_idle_classification_epochs())]
-        pub fn owner_update_idle_classification_epochs(
-            origin: OriginFor<T>,
-            subnet_id: u32,
-            value: u32,
-        ) -> DispatchResult {
-            Self::is_paused()?;
-            Self::do_owner_update_idle_classification_epochs(origin, subnet_id, value)
-        }
-
         #[pallet::call_index(19)]
-        #[pallet::weight(T::WeightInfo::owner_update_included_classification_epochs())]
-        pub fn owner_update_included_classification_epochs(
+        #[pallet::weight(T::WeightInfo::owner_update_probation_rounds())]
+        pub fn owner_update_probation_rounds(
             origin: OriginFor<T>,
             subnet_id: u32,
             value: u32,
         ) -> DispatchResult {
             Self::is_paused()?;
-            Self::do_owner_update_included_classification_epochs(origin, subnet_id, value)
+            Self::do_owner_update_probation_rounds(origin, subnet_id, value)
         }
 
         #[pallet::call_index(27)]
@@ -6228,27 +6344,6 @@ pub mod pallet {
         ) -> DispatchResult {
             Self::is_paused()?;
             Self::do_owner_remove_initial_validators(origin, subnet_id, validators)
-        }
-
-        #[pallet::call_index(31)]
-        #[pallet::weight(T::WeightInfo::owner_set_emergency_validator_set())]
-        pub fn owner_set_emergency_validator_set(
-            origin: OriginFor<T>,
-            subnet_id: u32,
-            subnet_node_ids: Vec<u32>,
-        ) -> DispatchResult {
-            Self::is_paused()?;
-            Self::do_owner_set_emergency_validator_set(origin, subnet_id, subnet_node_ids)
-        }
-
-        #[pallet::call_index(32)]
-        #[pallet::weight(T::WeightInfo::owner_revert_emergency_validator_set())]
-        pub fn owner_revert_emergency_validator_set(
-            origin: OriginFor<T>,
-            subnet_id: u32,
-        ) -> DispatchResult {
-            Self::is_paused()?;
-            Self::do_owner_revert_emergency_validator_set(origin, subnet_id)
         }
 
         #[pallet::call_index(33)]
@@ -6423,6 +6518,7 @@ pub mod pallet {
         #[pallet::call_index(44)]
         #[pallet::weight(
             T::WeightInfo::register_subnet_node()
+                .max(T::WeightInfo::register_subnet_node_immediate())
                 .saturating_add(T::WeightInfo::clean_validator_subnet_nodes())
         )]
         pub fn register_subnet_node(
@@ -6458,9 +6554,9 @@ pub mod pallet {
         ///
         /// # Requirements
         ///
-        /// * Coldkey caller only
-        /// * New hotkey must be already exist
-        ///		- No merging logic
+        /// * The owning validator's coldkey must sign.
+        /// * The node must still be admitted or queued. Retained stake ownership alone is
+        ///   insufficient. A pending removal is finalized without setting a hotkey.
         ///
         /// # Note
         ///
@@ -6468,8 +6564,9 @@ pub mod pallet {
         ///
         /// # Arguments
         ///
-        /// * `old_hotkey` - Old hotkey to be replaced.
-        /// * `new_hotkey` - New hotkey to replace the old hotkey.
+        /// * `subnet_id` - The node's subnet.
+        /// * `subnet_node_id` - The admitted or queued node to update.
+        /// * `new_hotkey` - Override hotkey, or `None` to use the validator's hotkey.
         ///
         /// Make an update to a validator subnet node's hotkey
         /// By updating this hotkey, this will supersede all hotkey based logic
@@ -6494,27 +6591,47 @@ pub mod pallet {
             let coldkey: T::AccountId = ensure_signed(origin.clone())?;
 
             Self::is_paused()?;
+            Self::ensure_subnet_exists(subnet_id)?;
 
             let node_coldkey = Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
 
             ensure!(coldkey == node_coldkey, Error::<T>::InvalidValidator);
 
-            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id) {
+            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id)? {
                 return Ok(());
             }
 
-            if let Some(new_hotkey) = new_hotkey {
+            // Ownership survives removal for stake withdrawals. Hotkey updates require live
+            // membership; residual overrides are frozen and accounted for by the cleanup queue.
+            ensure!(
+                SubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id)
+                    || QueuedSubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id),
+                Error::<T>::InvalidSubnetNodeId
+            );
+
+            if let Some(new_hotkey) = &new_hotkey {
                 SubnetNodeIdHotkey::<T>::insert(subnet_id, subnet_node_id, new_hotkey);
             } else {
                 SubnetNodeIdHotkey::<T>::remove(subnet_id, subnet_node_id);
             }
+
+            Self::deposit_event(Event::NodeHotkeyUpdated {
+                subnet_id,
+                subnet_node_id,
+                hotkey: new_hotkey,
+            });
 
             Ok(())
         }
 
         #[pallet::call_index(46)]
         #[pallet::weight(
-            T::WeightInfo::update_node_peer_info().saturating_add(
+            T::WeightInfo::update_node_peer_info()
+                .max(T::WeightInfo::update_node_peer_info_create())
+                .max(T::WeightInfo::update_node_peer_info_clear())
+                .max(T::WeightInfo::update_node_peer_info_queued())
+                .max(T::WeightInfo::update_node_peer_info_queued_create())
+                .max(T::WeightInfo::update_node_peer_info_queued_clear()).saturating_add(
                 Pallet::<T>::pending_node_cleanup_dispatch_weight(*subnet_id, *subnet_node_id)
             )
         )]
@@ -6528,12 +6645,11 @@ pub mod pallet {
 
             Self::is_paused()?;
 
-            let validator_coldkey =
-                Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
+            let node_coldkey = Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
 
-            ensure!(validator_coldkey == coldkey, Error::<T>::NotKeyOwner);
+            ensure!(node_coldkey == coldkey, Error::<T>::NotKeyOwner);
 
-            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id) {
+            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id)? {
                 return Ok(());
             }
 
@@ -6542,7 +6658,12 @@ pub mod pallet {
 
         #[pallet::call_index(47)]
         #[pallet::weight(
-            T::WeightInfo::update_node_bootnode_peer_info().saturating_add(
+            T::WeightInfo::update_node_bootnode_peer_info()
+                .max(T::WeightInfo::update_node_bootnode_peer_info_create())
+                .max(T::WeightInfo::update_node_bootnode_peer_info_clear())
+                .max(T::WeightInfo::update_node_bootnode_peer_info_queued())
+                .max(T::WeightInfo::update_node_bootnode_peer_info_queued_create())
+                .max(T::WeightInfo::update_node_bootnode_peer_info_queued_clear()).saturating_add(
                 Pallet::<T>::pending_node_cleanup_dispatch_weight(*subnet_id, *subnet_node_id)
             )
         )]
@@ -6556,12 +6677,11 @@ pub mod pallet {
 
             Self::is_paused()?;
 
-            let validator_coldkey =
-                Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
+            let node_coldkey = Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
 
-            ensure!(validator_coldkey == coldkey, Error::<T>::NotKeyOwner);
+            ensure!(node_coldkey == coldkey, Error::<T>::NotKeyOwner);
 
-            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id) {
+            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id)? {
                 return Ok(());
             }
 
@@ -6570,7 +6690,12 @@ pub mod pallet {
 
         #[pallet::call_index(48)]
         #[pallet::weight(
-            T::WeightInfo::update_node_client_peer_info().saturating_add(
+            T::WeightInfo::update_node_client_peer_info()
+                .max(T::WeightInfo::update_node_client_peer_info_create())
+                .max(T::WeightInfo::update_node_client_peer_info_clear())
+                .max(T::WeightInfo::update_node_client_peer_info_queued())
+                .max(T::WeightInfo::update_node_client_peer_info_queued_create())
+                .max(T::WeightInfo::update_node_client_peer_info_queued_clear()).saturating_add(
                 Pallet::<T>::pending_node_cleanup_dispatch_weight(*subnet_id, *subnet_node_id)
             )
         )]
@@ -6584,12 +6709,11 @@ pub mod pallet {
 
             Self::is_paused()?;
 
-            let validator_coldkey =
-                Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
+            let node_coldkey = Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
 
-            ensure!(validator_coldkey == coldkey, Error::<T>::NotKeyOwner);
+            ensure!(node_coldkey == coldkey, Error::<T>::NotKeyOwner);
 
-            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id) {
+            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id)? {
                 return Ok(());
             }
 
@@ -6598,7 +6722,12 @@ pub mod pallet {
 
         #[pallet::call_index(49)]
         #[pallet::weight(
-            T::WeightInfo::update_node_unique().saturating_add(
+            T::WeightInfo::update_node_unique()
+                .max(T::WeightInfo::update_node_unique_create())
+                .max(T::WeightInfo::update_node_unique_clear())
+                .max(T::WeightInfo::update_node_unique_queued())
+                .max(T::WeightInfo::update_node_unique_queued_create())
+                .max(T::WeightInfo::update_node_unique_queued_clear()).saturating_add(
                 Pallet::<T>::pending_node_cleanup_dispatch_weight(*subnet_id, *subnet_node_id)
             )
         )]
@@ -6612,12 +6741,11 @@ pub mod pallet {
 
             Self::is_paused()?;
 
-            let validator_coldkey =
-                Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
+            let node_coldkey = Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
 
-            ensure!(validator_coldkey == coldkey, Error::<T>::NotKeyOwner);
+            ensure!(node_coldkey == coldkey, Error::<T>::NotKeyOwner);
 
-            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id) {
+            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id)? {
                 return Ok(());
             }
 
@@ -6626,7 +6754,12 @@ pub mod pallet {
 
         #[pallet::call_index(50)]
         #[pallet::weight(
-            T::WeightInfo::update_node_non_unique().saturating_add(
+            T::WeightInfo::update_node_non_unique()
+                .max(T::WeightInfo::update_node_non_unique_create())
+                .max(T::WeightInfo::update_node_non_unique_clear())
+                .max(T::WeightInfo::update_node_non_unique_queued())
+                .max(T::WeightInfo::update_node_non_unique_queued_create())
+                .max(T::WeightInfo::update_node_non_unique_queued_clear()).saturating_add(
                 Pallet::<T>::pending_node_cleanup_dispatch_weight(*subnet_id, *subnet_node_id)
             )
         )]
@@ -6640,12 +6773,11 @@ pub mod pallet {
 
             Self::is_paused()?;
 
-            let validator_coldkey =
-                Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
+            let node_coldkey = Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
 
-            ensure!(validator_coldkey == coldkey, Error::<T>::NotKeyOwner);
+            ensure!(node_coldkey == coldkey, Error::<T>::NotKeyOwner);
 
-            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id) {
+            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id)? {
                 return Ok(());
             }
 
@@ -6684,7 +6816,7 @@ pub mod pallet {
                 Error::<T>::NotKeyOwner
             );
 
-            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id) {
+            if Self::finalize_pending_subnet_node_removal(subnet_id, subnet_node_id)? {
                 Self::clean_validator_subnet_nodes(validator_id);
                 return Ok(());
             }
@@ -6704,7 +6836,7 @@ pub mod pallet {
             // Whole-subnet removal leaves this validator's forward indexes intact. Repair only
             // this owner's bounded state when they next remove one of their own nodes.
             Self::clean_validator_subnet_nodes(validator_id);
-            Self::do_remove_subnet_node_v2(subnet_id, subnet_node_id)
+            Self::do_remove_subnet_node(subnet_id, subnet_node_id)
         }
 
         // ==============================================
@@ -6737,7 +6869,7 @@ pub mod pallet {
                     Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
                 ensure!(coldkey == node_coldkey, Error::<T>::NotKeyOwner);
 
-                Self::perform_remove_subnet_node(subnet_id, subnet_node_id);
+                Self::perform_remove_subnet_node(subnet_id, subnet_node_id)?;
                 return Ok(());
             }
 
@@ -6746,7 +6878,9 @@ pub mod pallet {
 
         #[pallet::call_index(53)]
         #[pallet::weight(
-            T::WeightInfo::remove_node_stake().saturating_add(
+            T::WeightInfo::remove_node_stake()
+                .saturating_add(T::WeightInfo::pending_node_slash_lock_read())
+                .saturating_add(
                 Pallet::<T>::pending_node_cleanup_dispatch_weight(*subnet_id, *subnet_node_id)
             )
         )]
@@ -6758,15 +6892,15 @@ pub mod pallet {
         ) -> DispatchResult {
             Self::is_paused()?;
 
-            // A pending call authenticates before cleanup and intentionally leaves the retained
-            // stake untouched. A later call follows the ordinary withdrawal path.
+            // Only live-subnet quarantine intercepts this call. After subnet removal, residual
+            // markers must never delay the requested withdrawal or decrement counters again.
             if Self::has_pending_subnet_node_removal(subnet_id, subnet_node_id) {
                 let coldkey: T::AccountId = ensure_signed(origin.clone())?;
                 let node_coldkey =
                     Self::get_subnet_node_associated_coldkey(subnet_id, subnet_node_id)?;
                 ensure!(coldkey == node_coldkey, Error::<T>::NotKeyOwner);
 
-                Self::perform_remove_subnet_node(subnet_id, subnet_node_id);
+                Self::perform_remove_subnet_node(subnet_id, subnet_node_id)?;
                 return Ok(());
             }
 
@@ -6826,7 +6960,7 @@ pub mod pallet {
         /// * `delegate_stake_shares_to_swap` - Shares of `from_subnet_id` to swap to `to_subnet_id`
         /// * `min_balance_out` - Minimum source principal the redeemed shares must produce.
         /// * `min_shares_out` - Minimum destination shares that must be minted.
-        /// * `execute_before_block` - Last block at which the queued swap may execute.
+        /// * `execute_before_running_block` - Inclusive deadline on the shared running-block clock.
         ///
         /// # Requirements
         ///
@@ -6841,7 +6975,7 @@ pub mod pallet {
             delegate_stake_shares_to_swap: u128,
             min_balance_out: u128,
             min_shares_out: u128,
-            execute_before_block: u32,
+            execute_before_running_block: u32,
         ) -> DispatchResult {
             Self::is_paused()?;
 
@@ -6859,7 +6993,7 @@ pub mod pallet {
                 delegate_stake_shares_to_swap,
                 min_balance_out,
                 min_shares_out,
-                execute_before_block,
+                execute_before_running_block,
             )
         }
 
@@ -6991,7 +7125,7 @@ pub mod pallet {
             stake_to_be_removed: u128,
             min_balance_out: u128,
             min_shares_out: u128,
-            execute_before_block: u32,
+            execute_before_running_block: u32,
         ) -> DispatchResult {
             Self::is_paused()?;
 
@@ -7002,7 +7136,7 @@ pub mod pallet {
                 stake_to_be_removed,
                 min_balance_out,
                 min_shares_out,
-                execute_before_block,
+                execute_before_running_block,
             )
         }
 
@@ -7019,7 +7153,7 @@ pub mod pallet {
             node_delegate_stake_shares_to_swap: u128,
             min_balance_out: u128,
             min_shares_out: u128,
-            execute_before_block: u32,
+            execute_before_running_block: u32,
         ) -> DispatchResult {
             Self::is_paused()?;
 
@@ -7035,7 +7169,7 @@ pub mod pallet {
                 node_delegate_stake_shares_to_swap,
                 min_balance_out,
                 min_shares_out,
-                execute_before_block,
+                execute_before_running_block,
             )
         }
 
@@ -7048,7 +7182,7 @@ pub mod pallet {
             subnet_delegate_stake_shares_to_swap: u128,
             min_balance_out: u128,
             min_shares_out: u128,
-            execute_before_block: u32,
+            execute_before_running_block: u32,
         ) -> DispatchResult {
             Self::is_paused()?;
 
@@ -7064,7 +7198,7 @@ pub mod pallet {
                 subnet_delegate_stake_shares_to_swap,
                 min_balance_out,
                 min_shares_out,
-                execute_before_block,
+                execute_before_running_block,
             )
         }
 
@@ -7120,8 +7254,9 @@ pub mod pallet {
         // Consensus
         // ==============================================
 
-        /// Validator extrinsic for submitting incentives protocol data of the validators view of of the subnet
-        /// This is used t oscore each Subnet Node for allocation of emissions
+        /// Submit the elected validator's node scores for consensus and emissions.
+        /// After filtering and deduplication, each normalized Q18 score must be at most
+        /// `MaxSubnetNodeConsensusWeight` (50% by default). Empty/all-zero scores are valid.
         ///
         /// # Arguments
         ///
@@ -7134,8 +7269,7 @@ pub mod pallet {
         #[pallet::call_index(69)]
         #[pallet::weight(
             T::WeightInfo::propose_attestation()
-                .max(T::WeightInfo::propose_attestation_emergency())
-                .saturating_add(Pallet::<T>::maximum_pending_active_cleanup_dispatch_weight())
+                .saturating_add(Pallet::<T>::maximum_pending_admitted_cleanup_dispatch_weight())
         )]
         pub fn propose_attestation(
             origin: OriginFor<T>,
@@ -7234,8 +7368,6 @@ pub mod pallet {
         /// * `overwatch_node_id` - Overwatch node ID of caller.
         /// * `peer_id` - New peer ID for subnet.
         ///
-        /// Returns Ok(Pays::No.into()) on success
-        ///
         #[pallet::call_index(74)]
         #[pallet::weight(T::WeightInfo::set_overwatch_node_peer_id())]
         pub fn set_overwatch_node_peer_id(
@@ -7243,12 +7375,12 @@ pub mod pallet {
             subnet_id: u32,
             overwatch_node_id: u32,
             peer_id: PeerId,
-        ) -> DispatchResultWithPostInfo {
+        ) -> DispatchResult {
             Self::is_paused()?;
             Self::do_set_overwatch_node_peer_id(origin, subnet_id, overwatch_node_id, peer_id)
         }
 
-        /// Commit overwatch subnet weight weight
+        /// Commit the complete set of Overwatch subnet assessments for this epoch.
         ///
         /// # Requirements
         ///
@@ -7257,12 +7389,13 @@ pub mod pallet {
         ///
         /// # Note
         ///
-        /// This can be called multiple times in the commit phase of the overwatch epoch
+        /// Each node may submit one successful batch per epoch. Unknown or duplicate subnet
+        /// IDs reject the entire batch; failed calls may be corrected and retried.
         ///
         /// # Arguments
         ///
         /// * `overwatch_node_id` - Caller Overwatch Node ID.
-        /// * `mut commit_weights` - Vector of hashed subnet commits, see `OverwatchCommit`.
+        /// * `commit_weights` - Complete vector of hashed subnet commits, see `OverwatchCommit`.
         ///
         /// Returns Ok(Pays::No.into()) on success
         ///
@@ -7279,16 +7412,17 @@ pub mod pallet {
             Self::do_commit_overwatch_subnet_weights(origin, overwatch_node_id, commit_weights)
         }
 
-        /// Reveal overwatch subnet weight weight
+        /// Reveal every accepted Overwatch commitment in one batch.
         ///
         /// # Requirements
         ///
         /// * Must be an overwatch node
-        /// * Every reveal must match every commit
+        /// * Every committed subnet must appear exactly once with its matching weight and salt
         ///
         /// # Note
         ///
-        /// This can be called multiple times in the reveal phase of the overwatch epoch
+        /// Each node may submit one successful reveal batch per epoch, including commitments
+        /// to removed subnets. Failed calls write nothing and may be corrected and retried.
         ///
         /// # Arguments
         ///
@@ -7389,11 +7523,7 @@ pub mod pallet {
         }
 
         #[pallet::call_index(81)]
-        #[pallet::weight(
-            T::WeightInfo::collective_remove_subnet().saturating_add(
-                T::WeightInfo::do_remove_registered_subnet_initial_validator_cleanup()
-            ).saturating_add(Pallet::<T>::pending_node_removal_marker_clear_weight())
-        )]
+        #[pallet::weight(T::WeightInfo::collective_remove_subnet())]
         pub fn collective_remove_subnet(
             origin: OriginFor<T>,
             subnet_id: u32,
@@ -7425,22 +7555,6 @@ pub mod pallet {
         ) -> DispatchResult {
             T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
             Self::do_collective_remove_overwatch_node(overwatch_node_id)
-        }
-
-        /// Set new minimum subnet delegate stake factor
-        ///
-        /// # Requirements
-        ///
-        /// Requires super majority vote
-        ///
-        #[pallet::call_index(84)]
-        #[pallet::weight(T::WeightInfo::set_min_subnet_delegate_stake_factor())]
-        pub fn set_min_subnet_delegate_stake_factor(
-            origin: OriginFor<T>,
-            value: u128,
-        ) -> DispatchResult {
-            T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_min_subnet_delegate_stake_factor(value)
         }
 
         /// Set new subnet owner percentage of emissions
@@ -7477,13 +7591,6 @@ pub mod pallet {
             Self::do_set_max_subnet_bootnodes_access(value)
         }
 
-        #[pallet::call_index(89)]
-        #[pallet::weight(T::WeightInfo::set_max_pause_epochs())]
-        pub fn set_max_pause_epochs(origin: OriginFor<T>, value: u32) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_max_pause_epochs(value)
-        }
-
         #[pallet::call_index(90)]
         #[pallet::weight(T::WeightInfo::set_delegate_stake_subnet_removal_interval())]
         pub fn set_delegate_stake_subnet_removal_interval(
@@ -7504,16 +7611,6 @@ pub mod pallet {
         ) -> DispatchResult {
             T::MajorityCollectiveOrigin::ensure_origin(origin)?;
             Self::do_set_subnet_removal_intervals(activation_cooldown_epochs, check_interval_epochs)
-        }
-
-        #[pallet::call_index(92)]
-        #[pallet::weight(T::WeightInfo::set_subnet_pause_cooldown_epochs())]
-        pub fn set_subnet_pause_cooldown_epochs(
-            origin: OriginFor<T>,
-            value: u32,
-        ) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_subnet_pause_cooldown_epochs(value)
         }
 
         #[pallet::call_index(93)]
@@ -7585,45 +7682,27 @@ pub mod pallet {
             Self::do_set_max_swap_queue_calls_per_block(value)
         }
 
-        #[pallet::call_index(101)]
-        #[pallet::weight(T::WeightInfo::set_min_idle_classification_epochs())]
-        pub fn set_min_idle_classification_epochs(
-            origin: OriginFor<T>,
-            value: u32,
-        ) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_min_idle_classification_epochs(value)
-        }
-
-        #[pallet::call_index(102)]
-        #[pallet::weight(T::WeightInfo::set_max_idle_classification_epochs())]
-        pub fn set_max_idle_classification_epochs(
-            origin: OriginFor<T>,
-            value: u32,
-        ) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_max_idle_classification_epochs(value)
-        }
-
         #[pallet::call_index(103)]
         #[pallet::weight(T::WeightInfo::set_subnet_activation_enactment_epochs())]
         pub fn set_subnet_activation_enactment_epochs(
             origin: OriginFor<T>,
             value: u32,
         ) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
+            // Shortening the window removes Registered subnets past the new deadline, a bulk
+            // removal that needs the same SuperMajority as `collective_remove_subnet`.
+            if value < SubnetEnactmentEpochs::<T>::get() {
+                T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
+            } else {
+                T::MajorityCollectiveOrigin::ensure_origin(origin)?;
+            }
             Self::do_set_subnet_activation_enactment_epochs(value)
         }
 
         #[pallet::call_index(104)]
-        #[pallet::weight(T::WeightInfo::set_included_classification_epochs())]
-        pub fn set_included_classification_epochs(
-            origin: OriginFor<T>,
-            min: u32,
-            max: u32,
-        ) -> DispatchResult {
+        #[pallet::weight(T::WeightInfo::set_probation_rounds())]
+        pub fn set_probation_rounds(origin: OriginFor<T>, min: u32, max: u32) -> DispatchResult {
             T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_included_classification_epochs(min, max)
+            Self::do_set_probation_rounds(min, max)
         }
 
         #[pallet::call_index(105)]
@@ -7939,7 +8018,14 @@ pub mod pallet {
         #[pallet::call_index(153)]
         #[pallet::weight(T::WeightInfo::set_min_subnet_reputation())]
         pub fn set_min_subnet_reputation(origin: OriginFor<T>, value: u128) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
+            // Raising the threshold removes every live subnet below it at the next epoch
+            // preliminaries, which is a bulk subnet removal. That effect requires the same
+            // SuperMajority as `collective_remove_subnet`; lowering it stays Majority-gated.
+            if value > MinSubnetReputation::<T>::get() {
+                T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
+            } else {
+                T::MajorityCollectiveOrigin::ensure_origin(origin)?;
+            }
             Self::do_set_min_subnet_reputation(value)
         }
 
@@ -7951,16 +8037,6 @@ pub mod pallet {
         ) -> DispatchResult {
             T::MajorityCollectiveOrigin::ensure_origin(origin)?;
             Self::do_set_not_in_consensus_subnet_reputation_factor(value)
-        }
-
-        #[pallet::call_index(155)]
-        #[pallet::weight(T::WeightInfo::set_max_pause_epochs_subnet_reputation_factor())]
-        pub fn set_max_pause_epochs_subnet_reputation_factor(
-            origin: OriginFor<T>,
-            value: u128,
-        ) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_max_pause_epochs_subnet_reputation_factor(value)
         }
 
         #[pallet::call_index(156)]
@@ -7998,23 +8074,6 @@ pub mod pallet {
         pub fn set_overwatch_weight_factor(origin: OriginFor<T>, value: u128) -> DispatchResult {
             T::MajorityCollectiveOrigin::ensure_origin(origin)?;
             Self::do_set_overwatch_weight_factor(value)
-        }
-
-        #[pallet::call_index(160)]
-        #[pallet::weight(T::WeightInfo::set_max_emergency_validator_epochs_multiplier())]
-        pub fn set_max_emergency_validator_epochs_multiplier(
-            origin: OriginFor<T>,
-            value: u128,
-        ) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_max_emergency_validator_epochs_multiplier(value)
-        }
-
-        #[pallet::call_index(161)]
-        #[pallet::weight(T::WeightInfo::set_max_emergency_subnet_nodes())]
-        pub fn set_max_emergency_subnet_nodes(origin: OriginFor<T>, value: u32) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_max_emergency_subnet_nodes(value)
         }
 
         #[pallet::call_index(162)]
@@ -8077,6 +8136,8 @@ pub mod pallet {
         ) -> DispatchResult {
             T::MajorityCollectiveOrigin::ensure_origin(origin)?;
             RequireSubnetRegistrationWhitelist::<T>::set(value);
+            Self::deposit_event(Event::SubnetRegistrationWhitelistRequired { required: value });
+
             Ok(())
         }
 
@@ -8089,7 +8150,13 @@ pub mod pallet {
             value: bool,
         ) -> DispatchResult {
             T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            SubnetRegistrationWhitelist::<T>::insert(coldkey, subnet_id, value);
+            SubnetRegistrationWhitelist::<T>::insert(&coldkey, subnet_id, value);
+            Self::deposit_event(Event::SubnetRegistrantUpdated {
+                coldkey,
+                subnet_id,
+                approved: value,
+            });
+
             Ok(())
         }
 
@@ -8113,16 +8180,6 @@ pub mod pallet {
         ) -> DispatchResult {
             Self::is_paused()?;
             Self::do_owner_update_consensus_validator_node_count_decay(origin, subnet_id, value)
-        }
-
-        #[pallet::call_index(171)]
-        #[pallet::weight(T::WeightInfo::set_emergency_validator_cooldown_epochs())]
-        pub fn set_emergency_validator_cooldown_epochs(
-            origin: OriginFor<T>,
-            value: u32,
-        ) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_emergency_validator_cooldown_epochs(value)
         }
 
         #[pallet::call_index(172)]
@@ -8160,15 +8217,7 @@ pub mod pallet {
             Self::do_set_consensus_validator_node_count_decay_update_interval(value)
         }
 
-        #[pallet::call_index(175)]
-        #[pallet::weight(T::WeightInfo::set_subnet_net_flow_smoothing_alpha())]
-        pub fn set_subnet_net_flow_smoothing_alpha(
-            origin: OriginFor<T>,
-            value: u128,
-        ) -> DispatchResult {
-            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_subnet_net_flow_smoothing_alpha(value)
-        }
+        // Call index 175 is intentionally unused: net-flow smoothing was removed.
 
         #[pallet::call_index(176)]
         #[pallet::weight(T::WeightInfo::set_consensus_validator_identity_attestation_percentage())]
@@ -8215,19 +8264,72 @@ pub mod pallet {
         }
 
         #[pallet::call_index(182)]
-        #[pallet::weight(T::WeightInfo::set_validator_delegate_stake_slash_config())]
-        pub fn set_validator_delegate_stake_slash_config(
+        #[pallet::weight(T::WeightInfo::set_strong_rejection_threshold())]
+        pub fn set_strong_rejection_threshold(
             origin: OriginFor<T>,
             threshold: u128,
-            base_percentage: u128,
-            max_amount: u128,
         ) -> DispatchResult {
             T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
-            Self::do_set_validator_delegate_stake_slash_config(
-                threshold,
-                base_percentage,
-                max_amount,
-            )
+            Self::do_set_strong_rejection_threshold(threshold)
+        }
+
+        /// Set the Q18 capacitor release percentage (0–100%), effective at the next settlement.
+        #[pallet::call_index(183)]
+        #[pallet::weight(T::WeightInfo::set_subnet_reward_capacitor_release_percentage())]
+        pub fn set_subnet_reward_capacitor_release_percentage(
+            origin: OriginFor<T>,
+            value: u128,
+        ) -> DispatchResult {
+            T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
+            Self::do_set_subnet_reward_capacitor_release_percentage(value)
+        }
+
+        /// Set the maximum Q18 score weight per node (0 < value <= 1e18).
+        /// Effective for subsequent proposals, including rounds already elected.
+        #[pallet::call_index(184)]
+        #[pallet::weight(T::WeightInfo::set_max_subnet_node_consensus_weight())]
+        pub fn set_max_subnet_node_consensus_weight(
+            origin: OriginFor<T>,
+            value: u128,
+        ) -> DispatchResult {
+            T::SuperMajorityCollectiveOrigin::ensure_origin(origin)?;
+            Self::do_set_max_subnet_node_consensus_weight(value)
+        }
+
+        /// Change the delegate-stake EMA speed prospectively, checkpointing under the old alpha.
+        #[pallet::call_index(185)]
+        #[pallet::weight(T::WeightInfo::set_subnet_delegate_stake_smoothing_alpha(
+            T::MaxPhysicalSubnetsUpperBound::get()
+        ))]
+        pub fn set_subnet_delegate_stake_smoothing_alpha(
+            origin: OriginFor<T>,
+            value: u128,
+        ) -> DispatchResult {
+            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
+            Self::do_set_subnet_delegate_stake_smoothing_alpha(value)
+        }
+
+        /// Set the per-epoch Q18 net-flow EMA alpha (0 < value <= 1e18).
+        /// Completed epochs are checkpointed under the old alpha; the open epoch uses the new one.
+        #[pallet::call_index(186)]
+        #[pallet::weight(T::WeightInfo::set_subnet_net_flow_smoothing_alpha(
+            T::MaxPhysicalSubnetsUpperBound::get()
+        ))]
+        pub fn set_subnet_net_flow_smoothing_alpha(
+            origin: OriginFor<T>,
+            value: u128,
+        ) -> DispatchResult {
+            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
+            Self::do_set_subnet_net_flow_smoothing_alpha(value)
+        }
+
+        /// Set positive net-flow softmax sensitivity K, in whole native units.
+        /// Effective at the next allocation; existing finalized allocations stay unchanged.
+        #[pallet::call_index(187)]
+        #[pallet::weight(T::WeightInfo::set_subnet_net_flow_k())]
+        pub fn set_subnet_net_flow_k(origin: OriginFor<T>, value: u128) -> DispatchResult {
+            T::MajorityCollectiveOrigin::ensure_origin(origin)?;
+            Self::do_set_subnet_net_flow_k(value)
         }
     }
 
@@ -8299,7 +8401,7 @@ pub mod pallet {
         ///
         /// # Slot Assignment
         ///
-        /// - **Unique Slot**: Each subnet is assigned a unique slot in the epoch schedule via `assign_subnet_slot()`
+        /// - **Unique Slot**: Each subnet is assigned a unique slot in the epoch schedule using `get_available_subnet_slot()` and `insert_subnet_slot_assignment()`
         /// - **Friendly UID**: Human-readable ID calculated as: `slot - DesignatedEpochSlots + 1`
         /// - **Designated Slots**: The first `NETWORK_DESIGNATED_EPOCH_SLOTS` slots are reserved for:
         ///   - `NETWORK_EPOCH_PRELIMINARIES_SLOT`: Overwatch rollover and epoch preliminaries
@@ -8338,7 +8440,7 @@ pub mod pallet {
         ///
         /// 3. **Activation** (see `do_activate_subnet`):
         ///    - Must meet minimum requirements:
-        ///      - Sufficient delegate stake (`get_min_subnet_delegate_stake_balance`)
+        ///      - Sufficient delegate stake (`MinSubnetDelegateStakeBalance`)
         ///      - Minimum node count (`MinSubnetNodes`)
         ///      - Minimum reputation (`MinSubnetReputation`)
         ///    - If requirements not met by end of enactment period, subnet is removed
@@ -8397,7 +8499,7 @@ pub mod pallet {
             // See `do_epoch_preliminaries` to learn how subnets are removed if
             // maximum subnets is exceeded
             ensure!(
-                Self::get_total_subnets()
+                TotalSubnets::<T>::get()
                     < MaxSubnets::<T>::get().saturating_add(SUBNET_ROTATION_ALLOWANCE),
                 Error::<T>::MaxSubnets
             );
@@ -8522,11 +8624,24 @@ pub mod pallet {
                 consensus_mechanism: ConsensusMechanism::default(),
                 state: SubnetState::Registered,
                 consensus_eligible_from_subnet_epoch: None,
-                pause: None,
             };
 
             // Store subnet data
             SubnetsData::<T>::insert(subnet_id, &subnet_data);
+            SubnetNetFlows::<T>::insert(
+                subnet_id,
+                SubnetNetFlow {
+                    epoch: Self::get_current_block_as_u32() / T::EpochLength::get().max(1),
+                    ..Default::default()
+                },
+            );
+            SubnetDelegateStakeEmas::<T>::insert(
+                subnet_id,
+                SubnetDelegateStakeEma {
+                    last_updated_block: Self::get_current_block_as_u32(),
+                    ..Default::default()
+                },
+            );
 
             // Store owner
             SubnetOwner::<T>::insert(subnet_id, &owner);
@@ -8640,10 +8755,15 @@ pub mod pallet {
                 return Err(Error::<T>::SubnetActivationConditionsNotMetYet.into());
             }
 
-            // Case 3: Remove subnet if in enactment period and can't activate
+            // Case 3: During enactment, only a delegate-stake shortfall is retryable.
             if let (true, Some(removal_reason)) =
                 (!can_subnet_be_active && in_enactment_period, reason.clone())
             {
+                // Reputation and node count are checked before delegation, so this reason
+                // means only funding is missing. Delegators can still fund the subnet here.
+                if removal_reason == SubnetRemovalReason::MinSubnetDelegateStake {
+                    return Err(Error::<T>::SubnetActivationConditionsNotMetYet.into());
+                }
                 weight = weight.saturating_add(Self::do_remove_subnet(subnet_id, removal_reason));
                 return Ok(None.into());
             }
@@ -8661,7 +8781,6 @@ pub mod pallet {
                 // Preserve the activation policy of starting at the subnet slot in the next
                 // general epoch. At that assigned slot the phase-aware subnet label is identical.
                 params.consensus_eligible_from_subnet_epoch = Some(epoch.saturating_add(1));
-                params.pause = None;
                 Ok(())
             })?;
 
@@ -8701,605 +8820,63 @@ pub mod pallet {
             Ok(None.into())
         }
 
-        /// Try to remove a subnet from an immutable `SubnetsData` snapshot.
-        ///
-        /// This is called only by `do_epoch_preliminaries`. Snapshot IDs are unique and remain
-        /// present until their own removal attempt, so a fully admitted call removes exactly one
-        /// subnet. A weight-admission failure leaves the subnet unchanged for a later pass.
+        /// Reserve the complete immediate removal before changing the immutable epoch snapshot.
+        /// Deletion of residual storage never participates in this admission decision.
         pub(crate) fn try_do_remove_subnet(
             weight_meter: &mut WeightMeter,
             subnet_id: u32,
             reason: SubnetRemovalReason,
         ) -> SubnetRemovalOutcome {
-            // Preserve the assigned slot until the O(1) pending-round pointer has been retried.
-            // Removing it first would strand both node and shared-pool slash liabilities.
-            let pending_settlement_weight = T::DbWeight::get().reads(1);
-            if !weight_meter.can_consume(pending_settlement_weight) {
+            let weight = T::WeightInfo::do_remove_subnet();
+            if weight_meter.try_consume(weight).is_err() {
                 return SubnetRemovalOutcome::Deferred;
             }
-            weight_meter.consume(pending_settlement_weight);
-            if PendingConsensusRoundSettlementEpoch::<T>::contains_key(subnet_id) {
-                return SubnetRemovalOutcome::Deferred;
-            }
-
-            // These scalar counters bound every subnet-keyed prefix cleared by cleanup without
-            // decoding any of those collections before weight is reserved.
-            let selector_weight = T::DbWeight::get().reads(3);
-            if !weight_meter.can_consume(selector_weight) {
-                return SubnetRemovalOutcome::Deferred;
-            }
-            weight_meter.consume(selector_weight);
-
-            let active_nodes = TotalActiveSubnetNodes::<T>::get(subnet_id);
-            let target_nodes = TotalSubnetNodes::<T>::get(subnet_id);
-            let overwatch_nodes = TotalOverwatchNodes::<T>::get();
-
-            let a = active_nodes.clamp(1, T::MaxSubnetNodesUpperBound::get());
-            let r = target_nodes
-                .saturating_sub(active_nodes)
-                .clamp(1, T::MaxRegisteredNodesUpperBound::get());
-            let o = overwatch_nodes.clamp(1, T::MaxOverwatchNodesUpperBound::get());
-            let step_weight = T::WeightInfo::do_remove_subnet(a, r, o)
-                .saturating_add(
-                    T::WeightInfo::do_remove_registered_subnet_initial_validator_cleanup(),
-                )
-                .saturating_add(T::WeightInfo::do_remove_subnet_emergency_cleanup())
-                .saturating_add(Self::pending_node_removal_marker_clear_weight());
-
-            if !weight_meter.can_consume(step_weight) {
-                return SubnetRemovalOutcome::Deferred;
-            }
-
-            let _ = Self::do_remove_subnet(subnet_id, reason);
-            // Consume the same generated reservation used for admission. The manual cleanup
-            // accumulator does not model proof size and must never replace benchmarked weight.
-            weight_meter.consume(step_weight);
+            Self::do_remove_subnet(subnet_id, reason);
             SubnetRemovalOutcome::Removed
         }
 
-        /// Remove a subnet and clean up its subnet-keyed storage.
-        ///
-        /// This function permanently removes a subnet from the network. Subnet-keyed records are
-        /// removed immediately with bounded prefix clears. Validator and Overwatch forward indexes
-        /// are repaired lazily by their owner on the next relevant node operation, avoiding global
-        /// scans in the removal path.
-        ///
-        /// # Arguments
-        ///
-        /// * `subnet_id` - The unique identifier of the subnet to remove
-        /// * `reason` - The reason for removal (see `SubnetRemovalReason`)
-        ///
-        /// # Removal Reasons
-        ///
-        /// ## Activation-Related Removals
-        ///
-        /// - **`EnactmentPeriod`**: Subnet owner missed the activation deadline (passed enactment period end)
-        /// - **`MinReputation`**: Subnet failed to maintain minimum reputation requirement
-        /// - **`MinSubnetNodes`**: Subnet failed to meet minimum node count (typically 3)
-        /// - **`MinSubnetDelegateStake`**: Insufficient delegate stake balance
-        ///
-        /// ## Operational Removals
-        ///
-        /// - **`MaxPauseEpochs`**: Subnet was paused for too long (exceeded maximum pause duration)
-        /// - **`NotInConsensus`**: Subnet consistently failed to achieve consensus
-        /// - **`LessThanMinNodes`**: Active node count dropped below minimum threshold
-        /// - **`ValidatorProposalAbsent`**: Validator failed to submit proposals consistently
-        ///
-        /// ## Governance Removals
-        ///
-        /// - **`Owner`**: Subnet owner chose to remove their subnet
-        /// - **`Collective`**: Governance collective voted to remove the subnet
-        ///
-        /// # Removal Process
-        ///
-        /// The subnet is removed in the following order:
-        ///
-        /// ## 1. Core Subnet Data (6 items)
-        ///
-        /// - `SubnetsData` - Core metadata (name, repo, description, state, etc.)
-        /// - `SubnetName` - Reverse lookup by name (uniqueness constraint)
-        /// - `SubnetRepo` - Reverse lookup by repository URL (uniqueness constraint)
-        /// - `SubnetOwner` - Subnet owner account
-        /// - `PendingSubnetOwner` - Pending ownership transfer (if any)
-        /// - `SubnetRegistrationEpoch` - Registration timestamp (if still registered)
-        ///
-        /// ## 2. Subnet Configuration Parameters (28 items)
-        ///
-        /// ### Operational Parameters
-        /// - `ChurnLimit` - Maximum nodes that can enter/exit per epoch
-        /// - `ChurnLimitMultiplier` - Churn limit scaling factor
-        /// - `SubnetNodeQueueEpochs` - Epochs nodes must wait in queue
-        /// - `PendingSubnetNodeQueueEpochs` - Scheduled queue-duration update
-        /// - `IdleClassificationEpochs` - Epochs before marking nodes idle
-        /// - `IncludedClassificationEpochs` - Epochs for inclusion classification
-        /// - `QueueImmunityEpochs` - Protection period for queued nodes
-        /// - `MaxRegisteredNodes` - Maximum allowed registered nodes
-        /// - `TargetNodeRegistrationsPerEpoch` - Target registration rate
-        /// - `NodeBurnRateAlpha` - Registration cost decay parameter
-        /// - `CurrentNodeBurnRate` - Current dynamic registration cost
-        /// - `NodeRegistrationsThisEpoch` - Tracking counter for this epoch
-        ///
-        /// ### Stake Configuration
-        /// - `SubnetMinStakeBalance` - Minimum stake per node
-        /// - `SubnetMaxStakeBalance` - Maximum stake per node
-        /// - `SubnetDelegateStakeRewardsPercentage` - Delegate reward split
-        /// - `LastSubnetDelegateStakeRewardsUpdate` - Last reward distribution timestamp
-        ///
-        /// ### Registration Data (Temporary)
-        /// - `NodeRegistrationInitialValidatorIds` - Whitelisted node operators
-        /// - `InitialValidatorData` - Registration tracking data
-        ///
-        /// ### Network Configuration
-        /// - `SubnetBootnodes` - P2P network entry points
-        /// - `SubnetBootnodeAccess` - Accounts allowed to update bootnodes
-        ///
-        /// ### Reputation System
-        /// - `SubnetReputation` - Overall subnet reputation score
-        /// - `MinSubnetNodeReputation` - Minimum required node reputation
-        /// - `SubnetNodeMinWeightDecreaseReputationThreshold` - Weight threshold for penalties
-        /// - `SubnetReputationFactorSchedules` - Current and pending node reputation factors
-        ///
-        /// ### State Tracking
-        /// - `SubnetsData::pause` - Atomic global/subnet pause timestamps
-        /// - `EmergencySubnetNodeElectionData` - Emergency validator election state
-        ///
-        /// ## 3. Subnet Identifiers (2 items)
-        ///
-        /// - `SubnetIdFriendlyUid` - Human-readable ID mapping
-        /// - `FriendlyUidSubnetId` - Reverse lookup for friendly ID
-        ///
-        /// ## 4. Slot Assignment (3 items via `free_slot_of_subnet`)
-        ///
-        /// - `SubnetSlot` - Assigned epoch slot
-        /// - `SlotAssignment` - Reverse lookup (slot → subnet)
-        /// - `AssignedSlots` - Set of currently assigned slots (freed for reuse)
-        ///
-        /// ## 5. Active Subnet Counter
-        ///
-        /// - `TotalActiveSubnets` - Decremented if subnet was in Active state
-        ///
-        /// ## 6. All Node Data (via `clean_subnet_nodes`)
-        ///
-        /// Removes all subnet node data including:
-        /// - `SubnetNodesData` - All node metadata (cleared via prefix)
-        /// - `RegisteredSubnetNodesData` - Registration data (cleared via prefix)
-        /// - `TotalActiveSubnetNodes` - Active node counter
-        /// - `TotalSubnetNodes` - Total node counter
-        /// - `TotalSubnetNodeUids` - Node ID counter
-        /// - `TotalActiveNodes` - Global active node counter (decremented)
-        /// - `PeerIdSubnetNodeId` - Peer ID mappings (cleared via prefix)
-        /// - `BootnodePeerIdSubnetNodeId` - Bootnode peer mappings (cleared via prefix)
-        /// - `ClientPeerIdSubnetNodeId` - Client peer mappings (cleared via prefix)
-        /// - `MultiaddrSubnetNodeId` - Bootnode node mappings (cleared via prefix)
-        /// - `UniqueParamSubnetNodeId` - Unique parameter tracking (cleared via prefix)
-        /// - `SubnetNodeIdHotkey` - Reverse hotkey mappings (cleared via prefix)
-        /// - `SubnetNodeReputation` - Individual node reputations (cleared via prefix)
-        /// - `SubnetNodeConsecutiveIncludedEpochs` - Inclusion streaks (cleared via prefix)
-        /// - `SubnetElectedValidator` - Historical validator election results are preserved
-        /// - `NodeSlotIndex` - Slot index mappings (cleared via prefix)
-        /// - `SubnetNodeElectionSlots` - Election slot arrays
-        /// - `SubnetNodeQueue` - Node queue
-        /// - `TotalElectableNodes` - Global electable node counter (decremented)
-        /// - `TotalSubnetElectableNodes` - Subnet electable node counter
-        ///
-        /// # Important: Data NOT Removed
-        ///
-        /// ## Consensus Submission Data (Preserved)
-        ///
-        /// - **`SubnetConsensusSubmission` and `SubnetElectedValidator`**: Historical consensus
-        ///   and election data are **NOT** removed
-        ///   - Preserves consensus history for auditing and analysis
-        ///   - Does not impact blockchain logic for active subnets
-        ///   - Can be queried for historical subnet performance
-        ///
-        /// ## Stake Data (Preserved - User Action Required)
-        ///
-        /// - **Node Stake Balances**: Individual node stakes are NOT automatically removed
-        ///   - Node operators must call `remove_stake()` to reclaim stake
-        ///   - Stake remains locked until manually unstaked
-        ///   - Enters unbonding period upon unstaking
-        ///
-        /// - **Delegate Stake Balances**: Delegate stakes are NOT automatically removed
-        ///   - Delegate stakers must call `remove_account_delegate_stake()` to reclaim stake
-        ///   - Important: No rewards will be earned after subnet removal
-        ///   - Users should monitor for subnet removals and unstake promptly
-        ///
-        /// ## Owner-Local Forward Indexes (Lazily Repaired)
-        ///
-        /// - `ValidatorSubnetNodes`, `TotalValidatorNodes`, and validator allocation weights are
-        ///   repaired when that validator next registers or manually removes one of their nodes.
-        /// - `OverwatchNodeIndex` is repaired when that Overwatch node next updates a peer ID.
-        /// - Their subnet-keyed reverse indexes are removed immediately above, so retained forward
-        ///   entries cannot participate in live subnet logic.
-        ///
-        /// - **Account Mappings**: Some account-related storage persists
-        ///   - `HotkeyOwner` - Hotkey ownership records
-        ///   - `NodeSubnetStake` - Stake balances by account
-        ///   - `TotalSubnetStake` - Total stake counters
-        ///   - Cleaned up when stake is removed to zero
-        ///
-        /// # Weight Calculation
-        ///
-        /// This function carefully accounts for database operations:
-        ///
-        /// - **Lifecycle Lookup**: 1 read (`SubnetsData`)
-        /// - **Keyed Cleanup**: +1 read, +50 writes (49 removals plus
-        ///   `SubnetIdFriendlyUid::take`)
-        /// - **Conditional Writes**: +1 (`FriendlyUidSubnetId` if a friendly ID exists)
-        /// - **Slot Cleanup**: +2 reads, +3 writes (via `free_slot_of_subnet`)
-        /// - **Active Counter**: +1 read, +1 write (if subnet was active)
-        /// - **Total Counter**: +1 read, +1 write (`TotalSubnets`)
-        /// - **Node Cleanup**: Variable (see `clean_subnet_nodes` - scales with node count)
-        ///
-        /// Fixed storage weight before event and node cleanup is 5 reads and 54 writes, plus the
-        /// conditional friendly-ID write and, for active/paused subnets, 1 read and 1 write.
-        ///
-        /// # Events
-        ///
-        /// Emits `SubnetDeactivated` event with:
-        /// - `subnet_id` - The removed subnet identifier
-        /// - `reason` - The reason for removal (see `SubnetRemovalReason`)
-        ///
-        /// # Errors
-        ///
-        /// This function does not return errors. If the subnet doesn't exist, it returns
-        /// early with minimal weight accounting (1 read). This is safe because:
-        /// - Called from contexts that already validated subnet existence
-        /// - Idempotent - safe to call multiple times
-        /// - Weight is always returned for proper accounting
-        ///
-        /// # Usage Contexts
-        ///
-        /// This function is called from several contexts:
-        ///
-        /// ## Manual Removal (Immediate)
-        ///
-        /// ### 1. Owner Removal
-        /// - **Path**: `owner_deactivate_subnet` extrinsic → `do_owner_deactivate_subnet` → `do_remove_subnet`
-        /// - **Who**: Subnet owner only
-        /// - **Reason**: `SubnetRemovalReason::Owner`
-        /// - **When**: Any time owner chooses to shut down their subnet
-        ///
-        /// ### 2. Collective/Governance Removal
-        /// - **Path**: `collective_remove_subnet` extrinsic → `do_collective_remove_subnet` → `do_remove_subnet`
-        /// - **Who**: Governance collective (requires vote/approval)
-        /// - **Reason**: `SubnetRemovalReason::Collective`
-        /// - **When**: Governance decides subnet should be removed (e.g., malicious behavior, policy violation)
-        ///
-        /// ## Automatic Removal via Activation Process
-        ///
-        /// ### 3. Activation Failure During Enactment
-        /// - **Path**: `activate_subnet` extrinsic → `do_activate_subnet` → `do_remove_subnet`
-        /// - **Who**: Called by owner attempting to activate
-        /// - **Reason**: `SubnetRemovalReason::MinReputation`, `MinSubnetNodes`, or `MinSubnetDelegateStake`
-        /// - **When**: Owner attempts activation during enactment period but requirements not met
-        ///
-        /// ### 4. Missed Activation Deadline
-        /// - **Path**: `activate_subnet` extrinsic → `do_activate_subnet` → `do_remove_subnet`
-        /// - **Who**: Called by owner attempting to activate
-        /// - **Reason**: `SubnetRemovalReason::EnactmentPeriod`
-        /// - **When**: Owner attempts activation after enactment period has expired
-        ///
-        /// ## Automatic Removal via Epoch Preliminaries
-        ///
-        /// The `do_epoch_preliminaries` function runs at the start of each epoch and performs
-        /// several health checks. Removal is triggered via `try_do_remove_subnet` (which calls
-        /// this function with weight metering) in the following scenarios:
-        ///
-        /// ### 5. Enactment Period - Insufficient Nodes
-        /// - **State**: Subnet in `Registered` state, within enactment period
-        /// - **Condition**: `TotalActiveSubnetNodes < MinSubnetNodes` (typically < 3 nodes)
-        /// - **Reason**: `SubnetRemovalReason::MinSubnetNodes`
-        /// - **Rationale**: Even in grace period, must maintain minimum node count
-        /// - **Note**: Delegate stake is NOT checked during enactment (users can still stake)
-        ///
-        /// ### 6. Failed to Activate (Post-Enactment)
-        /// - **State**: Subnet in `Registered` state, past enactment period
-        /// - **Condition**: `epoch > registered_epoch + SubnetRegistrationEpochs + SubnetEnactmentEpochs`
-        /// - **Reason**: `SubnetRemovalReason::EnactmentPeriod`
-        /// - **Rationale**: Owner failed to activate subnet within allowed time window
-        ///
-        /// ### 7. Paused Too Long with Low Reputation
-        /// - **State**: Subnet in `Paused` state
-        /// - **Condition**:
-        ///   1. `pause.started_global_epoch + MaxSubnetPauseEpochs < current_epoch`
-        ///   2. Reputation decreased by `MaxPauseEpochsSubnetReputationFactor`
-        ///   3. Resulting reputation < `MinSubnetReputation`
-        /// - **Reason**: `SubnetRemovalReason::PauseExpired`
-        /// - **Rationale**: Subnet paused too long and reputation dropped too low
-        /// - **Note**: Reputation is decreased first, then checked; subnet may survive if reputation stays above minimum
-        ///
-        /// ### 8. Insufficient Delegate Stake (Active Subnets)
-        /// - **State**: Subnet in `Active` state
-        /// - **Condition**:
-        ///   1. `TotalSubnetDelegateStakeBalance` is below the shared delegate-stake minimum
-        ///      snapshotted for the pass
-        ///   2. `epoch % DelegateStakeSubnetRemovalInterval == 0` (only on designated epochs)
-        /// - **Reason**: `SubnetRemovalReason::MinSubnetDelegateStake`
-        /// - **Rationale**: Insufficient community stake support, checked periodically to give time to recover
-        /// - **Note**: Not checked every epoch - only on interval epochs to allow recovery time
-        ///
-        /// ### 9. Low Reputation (Active Subnets)
-        /// - **State**: Subnet in `Active` state
-        /// - **Condition**: `SubnetReputation < MinSubnetReputation`
-        /// - **Reason**: `SubnetRemovalReason::MinReputation`
-        /// - **Rationale**: Subnet consistently underperforming or failing health checks
-        /// - **Note**: Reputation can be decreased by multiple factors:
-        ///   - Low electable node count (decreases reputation but doesn't immediately remove)
-        ///   - Consensus failures
-        ///   - Validator absence
-        ///   - Other runtime logic
-        ///
-        /// ### 10. Excess Subnets (Lowest Stake Removal)
-        /// - **State**: Subnet in `Active` or `Paused` state
-        /// - **Condition**:
-        ///   1. The immutable pass snapshot initially contains more than `MaxSubnets`, so
-        ///      capacity candidates are collected
-        ///   2. `epoch % SubnetRemovalCheckInterval == 0` (designated removal epochs)
-        ///   3. `epoch >= PrevSubnetActivationEpoch + SubnetRemovalActivationCooldown` (cooldown period)
-        ///   4. Successful health removals still leave more than `MaxSubnets`
-        ///   5. Subnet has lowest `TotalSubnetDelegateStakeBalance` among all active and paused subnets
-        /// - **Reason**: `SubnetRemovalReason::MaxSubnets`
-        /// - **Rationale**: Network at capacity, least-supported subnet removed
-        /// - **Note**: At most one capacity subnet is removed per eligible pass. A successful
-        ///   health removal can make that eviction unnecessary.
-        ///
-        /// ## Epoch Preliminaries Removal Logic Summary
-        ///
-        /// ```text
-        /// For each subnet:
-        ///   IF state == Registered:
-        ///     IF in registration period → Skip (no checks)
-        ///     IF in enactment period:
-        ///       IF active_nodes < min → Remove (MinSubnetNodes)
-        ///     IF past enactment period → Remove (EnactmentPeriod)
-        ///   
-        ///   IF state == Paused:
-        ///     IF paused_too_long:
-        ///       Decrease reputation
-        ///       IF reputation < min → Remove (PauseExpired)
-        ///     IF initially_over_capacity AND is_removal_epoch AND can_remove → Track candidate
-        ///   
-        ///   IF state == Active:
-        ///     IF delegate_stake < min AND is_dstake_epoch → Remove (MinSubnetDelegateStake)
-        ///     IF electable_nodes < min → Decrease reputation (NOT removed)
-        ///     IF reputation < min → Remove (MinReputation)
-        ///     IF initially_over_capacity AND is_removal_epoch AND can_remove → Track candidate
-        ///
-        /// IF successful health removals still leave current_count > MaxSubnets:
-        ///   Remove at most one tracked subnet with the lowest delegate stake (MaxSubnets)
-        /// ```
-        ///
-        /// # Post-Removal Actions Required
-        ///
-        /// After a subnet is removed, users must take action:
-        ///
-        /// 1. **Node Operators**: Call `remove_stake()` to unstake and reclaim funds
-        /// 2. **Delegate Stakers**: Call `remove_account_delegate_stake()` to reclaim delegate stake
-        /// 3. **Owner**: Can re-register subnet (must pay registration cost again)
-        ///
-        /// # Notes
-        ///
-        /// - Removal is **permanent** and **immediate** (no grace period)
-        /// - Removed subnet IDs are not reused
-        /// - Epoch slot is freed for assignment to new subnets
-        /// - Historical consensus data is preserved for analysis
-        /// - Total subnet count is decremented; active/paused removals also decrement the active count
-        /// - Removal during registration period returns all registration costs (governance decision)
-        ///
+        /// Permanently detach a subnet with work independent of its node count and cleanup backlog.
+        /// Reusable identifiers, scheduling, authority and membership totals change immediately.
+        /// Configuration, node records and history are garbage-collected by `on_idle`.
+        /// Ownership and all financial positions survive for withdrawals and queued settlements.
         pub fn do_remove_subnet(subnet_id: u32, reason: SubnetRemovalReason) -> Weight {
-            let mut weight = Weight::zero();
-            let db_weight = T::DbWeight::get();
-
-            // Defense in depth for direct internal removal callers. Authenticated and metered
-            // entry points reject/defer earlier, but the slot must never be freed while a round
-            // still owns slash liabilities.
-            weight = weight.saturating_add(db_weight.reads(1));
-            if PendingConsensusRoundSettlementEpoch::<T>::contains_key(subnet_id) {
+            let weight = T::WeightInfo::do_remove_subnet();
+            let Some(subnet) = SubnetsData::<T>::take(subnet_id) else {
+                // Repeated removals must not subtract counters or restart a partial cleanup.
                 return weight;
-            }
-
-            weight = weight.saturating_add(db_weight.reads(1));
-            let subnet = match SubnetsData::<T>::try_get(subnet_id) {
-                Ok(subnet) => subnet,
-                Err(()) => return weight,
             };
-
-            // Remove unique name
             SubnetName::<T>::remove(&subnet.name);
             SubnetRepo::<T>::remove(&subnet.repo);
-            // Remove subnet data
-            SubnetsData::<T>::remove(subnet_id);
-
-            // Remove owner elements
             SubnetOwner::<T>::remove(subnet_id);
             PendingSubnetOwner::<T>::remove(subnet_id);
-
+            // `unpause` scans only pending registrations, bounded by live subnet capacity.
             SubnetRegistrationEpoch::<T>::remove(subnet_id);
-
-            // Subnet parameters
-            ChurnLimit::<T>::remove(subnet_id);
-            ChurnLimitMultiplier::<T>::remove(subnet_id);
-            SubnetNodeQueueEpochs::<T>::remove(subnet_id);
-            PendingSubnetNodeQueueEpochs::<T>::remove(subnet_id);
-            IdleClassificationEpochs::<T>::remove(subnet_id);
-            PendingIdleClassificationEpochs::<T>::remove(subnet_id);
-            IncludedClassificationEpochs::<T>::remove(subnet_id);
-            PendingIncludedClassificationEpochs::<T>::remove(subnet_id);
-            SubnetMinStakeBalance::<T>::remove(subnet_id);
-            SubnetMaxStakeBalance::<T>::remove(subnet_id);
-            SubnetDelegateStakeRewardsPercentage::<T>::remove(subnet_id);
-            PendingSubnetDelegateStakeRewardsPercentage::<T>::remove(subnet_id);
-            LastSubnetDelegateStakeRewardsUpdate::<T>::remove(subnet_id);
-            NodeRegistrationInitialValidatorIds::<T>::remove(subnet_id);
-            InitialValidatorData::<T>::remove(subnet_id);
-            MaxRegisteredNodes::<T>::remove(subnet_id);
-            TargetNodeRegistrationsPerEpoch::<T>::remove(subnet_id);
-            NodeBurnRateAlpha::<T>::remove(subnet_id);
-            CurrentNodeBurnRate::<T>::remove(subnet_id);
-            QueueImmunityEpochs::<T>::remove(subnet_id);
-            PendingQueueImmunityEpochs::<T>::remove(subnet_id);
-            ConsensusValidatorNodeCountDecay::<T>::remove(subnet_id);
-            PendingConsensusValidatorNodeCountDecay::<T>::remove(subnet_id);
-            LastConsensusValidatorNodeCountDecayUpdate::<T>::remove(subnet_id);
-            ConsensusValidatorStakeWeightPower::<T>::remove(subnet_id);
-            PendingConsensusValidatorStakeWeightPower::<T>::remove(subnet_id);
-            LastConsensusValidatorStakeWeightPowerUpdate::<T>::remove(subnet_id);
-            SubnetBootnodeAccess::<T>::remove(subnet_id);
-            SubnetBootnodes::<T>::remove(subnet_id);
-            EmergencySubnetNodeElectionData::<T>::remove(subnet_id);
-            LastEmergencyValidatorEndEpoch::<T>::remove(subnet_id);
-            SubnetReputation::<T>::remove(subnet_id);
-            MinSubnetNodeReputation::<T>::remove(subnet_id);
-            PendingMinSubnetNodeReputation::<T>::remove(subnet_id);
-            NodeRegistrationsThisEpoch::<T>::remove(subnet_id);
-            SubnetNodeMinWeightDecreaseReputationThreshold::<T>::remove(subnet_id);
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold::<T>::remove(subnet_id);
-            SubnetReputationFactorSchedules::<T>::remove(subnet_id);
-            SubnetNetFlow::<T>::remove(subnet_id);
-            SubnetNetFlowSmoothedWeight::<T>::remove(subnet_id);
-
             if let Some(friendly_uid) = SubnetIdFriendlyUid::<T>::take(subnet_id) {
                 FriendlyUidSubnetId::<T>::remove(friendly_uid);
-                weight = weight.saturating_add(T::DbWeight::get().writes(1));
             }
-
-            // The cleanup above removes 48 keyed values. `take` additionally reads and removes
-            // SubnetIdFriendlyUid; the reverse FriendlyUidSubnetId write remains conditional.
-            weight = weight.saturating_add(T::DbWeight::get().reads_writes(1, 49));
-
-            // Remove from slot
             Self::free_slot_of_subnet(subnet_id);
-            // Add weight here of `free_slot_of_subnet`
-            // reads:
-            // AssignedSlots | SubnetSlot (`take`)
-            // writes:
-            // SubnetSlot | SlotAssignment | AssignedSlots
-            weight = weight.saturating_add(T::DbWeight::get().reads_writes(2, 3));
-
             if subnet.state != SubnetState::Registered {
-                // A subnet is counted in `TotalActiveSubnets` as long as it isn't registered
-                // i.e., it can be paused and still be in `TotalActiveSubnets`
-                // Dec total active subnets, if active
-                TotalActiveSubnets::<T>::mutate(|n: &mut u32| n.saturating_dec());
-                weight = weight.saturating_add(T::DbWeight::get().reads_writes(1, 1));
+                TotalActiveSubnets::<T>::mutate(|n| n.saturating_dec());
             }
+            TotalSubnets::<T>::mutate(|n| n.saturating_dec());
 
-            TotalSubnets::<T>::mutate(|total| *total = total.saturating_sub(1));
-            weight = weight.saturating_add(T::DbWeight::get().reads_writes(1, 1));
+            let nodes = TotalSubnetNodes::<T>::take(subnet_id);
+            let admitted = TotalAdmittedSubnetNodes::<T>::take(subnet_id);
+            let electable = TotalSubnetElectableNodes::<T>::take(subnet_id);
+            TotalNodes::<T>::mutate(|n| n.saturating_reduce(nodes));
+            TotalAdmittedNodes::<T>::mutate(|n| n.saturating_reduce(admitted));
+            TotalElectableNodes::<T>::mutate(|n| n.saturating_reduce(electable));
 
-            // Clear the remaining subnet-keyed node and reverse-index state.
-            weight = weight.saturating_add(Self::clean_subnet_nodes(subnet_id));
-
-            Self::deposit_event(Event::SubnetDeactivated {
-                subnet_id: subnet_id,
-                reason: reason,
-            });
-
+            RemovedSubnetCleanupQueue::<T>::insert(
+                subnet_id,
+                RemovedSubnetCleanupStage::ChurnLimit,
+            );
+            Self::deposit_event(Event::SubnetDeactivated { subnet_id, reason });
             weight
         }
 
-        /// Clear storage whose first key is the removed subnet ID.
-        ///
-        /// Validator-wide ownership/allocation maps and Overwatch-wide peer maps are deliberately
-        /// not scanned here. Validator cleanup runs when that validator next registers or
-        /// self-removes a node. `SubnetNodeValidatorId` and node stake remain so owners can
-        /// withdraw stake after subnet removal.
-        pub fn clean_subnet_nodes(subnet_id: u32) -> Weight {
-            let mut weight_acc = WeightAccumulator::<T>::new();
-
-            let removed_subnet_nodes_data =
-                SubnetNodesData::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(removed_subnet_nodes_data.unique);
-
-            let registered_subnet_nodes_data_removed =
-                RegisteredSubnetNodesData::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(registered_subnet_nodes_data_removed.unique);
-
-            let total_nodes = TotalActiveSubnetNodes::<T>::take(subnet_id);
-            weight_acc.add_take();
-
-            TotalActiveNodes::<T>::mutate(|n: &mut u32| n.saturating_reduce(total_nodes));
-            weight_acc.add_mutate();
-
-            let total_subnet_nodes = TotalSubnetNodes::<T>::take(subnet_id);
-            weight_acc.add_take();
-
-            TotalNodes::<T>::mutate(|n: &mut u32| n.saturating_reduce(total_subnet_nodes));
-            weight_acc.add_mutate();
-
-            let _ = TotalSubnetNodeUids::<T>::remove(subnet_id);
-            weight_acc.add_remove();
-
-            let peer_id_subnet_node_id_removed =
-                PeerIdSubnetNodeId::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(peer_id_subnet_node_id_removed.unique);
-
-            let bootnode_peer_id_subnet_node_id_removed =
-                BootnodePeerIdSubnetNodeId::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(bootnode_peer_id_subnet_node_id_removed.unique);
-
-            let client_peer_id_subnet_node_id_removed =
-                ClientPeerIdSubnetNodeId::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(client_peer_id_subnet_node_id_removed.unique);
-
-            let bootnode_subnet_node_id_removed =
-                MultiaddrSubnetNodeId::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(bootnode_subnet_node_id_removed.unique);
-
-            let subnet_node_unique_param_removed =
-                UniqueParamSubnetNodeId::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(subnet_node_unique_param_removed.unique);
-
-            let subnet_node_is_hotkey_removed =
-                SubnetNodeIdHotkey::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(subnet_node_is_hotkey_removed.unique);
-
-            let subnet_node_reputations =
-                SubnetNodeReputation::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(subnet_node_reputations.unique);
-
-            let subnet_node_idle_epochs_removed =
-                SubnetNodeIdleConsecutiveEpochs::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(subnet_node_idle_epochs_removed.unique);
-
-            let subnet_node_consecutive_included_epochs_removed =
-                SubnetNodeConsecutiveIncludedEpochs::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(subnet_node_consecutive_included_epochs_removed.unique);
-
-            let peer_id_overwatch_node_id_removed =
-                PeerIdOverwatchNodeId::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(peer_id_overwatch_node_id_removed.unique);
-
-            let node_slot_index_removed =
-                NodeSlotIndex::<T>::clear_prefix(subnet_id, u32::MAX, None);
-            weight_acc.add_clear_prefix(node_slot_index_removed.unique);
-
-            let electable_nodes = SubnetNodeElectionSlots::<T>::take(subnet_id).len() as u32;
-            weight_acc.add_take();
-
-            let _ = SubnetNodeQueue::<T>::take(subnet_id);
-            weight_acc.add_take();
-
-            PendingActiveNodeRemovals::<T>::remove(subnet_id);
-            weight_acc.add_remove();
-
-            PendingRegisteredNodeRemovals::<T>::remove(subnet_id);
-            weight_acc.add_remove();
-
-            TotalSubnetElectableNodes::<T>::remove(subnet_id);
-            weight_acc.add_remove();
-
-            // Sub total electable nodes network wide
-            TotalElectableNodes::<T>::mutate(|n| *n = n.saturating_sub(electable_nodes));
-            weight_acc.add_mutate();
-
-            let final_weight = weight_acc.finalize();
-            final_weight
-        }
-
-        pub fn do_remove_subnet_node_v2(subnet_id: u32, subnet_node_id: u32) -> DispatchResult {
-            Self::perform_remove_subnet_node(subnet_id, subnet_node_id);
+        pub fn do_remove_subnet_node(subnet_id: u32, subnet_node_id: u32) -> DispatchResult {
+            Self::perform_remove_subnet_node(subnet_id, subnet_node_id)?;
             Ok(())
         }
 
@@ -9344,6 +8921,17 @@ pub mod pallet {
             let validator_id = TotalValidatorIds::<T>::get()
                 .checked_add(1)
                 .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+
+            // Charge only after validation. KeepAlive preserves the coldkey account;
+            // dropping the withdrawal imbalance burns the fee from total issuance.
+            let burn_amount =
+                Self::u128_to_balance(T::Economics::get().validator_registration_burn)
+                    .ok_or(Error::<T>::CouldNotConvertToBalance)?;
+            ensure!(
+                Self::burn(coldkey.clone(), burn_amount),
+                Error::<T>::BalanceBurnError
+            );
+
             TotalValidatorIds::<T>::put(validator_id);
 
             let validator_data: ValidatorData<T> = ValidatorData {
@@ -9351,16 +8939,27 @@ pub mod pallet {
                 hotkey: hotkey.clone(),
                 delegate_reward_rate: delegate_reward_rate,
                 last_delegate_reward_rate_update: 0,
-                delegate_account: delegate_account,
-                identity: identity,
+                delegate_account: delegate_account.clone(),
             };
 
             ValidatorIdHotkey::<T>::insert(validator_id, hotkey.clone());
             ValidatorsData::<T>::insert(validator_id, validator_data);
+            if let Some(identity) = identity {
+                ValidatorMetadata::<T>::insert(validator_id, identity);
+            }
             ColdkeyValidatorId::<T>::insert(coldkey.clone(), validator_id);
             ValidatorColdkey::<T>::insert(validator_id, coldkey.clone());
             ValidatorColdkeyHotkey::<T>::insert(coldkey.clone(), hotkey.clone());
             HotkeyValidatorId::<T>::insert(hotkey.clone(), validator_id);
+
+            Self::deposit_event(Event::ValidatorRegistered {
+                validator_id,
+                coldkey,
+                hotkey,
+                delegate_reward_rate,
+                delegate_account,
+                burn_amount: T::Economics::get().validator_registration_burn,
+            });
 
             Ok(())
         }
@@ -9401,12 +9000,6 @@ pub mod pallet {
                 Ok(subnet) => subnet,
                 Err(()) => return Err(Error::<T>::InvalidSubnetId.into()),
             };
-
-            // Ensure subnet is not paused
-            ensure!(
-                subnet.state != SubnetState::Paused,
-                Error::<T>::SubnetIsPaused
-            );
 
             // - Get standard epoch to check if subnet can accept registrations
             let epoch: u32 = Self::get_current_epoch_as_u32();
@@ -9450,7 +9043,7 @@ pub mod pallet {
                 }
             }
 
-            // Ensure there are registered node slots available. Retain the bounded queue value so
+            // Ensure there is registration-queue capacity available. Retain the bounded queue value so
             // the prospective ID can also be checked against any partially indexed queue entry.
             let queued_nodes = SubnetNodeQueue::<T>::get(subnet_id);
             ensure!(
@@ -9481,15 +9074,16 @@ pub mod pallet {
 
             // IDs are monotonic and must never be reused. Check every authoritative position
             // index before accepting funds so a corrupt/regressed counter cannot overwrite a
-            // historical owner, stake balance, active/queued node, or election-slot entry.
+            // historical owner, stake balance, admitted/queued node, or election-slot entry.
             ensure!(
                 !SubnetNodeValidatorId::<T>::contains_key(subnet_id, subnet_node_id)
                     && !NodeSubnetStake::<T>::contains_key(subnet_node_id, subnet_id)
                     && !SubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id)
-                    && !RegisteredSubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id)
+                    && !QueuedSubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id)
+                    && !SubnetNodeMetadata::<T>::contains_key(subnet_id, subnet_node_id)
                     && !SubnetNodeIdHotkey::<T>::contains_key(subnet_id, subnet_node_id)
                     && !SubnetNodeReputation::<T>::contains_key(subnet_id, subnet_node_id)
-                    && !NodeSlotIndex::<T>::contains_key(subnet_id, subnet_node_id)
+                    && !NodeElectionSlotIndex::<T>::contains_key(subnet_id, subnet_node_id)
                     && !validator_subnet_nodes
                         .get(&subnet_id)
                         .map(|node_ids| node_ids.contains(&subnet_node_id))
@@ -9559,7 +9153,13 @@ pub mod pallet {
             };
 
             // Precompute every fallible counter/epoch transition before touching currency.
-            let classification_start_epoch = subnet_epoch
+            let classification_epoch = if subnet.state == SubnetState::Registered {
+                // Bootstrap admission immediately replaces this with the ordinary subnet epoch.
+                subnet_epoch
+            } else {
+                Self::queue_epoch_at(subnet_id, Self::get_current_block_as_u32())
+            };
+            let classification_start_epoch = classification_epoch
                 .checked_add(1)
                 .ok_or(sp_runtime::ArithmeticError::Overflow)?;
             let next_total_subnet_nodes = TotalSubnetNodes::<T>::get(subnet_id)
@@ -9595,8 +9195,8 @@ pub mod pallet {
 
             if subnet.state == SubnetState::Registered {
                 ensure!(
-                    TotalActiveSubnetNodes::<T>::get(subnet_id) < MaxSubnetNodes::<T>::get(),
-                    Error::<T>::MaxRegisteredNodes
+                    TotalAdmittedSubnetNodes::<T>::get(subnet_id) < MaxSubnetNodes::<T>::get(),
+                    Error::<T>::MaxSubnetNodes
                 );
 
                 ensure!(
@@ -9677,20 +9277,25 @@ pub mod pallet {
 
             // --- Register subnet node
             let classification: SubnetNodeClassification = SubnetNodeClassification {
-                node_class: SubnetNodeClass::Registered,
+                node_class: SubnetNodeClass::Queued,
                 start_epoch: classification_start_epoch,
             };
 
-            let subnet_node: SubnetNode<T> = SubnetNode {
+            let subnet_node = SubnetNode {
                 id: subnet_node_id,
-                validator_id: validator_id,
-                peer_info: peer_info.clone(),
-                bootnode_peer_info: bootnode_peer_info.clone(),
-                client_peer_info: client_peer_info.clone(),
-                classification: classification,
-                unique: unique,
-                non_unique: non_unique,
+                validator_id,
+                classification,
             };
+            let metadata = NodeMetadata::<T> {
+                peer_info,
+                bootnode_peer_info,
+                client_peer_info,
+                unique,
+                non_unique,
+            };
+            if !metadata.is_empty() {
+                SubnetNodeMetadata::<T>::insert(subnet_id, subnet_node_id, metadata);
+            }
 
             // Increase total subnet nodes
             TotalSubnetNodes::<T>::insert(subnet_id, next_total_subnet_nodes);
@@ -9717,16 +9322,11 @@ pub mod pallet {
                         .or_insert(1);
                 });
 
-                Self::perform_activate_subnet_node_v2(
-                    subnet_id,
-                    subnet.state,
-                    subnet_node,
-                    subnet_epoch,
-                )
-                .map_err(|e| e)?;
+                Self::perform_admit_subnet_node(subnet_id, subnet.state, subnet_node, subnet_epoch)
+                    .map_err(|e| e)?;
             } else {
-                // Insert RegisteredSubnetNodesData
-                RegisteredSubnetNodesData::<T>::insert(subnet_id, subnet_node_id, &subnet_node);
+                // Insert QueuedSubnetNodesData
+                QueuedSubnetNodesData::<T>::insert(subnet_id, subnet_node_id, &subnet_node);
 
                 // Update the queue to include the node
                 SubnetNodeQueue::<T>::mutate(subnet_id, |nodes| {
@@ -9745,25 +9345,35 @@ pub mod pallet {
                 SubnetNodeIdHotkey::<T>::insert(subnet_id, subnet_node_id, node_hotkey);
             }
 
+            Self::deposit_event(Event::SubnetNodeRegistered {
+                subnet_id,
+                subnet_node_id,
+                validator_id,
+                coldkey,
+                hotkey,
+                stake: stake_to_be_added,
+                burn_amount,
+            });
+
             Ok(())
         }
 
-        pub fn perform_activate_subnet_node_v2(
+        pub fn perform_admit_subnet_node(
             subnet_id: u32,
             subnet_state: SubnetState,
-            mut subnet_node: SubnetNode<T>,
+            mut subnet_node: SubnetNode,
             subnet_epoch: u32,
         ) -> DispatchResult {
             // We're about to call `insert_node_into_election_slot`. We must always check
             // max subnet nodes is not breached when calling this.
             ensure!(
-                TotalActiveSubnetNodes::<T>::get(subnet_id) < MaxSubnetNodes::<T>::get(),
-                Error::<T>::MaxRegisteredNodes
+                TotalAdmittedSubnetNodes::<T>::get(subnet_id) < MaxSubnetNodes::<T>::get(),
+                Error::<T>::MaxSubnetNodes
             );
 
             // This can only return false if election slot insertion fails
             ensure!(
-                Self::do_activate_subnet_node(
+                Self::do_admit_subnet_node(
                     &mut WeightMeter::new(),
                     subnet_id,
                     subnet_state,
@@ -9777,61 +9387,32 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Activates a subnet node, transitioning it from a registered state to an active state.
-        ///
-        /// This function handles the logic for moving a node from the `RegisteredSubnetNodesData`
-        /// storage to the `SubnetNodesData` storage, effectively making it an active participant
-        /// in the subnet. It updates the active-node counters.
-        ///
-        /// # Logic
-        ///
-        /// 1. **Validation**: Checks if the subnet state and queue flag combination is valid.
-        /// 2. **Weight Check**: Verifies if there is enough weight remaining to perform the operation.
-        /// 3. **Queue Handling**: If called from the queue, ensures the node is in the `Registered` class.
-        /// 4. **State Transition**:
-        ///    - Moves the node data from `RegisteredSubnetNodesData` to `SubnetNodesData`.
-        ///    - Sets the node class to `Idle` initially.
-        ///    - If the subnet is in the `Registered` state and not queued, it attempts to promote
-        ///      the node to `Validator` class and insert it into an election slot.
-        /// 5. **Counters**: Updates `TotalActiveSubnetNodes` and `TotalActiveNodes`.
-        /// 6. **Event**: Deposits a `SubnetNodeActivated` event.
-        ///
-        /// # Parameters
-        ///
-        /// * `weight_meter` - WeightMeter reference to track execution weight.
-        /// * `subnet_id` - ID of the subnet the node is activating on.
-        /// * `subnet_state` - Current state of the subnet.
-        /// * `subnet_node` - The node data to activate.
-        /// * `subnet_epoch` - The current subnet epoch.
-        /// * `queue` - Whether this activation is being processed from the queue.
-        ///             If `true`, the node is coming from the queue function (i.e. `handle_registration_queue`).
-        ///             If `false`, it's a direct activation (i.e. `do_register_subnet_node`).
-        ///
-        /// # Returns
-        ///
-        /// * `bool` - `true` if activation was successful, `false` otherwise.
-        pub fn do_activate_subnet_node(
+        /// Admit a queued node into subnet capacity as Probation, or a bootstrap registration
+        /// directly as Active. Only bootstrap admission inserts an election slot here.
+        /// Queue admission preserves maturity/churn controls in the caller and respects quarantine.
+        /// Increments admitted-population counters and emits SubnetNodeAdmitted.
+        /// Returns false when the operation cannot be admitted or the lifecycle is invalid.
+        /// Registration or queue maintenance must first verify the subnet exists and supply its
+        /// current state. This keeps the liveness check outside the bounded admission loop.
+        pub(crate) fn do_admit_subnet_node(
             weight_meter: &mut WeightMeter,
             subnet_id: u32,
             subnet_state: SubnetState,
-            mut subnet_node: SubnetNode<T>,
+            mut subnet_node: SubnetNode,
             subnet_epoch: u32,
             queue: bool,
         ) -> bool {
             let db_weight = T::DbWeight::get();
 
-            // These combination should never be called
-            // A node should only be activated if:
-            // - subnet is registered and node is registering
-            // - subnet is active and node is activating from the queue
+            // Admission is valid only for bootstrap registration in a Registered subnet
+            // or queue processing in an Active subnet.
             if subnet_state == SubnetState::Registered && queue
                 || subnet_state == SubnetState::Active && !queue
-                || subnet_state == SubnetState::Paused
             {
                 return false;
             }
 
-            // Logical quarantine is sufficient to prevent activation even when physical cleanup
+            // Logical quarantine is sufficient to prevent admission even when physical cleanup
             // did not fit in this subnet's slot. The queue settlement path normally dequeues the
             // node immediately; this guard keeps the invariant explicit for every caller.
             if queue {
@@ -9842,21 +9423,21 @@ pub mod pallet {
                     return false;
                 }
                 weight_meter.consume(pending_lookup_weight);
-                if PendingRegisteredNodeRemovals::<T>::get(subnet_id).contains(&subnet_node.id) {
+                if PendingQueuedNodeRemovals::<T>::get(subnet_id).contains(&subnet_node.id) {
                     return false;
                 }
             }
 
             // Total reads: 4, Total writes: 4
-            // Reads/Writes: RegisteredSubnetNodesData(take), TotalActiveSubnetNodes(mutate), TotalActiveNodes(mutate)
+            // Reads/Writes: QueuedSubnetNodesData(take), TotalAdmittedSubnetNodes(mutate), TotalAdmittedNodes(mutate)
             // Writes: SubnetNodesData(insert)
             // Reads: (get)
             if !weight_meter.can_consume(db_weight.reads_writes(4, 4)) {
                 return false;
             }
 
-            if queue && subnet_node.classification.node_class != SubnetNodeClass::Registered {
-                // Because each queued node is always `SubnetNodeClass::Registered`
+            if queue && subnet_node.classification.node_class != SubnetNodeClass::Queued {
+                // Because each queued node is always `SubnetNodeClass::Queued`
                 // return true and pop them out of the queue
                 return true;
             }
@@ -9864,41 +9445,36 @@ pub mod pallet {
             // Consume the necessary weight
             weight_meter.consume(db_weight.reads_writes(4, 4));
 
-            // Try to take the RegisteredSubnetNodesData
-            RegisteredSubnetNodesData::<T>::take(subnet_id, subnet_node.id);
+            // Try to take the QueuedSubnetNodesData
+            QueuedSubnetNodesData::<T>::take(subnet_id, subnet_node.id);
 
-            // Default use if subnet is active and not currently registering
-            // --- If subnet activated, activate the node starting at `Idle`
-            subnet_node.classification.node_class = SubnetNodeClass::Idle;
-            // --- Increase subnet_epoch by one to ensure node starts on a fresh subnet_epoch unless subnet is still registering
+            // Ordinary queue admission starts Probation. A later proposal may score this node,
+            // but the already-elected round's voting membership remains immutable.
+            subnet_node.classification.node_class = SubnetNodeClass::Probation;
             subnet_node.classification.start_epoch = subnet_epoch;
 
             // Logic ran if subnet is registering and node is registering
-            // The only time a node is fast-tracked to Validator class is if they are an initial
-            // coldkey validator for a subnet while the subnet is registering
+            // Bootstrap nodes enter Active so a new subnet can elect its first proposer.
             if subnet_state == SubnetState::Registered && !queue {
-                // If we're activating a subnet node while subnet is registering, set it to validator
-                subnet_node.classification.node_class = SubnetNodeClass::Validator;
-                // --- Start node on current subnet_epoch for the next era
-                // subnet_node.classification.start_epoch = subnet_epoch;
-
-                // --- Insert into election slot if entering as Validator class
-                // The only other way to enter the election slots is by being graduated by consensus
+                // Bootstrap admission bypasses probation.
+                subnet_node.classification.node_class = SubnetNodeClass::Active;
+                // --- Insert into election slot if entering as Active class
+                // Ordinary nodes enter election slots only through probation promotion.
                 // This should not be possible due to registration checks max subnet nodes
                 if !Self::insert_node_into_election_slot(subnet_id, subnet_node.id) {
                     return false;
                 }
             }
 
-            // --- Insert new active node
+            // --- Insert the admitted Probation or bootstrap Active node
             SubnetNodesData::<T>::insert(subnet_id, subnet_node.id, &subnet_node);
-            // Increase total active nodes in subnet
-            TotalActiveSubnetNodes::<T>::mutate(subnet_id, |n: &mut u32| *n += 1);
+            // Increase total admitted nodes in subnet
+            TotalAdmittedSubnetNodes::<T>::mutate(subnet_id, |n: &mut u32| *n += 1);
 
-            // Increase total active nodes
-            TotalActiveNodes::<T>::mutate(|n: &mut u32| *n += 1);
+            // Increase total admitted nodes
+            TotalAdmittedNodes::<T>::mutate(|n: &mut u32| *n += 1);
 
-            Self::deposit_event(Event::SubnetNodeActivated {
+            Self::deposit_event(Event::SubnetNodeAdmitted {
                 subnet_id: subnet_id,
                 subnet_node_id: subnet_node.id,
             });
@@ -9910,7 +9486,17 @@ pub mod pallet {
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         fn integrity_test() {
+            T::Economics::get().validate();
             let percentage_factor = DefaultPercentageFactorU128::<T>::get();
+            let weight_factors = DefaultSubnetWeightFactors::get();
+            assert_eq!(
+                weight_factors
+                    .delegate_stake
+                    .saturating_add(weight_factors.node_count)
+                    .saturating_add(weight_factors.net_flow),
+                percentage_factor,
+                "default subnet emission weight factors must total exactly 100%"
+            );
 
             assert_eq!(
                 T::DesignatedEpochSlots::get(),
@@ -9999,15 +9585,8 @@ pub mod pallet {
                 "max swap calls per block upper bound must not exceed the swap queue capacity"
             );
             assert!(
-                DefaultMaxEmergencySubnetNodes::get()
-                    <= T::MaxEmergencySubnetNodesUpperBound::get(),
-                "default max emergency subnet nodes must not exceed the runtime upper bound"
-            );
-            assert!(
                 T::MaxChurnLimitUpperBound::get() <= T::MaxSubnetNodesUpperBound::get()
-                    && T::MaxRegisteredNodesUpperBound::get() <= T::MaxSubnetNodesUpperBound::get()
-                    && T::MaxEmergencySubnetNodesUpperBound::get()
-                        <= T::MaxSubnetNodesUpperBound::get(),
+                    && T::MaxRegisteredNodesUpperBound::get() <= T::MaxSubnetNodesUpperBound::get(),
                 "node-count upper bounds must not exceed the subnet-node upper bound"
             );
             assert!(
@@ -10019,59 +9598,15 @@ pub mod pallet {
                         <= MAX_VALIDATOR_NODES_BENCHMARK_DOMAIN
                     && T::MaxRegisteredNodesUpperBound::get()
                         <= MAX_REGISTERED_NODES_BENCHMARK_DOMAIN
-                    && T::MaxEmergencySubnetNodesUpperBound::get()
-                        <= MAX_EMERGENCY_SUBNET_NODES_BENCHMARK_DOMAIN
                     && T::MaxOverwatchNodesUpperBound::get()
                         <= MAX_OVERWATCH_NODES_BENCHMARK_DOMAIN,
                 "runtime node-count bounds must be non-zero where required and remain inside the generated benchmark domains"
             );
 
-            // Reward settlement and election are the two mandatory subnet-slot priorities. The
-            // configured hook budget must always admit both at their reachable maximum before
-            // optional physical cleanup or maintenance is considered.
-            let max_h = T::MaxSubnetNodesUpperBound::get();
-            let max_q = T::MaxRegisteredNodesUpperBound::get();
-            let minimum_strong_identity_attestors = Self::min_identity_attestors_for_ratio(
-                Self::MIN_CONSENSUS_VALIDATOR_IDENTITIES,
-                T::SuperMajorityAttestationRatio::get(),
-            );
-            let max_non_attestors = max_h.saturating_sub(minimum_strong_identity_attestors);
-            let accepted_settlement_weight = T::WeightInfo::emission_step(max_h)
-                .saturating_add(
-                    T::WeightInfo::emission_step_accepted_queue_mutations(max_q).max(
-                        T::WeightInfo::emission_step_accepted_queue_mutations_front(max_q),
-                    ),
-                )
-                .saturating_add(
-                    T::WeightInfo::emission_step_accepted_below_min_weight_reputation(max_h),
-                )
-                .saturating_add(
-                    T::WeightInfo::emission_step_accepted_non_attestor_reputation(
-                        max_non_attestors,
-                    ),
-                );
-            let max_settlement_weight = accepted_settlement_weight
-                .max(T::WeightInfo::emission_step_rejected(max_h))
-                .max(T::WeightInfo::emission_step_emergency(max_h))
-                .max(T::WeightInfo::emission_step_missing())
-                .saturating_add(
-                    T::DbWeight::get()
-                        .reads_writes(3, 3)
-                        .saturating_add(Self::pending_subnet_node_removal_proof_weight()),
-                );
-            let max_e = T::MaxEmergencySubnetNodesUpperBound::get();
-            let max_election_weight = T::WeightInfo::elect_validator(max_h)
-                .max(T::WeightInfo::elect_validator_emergency(max_e))
-                .max(T::WeightInfo::elect_validator_expired(max_h, max_e));
-            let mandatory_slot_weight = T::WeightInfo::on_initialize_base()
-                .saturating_add(T::WeightInfo::advance_overwatch_epoch_noop())
-                .saturating_add(T::WeightInfo::emission_slot_selector())
-                .saturating_add(T::WeightInfo::emission_step_selectors())
-                .saturating_add(max_settlement_weight)
-                .saturating_add(T::DbWeight::get().reads(2))
-                .saturating_add(max_election_weight);
+            // Use the same complete mandatory envelope as the assigned-slot execution path.
+            // This includes terminal recovery and the maximum election after promotion.
             assert!(
-                mandatory_slot_weight.all_lte(T::MaximumHooksWeight::get()),
+                Self::mandatory_subnet_hook_weight().all_lte(T::MaximumHooksWeight::get()),
                 "maximum reward settlement and election must fit the configured hook budget"
             );
             assert!(
@@ -10134,11 +9669,11 @@ pub mod pallet {
         ///       1. Calculate subnet emission allocations from the latest effective Overwatch
         ///          signal, or configured defaults when that signal is missing or invalid.
         ///    4. At a subnet's assigned slot:
-        ///       1. Settle the previous subnet round and distribute its rewards. Reserve the complete
-        ///          settlement first; if it cannot fit, stop before doing lower-priority subnet work.
+        ///       1. Reserve settlement, terminal recovery, and election together before mutating
+        ///          round state. Then settle the previous subnet round and distribute its rewards.
         ///       2. Elect the validator for the new subnet round, excluding nodes pending removal.
-        ///       3. Use only the remaining weight to physically remove pending active nodes, then
-        ///          pending registered nodes. Anything that does not fit remains pending for retry.
+        ///       3. Use only the remaining weight to physically remove pending admitted nodes, then
+        ///          pending queued nodes. Anything that does not fit remains pending for retry.
         ///       4. Run registration-queue and burn-rate maintenance last when weight remains.
         ///
         /// 3. After the scheduled branch, execute ready stake-swap queue entries with any remaining
@@ -10152,6 +9687,9 @@ pub mod pallet {
             let db_weight = T::DbWeight::get();
 
             let mut weight_meter = WeightMeter::with_limit(T::MaximumHooksWeight::get());
+            // Keep the full reservation inside the hook so a refund cannot change optional
+            // cleanup/swap admission. Return the unused enqueue allowance to the block only.
+            let mut enqueue_refund = Weight::zero();
 
             // Admit every fixed selector read before touching storage so even paused/no-step
             // blocks carry generated trie-proof weight.
@@ -10220,7 +9758,7 @@ pub mod pallet {
                     weight_meter.consume(step_weight);
                     // The generated weight covers the scan and all non-removal checks. Passing
                     // the outer meter keeps every variable subnet removal separately guarded by
-                    // `do_remove_subnet(n)` before it mutates state.
+                    // `do_remove_subnet()` before it mutates state.
                     Self::do_epoch_preliminaries(&mut weight_meter, block, current_epoch);
                 }
             } else if let Some(settlement) = pending_overwatch_settlement
@@ -10284,114 +9822,20 @@ pub mod pallet {
                 weight_meter.consume(slot_selector_weight);
 
                 if let Some(subnet_id) = SlotAssignment::<T>::get(epoch_slot) {
-                    // Once a slot resolves, admit every compact component selector (SubnetSlot,
-                    // historical max-items, electable, total, and active counts) as one generated
-                    // maximum-proof envelope before reading any of them.
-                    let component_selector_weight = T::WeightInfo::emission_step_selectors();
-                    if !weight_meter.can_consume(component_selector_weight) {
-                        return weight_meter.consumed();
-                    }
-                    weight_meter.consume(component_selector_weight);
-
-                    // Resolve the subnet-oriented epoch using the hook's block argument, avoiding
-                    // a redundant frame-system block-number read.
-                    let subnet_epoch = Self::get_subnet_epoch_with_block_as_u32(subnet_id, block);
-
-                    let settlement_subnet_epoch =
-                        PendingConsensusRoundSettlementEpoch::<T>::get(subnet_id)
-                            .or_else(|| subnet_epoch.checked_sub(1));
-                    let historical_items = settlement_subnet_epoch
-                        .map(|settlement_epoch| {
-                            SubnetConsensusSubmissionMaxItems::<T>::get(subnet_id, settlement_epoch)
-                        })
-                        .unwrap_or(0)
-                        .min(T::MaxSubnetNodesUpperBound::get());
-                    let total_nodes = TotalSubnetNodes::<T>::get(subnet_id);
-                    let active_nodes = TotalActiveSubnetNodes::<T>::get(subnet_id);
-                    let queued_nodes = total_nodes
-                        .saturating_sub(active_nodes)
-                        .min(T::MaxRegisteredNodesUpperBound::get());
-                    // Historical settlement may combine full accepted-reward work with maximum
-                    // queue mutations. Physical removal is no longer part of settlement: the
-                    // reward envelope only reserves bounded quarantine-marker writes.
-                    let accepted_h = historical_items.max(Self::MIN_CONSENSUS_VALIDATOR_IDENTITIES);
-                    // A single validator identity may own many historical nodes. The reachable
-                    // maximum non-attestor count is therefore the historical node count minus the
-                    // fewest node attestations needed to represent a strong minimum identity set,
-                    // not simply `(1 - super_majority_ratio) * h`.
-                    let minimum_strong_identity_attestors = Self::min_identity_attestors_for_ratio(
-                        Self::MIN_CONSENSUS_VALIDATOR_IDENTITIES,
-                        T::SuperMajorityAttestationRatio::get(),
-                    );
-                    let maximum_non_attestors =
-                        accepted_h.saturating_sub(minimum_strong_identity_attestors);
-                    let non_attestor_reputation_weight = if maximum_non_attestors == 0 {
-                        Weight::zero()
-                    } else {
-                        T::WeightInfo::emission_step_accepted_non_attestor_reputation(
-                            maximum_non_attestors,
-                        )
-                    };
-                    let historical_queue_weight =
-                        T::WeightInfo::emission_step_accepted_queue_mutations(queued_nodes.max(1))
-                            .max(T::WeightInfo::emission_step_accepted_queue_mutations_front(
-                                queued_nodes.max(1),
-                            ));
-                    let accepted_weight = T::WeightInfo::emission_step(accepted_h)
-                        .saturating_add(historical_queue_weight)
-                        .saturating_add(
-                            T::WeightInfo::emission_step_accepted_below_min_weight_reputation(
-                                accepted_h,
-                            ),
-                        )
-                        .saturating_add(non_attestor_reputation_weight);
-
-                    // Zero historical items identifies the missing-submission branch. Pending
-                    // filtering can leave a real elected/proposed round with only one or two
-                    // eligible nodes, so every nonzero snapshot must still reserve a complete
-                    // accepted/rejected settlement at the generated minimum domain.
-                    let settlement_branch_weight = if historical_items == 0 {
-                        T::WeightInfo::emission_step_missing()
-                    } else {
-                        accepted_weight
-                            .max(T::WeightInfo::emission_step_rejected(accepted_h))
-                            .max(T::WeightInfo::emission_step_emergency(accepted_h.clamp(
-                                MAX_EMERGENCY_SUBNET_NODES_BENCHMARK_DOMAIN,
-                                T::MaxSubnetNodesUpperBound::get(),
-                            )))
-                    };
-                    // The accepted payout maximum and the full threshold-crossing marker maximum
-                    // are mutually exclusive. Reserve the bounded marker writes and event proof
-                    // independently so either branch fits without coupling cleanup to settlement.
-                    let pending_marker_weight = db_weight
-                        .reads_writes(3, 3)
-                        .saturating_add(Self::pending_subnet_node_removal_proof_weight());
-                    let settlement_weight =
-                        settlement_branch_weight.saturating_add(pending_marker_weight);
-
-                    // Settlement is mandatory for an assigned subnet slot. If its complete core
-                    // cannot fit, do not let lower-priority election or maintenance consume the
-                    // remaining block budget.
-                    if !weight_meter.can_consume(settlement_weight) {
-                        return weight_meter.consumed();
-                    }
-                    Self::emission_settlement_step(
-                        &mut WeightMeter::with_limit(settlement_weight),
-                        block,
-                        current_epoch,
-                        subnet_epoch,
-                        subnet_id,
-                    );
-                    weight_meter.consume(settlement_weight);
-
-                    // Election, pending cleanup, registration, and burn maintenance each admit
-                    // themselves against the genuinely remaining outer meter, in that order.
-                    Self::emission_operational_step(
+                    // One admission reserves settlement, terminal recovery, and election together.
+                    // The resolved assignment determines the epoch without a redundant timing
+                    // lookup. Optional maintenance uses only the unreserved remainder.
+                    let current_subnet_epoch = block
+                        .saturating_sub(epoch_slot)
+                        .saturating_div(epoch_length);
+                    let Some(refund) = Self::run_assigned_subnet_slot(
                         &mut weight_meter,
-                        block,
-                        subnet_epoch,
+                        current_subnet_epoch,
                         subnet_id,
-                    );
+                    ) else {
+                        return weight_meter.consumed();
+                    };
+                    enqueue_refund = refund;
                 }
             }
 
@@ -10399,7 +9843,7 @@ pub mod pallet {
             // bounded queue before its q-dependent weight has been reserved.
             let swap_selector_weight = T::WeightInfo::execute_ready_swap_selectors();
             if !weight_meter.can_consume(swap_selector_weight) {
-                return weight_meter.consumed();
+                return weight_meter.consumed().saturating_sub(enqueue_refund);
             }
             weight_meter.consume(swap_selector_weight);
             let max_swap_executions = MaxSwapQueueCallsPerBlock::<T>::get();
@@ -10473,16 +9917,20 @@ pub mod pallet {
                 }
             }
 
-            // for EVM tests (Weights in on_initialize change the block weight/gas)
-            // Weight::zero()
-
-            weight_meter.consumed()
+            weight_meter.consumed().saturating_sub(enqueue_refund)
         }
 
         fn on_finalize(block_number: BlockNumberFor<T>) {}
 
         fn on_idle(block_number: BlockNumberFor<T>, remaining_weight: Weight) -> Weight {
-            Weight::zero()
+            let mut weight_meter = WeightMeter::with_limit(remaining_weight);
+            Self::retry_pending_consensus_operations(block_number, &mut weight_meter);
+            Self::cleanup_deferred_node_metadata(&mut weight_meter);
+            Self::cleanup_consensus_history_on_idle(
+                &mut weight_meter,
+                Self::convert_block_as_u32(block_number),
+            );
+            weight_meter.consumed()
         }
     }
 
@@ -10501,6 +9949,9 @@ pub mod pallet {
             max_attempts: u32,
             weight_meter: &mut WeightMeter,
         ) {
+            // The caller reserves these two reads in execute_ready_swap_selectors. Convert once
+            // per batch; all item readiness and expiry checks use the same running-block value.
+            let running_block = Self::running_block_at(block_number);
             // Decode/take the queue once and inspect only original queue positions. Rotated IDs
             // are collected separately so no blocked item can be retried during this invocation.
             let queue = Self::take_swap_queue(weight_meter);
@@ -10510,7 +9961,7 @@ pub mod pallet {
 
             while scanned < attempt_limit {
                 let queue_id = queue[scanned];
-                match Self::execute_ready_swap_call_item(queue_id, block_number, weight_meter) {
+                match Self::execute_ready_swap_call_item(queue_id, running_block, weight_meter) {
                     SwapExecutionOutcome::Completed => {
                         // A terminal item (or a stale order ID) is omitted from the rebuild.
                         scanned += 1;
@@ -10562,7 +10013,7 @@ pub mod pallet {
 
         pub(crate) fn execute_ready_swap_call_item(
             queue_id: u32,
-            block_number: u32,
+            running_block: u32,
             weight_meter: &mut WeightMeter,
         ) -> SwapExecutionOutcome {
             weight_meter.consume(T::DbWeight::get().reads(1));
@@ -10571,7 +10022,7 @@ pub mod pallet {
                 return SwapExecutionOutcome::Completed;
             };
 
-            let blocks_passed = block_number.saturating_sub(item.queued_at_block);
+            let blocks_passed = running_block.saturating_sub(item.queued_at_running_block);
             if blocks_passed < item.execute_after_blocks {
                 return SwapExecutionOutcome::NotReady;
             }
@@ -10585,7 +10036,7 @@ pub mod pallet {
             };
 
             let completed =
-                match Self::execute_swap_call_internal(&item.call, block_number, weight_meter) {
+                match Self::execute_swap_call_internal(&item.call, running_block, weight_meter) {
                     Ok(completed) => completed,
                     Err(outcome) => return outcome,
                 };
@@ -10618,10 +10069,10 @@ pub mod pallet {
 
         pub(crate) fn execute_swap_call_internal(
             queued_call: &QueuedSwapCall<T::AccountId>,
-            block_number: u32,
+            running_block: u32,
             weight_meter: &mut WeightMeter,
         ) -> Result<CompletedSwapOutcome, SwapExecutionOutcome> {
-            if block_number > queued_call.get_execute_before_block() {
+            if running_block > queued_call.get_execute_before_running_block() {
                 return Self::refund_queued_swap(
                     queued_call.get_queue_account(),
                     queued_call.get_queue_balance(),
@@ -10636,7 +10087,7 @@ pub mod pallet {
                     to_subnet_id,
                     balance,
                     min_shares_out,
-                    execute_before_block: _,
+                    execute_before_running_block: _,
                 } => {
                     if !SubnetsData::<T>::contains_key(to_subnet_id) {
                         return Self::refund_queued_swap(
@@ -10699,7 +10150,7 @@ pub mod pallet {
                     to_validator_id,
                     balance,
                     min_shares_out,
-                    execute_before_block: _,
+                    execute_before_running_block: _,
                 } => {
                     if !ValidatorsData::<T>::contains_key(to_validator_id) {
                         return Self::refund_queued_swap(
@@ -10790,319 +10241,6 @@ pub mod pallet {
             QueuedSwapRefundBalance::<T>::insert(account_id, account_refund);
             TotalQueuedSwapRefundBalance::<T>::put(total_refunds);
             Ok(CompletedSwapOutcome::Refunded { balance, reason })
-        }
-    }
-
-    #[pallet::genesis_config]
-    #[derive(frame_support::DefaultNoBound)]
-    pub struct GenesisConfig<T: Config> {
-        pub subnet_name: Vec<u8>,
-        pub subnet_nodes: Vec<(T::AccountId, PeerId)>,
-    }
-
-    #[pallet::genesis_build]
-    impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
-        fn build(&self) {
-            // [TESTING: LOCAL]
-            // MinSubnetRegistrationEpochs::<T>::set(0);
-            // OverwatchEpochLengthMultiplier::<T>::set(2);
-
-            // // [TESTING: BENCHMARKING && EVM TESTS]
-            // // Enable subnets to register right when conditions are met
-            // MinSubnetRegistrationEpochs::<T>::set(0);
-            // // Enable testing overwatch nodes on each epoch
-            // OverwatchEpochLengthMultiplier::<T>::set(1);
-            // DelegateStakeCooldownEpochs::<T>::set(0);
-            // NodeDelegateStakeCooldownEpochs::<T>::put(0);
-            // StakeCooldownEpochs::<T>::put(0);
-            // MinActiveNodeStakeEpochs::<T>::put(0);
-            // SubnetDelegateStakeRewardsUpdatePeriod::<T>::put(0);
-            // NodeRewardRateUpdatePeriod::<T>::put(0);
-            // MinSubnetDelegateStakeFactor::<T>::put(0);
-            // SubnetPauseCooldownEpochs::<T>::put(1);
-
-            // // [TESTING: EVM TESTS]
-            // // Enable subnets to register right when conditions are met
-            // MinSubnetRegistrationEpochs::<T>::set(0);
-            // OverwatchEpochLengthMultiplier::<T>::set(1);
-            // DelegateStakeCooldownEpochs::<T>::set(0);
-            // NodeDelegateStakeCooldownEpochs::<T>::put(0);
-            // StakeCooldownEpochs::<T>::put(0);
-            // MinActiveNodeStakeEpochs::<T>::put(0);
-            // SubnetDelegateStakeRewardsUpdatePeriod::<T>::put(0);
-            // NodeRewardRateUpdatePeriod::<T>::put(0);
-            // MinSubnetDelegateStakeFactor::<T>::put(0);
-            // SubnetPauseCooldownEpochs::<T>::put(1);
-
-            // [TESTING: TESTNET HOSKINSON]
-            // Enable subnets to register right when conditions are met
-            // MinSubnetRegistrationEpochs::<T>::set(0);
-            // OverwatchEpochLengthMultiplier::<T>::set(1);
-            // DelegateStakeCooldownEpochs::<T>::set(1);
-            // NodeDelegateStakeCooldownEpochs::<T>::put(1);
-            // StakeCooldownEpochs::<T>::put(1);
-            // MinActiveNodeStakeEpochs::<T>::put(1);
-            // SubnetDelegateStakeRewardsUpdatePeriod::<T>::put(0);
-            // NodeRewardRateUpdatePeriod::<T>::put(0);
-            // MinSubnetDelegateStakeFactor::<T>::put(0);
-            // SubnetPauseCooldownEpochs::<T>::put(1);
-
-            // use fp_account::AccountId20;
-            // use sp_core::H160;
-            // use sp_core::U256;
-
-            // if self.subnet_name.last().is_none() {
-            //     return;
-            // }
-
-            // let subnet_id = 1;
-            // let friendly_uid = 1;
-
-            // SubnetIdFriendlyUid::<T>::insert(subnet_id, friendly_uid);
-            // FriendlyUidSubnetId::<T>::insert(friendly_uid, subnet_id);
-
-            // let subnet_data = SubnetData {
-            //     id: subnet_id,
-            //     friendly_id: subnet_id,
-            //     name: self.subnet_name.clone(),
-            //     repo: Vec::new(),
-            //     description: Vec::new(),
-            //     misc: Vec::new(),
-            //     state: SubnetState::Active,
-            //     start_epoch: 0,
-            // };
-
-            // SubnetRegistrationEpoch::<T>::insert(subnet_id, 1);
-            // // Store unique name
-            // SubnetName::<T>::insert(self.subnet_name.clone(), subnet_id);
-            // // Store repo
-            // SubnetRepo::<T>::insert(self.subnet_name.clone(), subnet_id);
-            // // Store subnet data
-            // SubnetsData::<T>::insert(subnet_id, subnet_data.clone());
-            // // Increase total subnets count
-            // TotalSubnetUids::<T>::mutate(|n: &mut u32| *n += 1);
-
-            // // Add bootnodes
-            // let raw_bootnode = b"p2p/127.0.0.1/33130".to_vec();
-            // // Try converting to a bounded vec (panics if too long)
-            // let bounded: NetworkBytes<T> = raw_bootnode
-            //     .try_into()
-            //     .expect("bootnode string fits in bounded vec");
-
-            // let bootnodes = BTreeMap::from([(&self.subnet_nodes[0].1, bounded)]);
-
-            // SubnetBootnodes::<T>::insert(subnet_id, bootnodes);
-
-            // // Increase delegate stake to allow activation of subnet model
-            // let min_stake_balance = MinSubnetMinStake::<T>::get();
-            // // --- Get minimum subnet stake balance
-            // let min_subnet_stake_balance = min_stake_balance;
-
-            // let alith = &self.subnet_nodes.iter().next();
-
-            // let alith_balance = T::Currency::free_balance(&alith.unwrap().0);
-
-            // let min_subnet_delegate_stake_balance: u128 = result.try_into().unwrap_or(u128::MAX);
-
-            // // --- Mitigate inflation attack
-            // TotalSubnetDelegateStakeShares::<T>::mutate(subnet_id, |mut n| {
-            //     n.saturating_accrue(1000)
-            // });
-
-            // // =================
-            // // convert_to_shares
-            // // =================
-            // let total_subnet_delegated_stake_balance =
-            //     TotalSubnetDelegateStakeBalance::<T>::get(subnet_id);
-
-            // let balance = U256::from(min_subnet_delegate_stake_balance);
-            // let total_shares = U256::from(0) + U256::from(10_u128.pow(1));
-            // let total_balance = U256::from(total_subnet_delegated_stake_balance) + U256::from(1);
-
-            // let shares = balance * total_shares / total_balance;
-            // let shares: u128 = shares.try_into().unwrap_or(u128::MAX);
-
-            // // =====================================
-            // // increase_account_delegate_stake
-            // // =====================================
-            // // -- increase total subnet delegate stake balance
-            // TotalSubnetDelegateStakeBalance::<T>::mutate(subnet_id, |mut n| {
-            //     n.saturating_accrue(min_subnet_delegate_stake_balance)
-            // });
-            // // -- increase total subnet delegate stake shares
-            // TotalSubnetDelegateStakeShares::<T>::mutate(subnet_id, |mut n| {
-            //     n.saturating_accrue(shares)
-            // });
-            // TotalDelegateStake::<T>::set(min_subnet_delegate_stake_balance);
-
-            // // Store subnet data
-            // SubnetsData::<T>::insert(subnet_id, &subnet_data);
-
-            // // Store owner
-            // SubnetOwner::<T>::insert(subnet_id, &alith.unwrap().0);
-
-            // // Store the stake balance range
-            // SubnetMinStakeBalance::<T>::insert(subnet_id, 0);
-            // SubnetMaxStakeBalance::<T>::insert(subnet_id, 1000000000000000000000); // 1,000
-
-            // // Add delegate state ratio
-            // SubnetDelegateStakeRewardsPercentage::<T>::insert(subnet_id, 100000000000000000);
-            // LastSubnetDelegateStakeRewardsUpdate::<T>::insert(subnet_id, 0);
-
-            // // Add classification epochs
-            // SubnetNodeQueueEpochs::<T>::insert(subnet_id, 0);
-            // IdleClassificationEpochs::<T>::insert(subnet_id, 0);
-            // IncludedClassificationEpochs::<T>::insert(subnet_id, 0);
-
-            // // Add queue variables
-            // ChurnLimit::<T>::insert(subnet_id, 0);
-
-            // // Store min nodes reputation
-            // MinSubnetNodeReputation::<T>::insert(subnet_id, 100000000000000000);
-
-            // // Store whitelisted coldkeys for registration period
-            // // NodeRegistrationInitialValidatorIds::<T>::insert(
-            // // 	subnet_id,
-            // // 	BTreeSet::new()
-            // // );
-
-            // MaxRegisteredNodes::<T>::insert(subnet_id, 256);
-            // LastSubnetRegistrationBlock::<T>::set(0);
-            // SubnetRegistrationEpoch::<T>::insert(subnet_id, 0);
-
-            // //
-            // //
-            // //
-            // // --- Initialize subnet nodes
-            // // Only initialize to test using subnet nodes
-            // // If testing using subnet nodes in a subnet, comment out the ``for`` loop
-            // //
-            // //
-            // //
-
-            // let mut stake_amount: u128 = MinSubnetMinStake::<T>::get();
-
-            // let mut count = 0;
-            // for (account_id, peer_id) in &self.subnet_nodes {
-            //     // Redundant
-            //     // Unique subnet_id -> PeerId
-            //     // Ensure peer ID doesn't already exist within subnet regardless of account_id
-            //     let peer_exists: bool =
-            //         match PeerIdSubnetNodeId::<T>::try_get(subnet_id, peer_id.clone()) {
-            //             Ok(_) => true,
-            //             Err(()) => false,
-            //         };
-
-            //     if peer_exists {
-            //         continue;
-            //     }
-
-            //     // ====================
-            //     // Initiate stake logic
-            //     // ====================
-            //     // T::Currency::withdraw(
-            //     // 	&account_id,
-            //     // 	stake_amount,
-            //     // 	WithdrawReasons::except(WithdrawReasons::TIP),
-            //     // 	ExistenceRequirement::KeepAlive,
-            //     // );
-
-            //     // -- increase account subnet staking balance
-            //     NodeSubnetStake::<T>::insert(
-            //         account_id,
-            //         subnet_id,
-            //         NodeSubnetStake::<T>::get(account_id, subnet_id)
-            //             .saturating_add(stake_amount),
-            //     );
-
-            //     // -- increase total subnet stake
-            //     TotalSubnetStake::<T>::mutate(subnet_id, |mut n| *n += stake_amount);
-
-            //     // -- increase total stake overall
-            //     TotalStake::<T>::mutate(|mut n| *n += stake_amount);
-
-            //     // To ensure the AccountId that owns the PeerId, they must sign the PeerId for others to verify
-            //     // This ensures others cannot claim to own a PeerId they are not the owner of
-            //     // Self::validate_signature(&Encode::encode(&peer_id), &signature, &signer)?;
-
-            //     // ========================
-            //     // Insert peer into storage
-            //     // ========================
-            //     let classification = SubnetNodeClassification {
-            //         node_class: SubnetNodeClass::Validator,
-            //         start_epoch: 0,
-            //     };
-
-            //     let bounded_peer_id: NetworkBytes<T> =
-            //         BoundedVec::try_from(peer_id.clone().0).expect("Vec is within bounds");
-
-            //     TotalSubnetNodeUids::<T>::mutate(subnet_id, |n: &mut u32| *n += 1);
-            //     let current_uid = TotalSubnetNodeUids::<T>::get(subnet_id);
-
-            //     // Insert Subnet Node ID -> hotkey
-            //     SubnetNodeIdHotkey::<T>::insert(subnet_id, current_uid, account_id.clone());
-
-            //     let subnet_node: SubnetNode = SubnetNode {
-            //         id: current_uid,
-            //         hotkey: account_id.clone(),
-            //         peer_id: peer_id.clone(),
-            //         bootnode_peer_id: peer_id.clone(),
-            //         client_peer_id: peer_id.clone(),
-            //         bootnode: Some(BoundedVec::new()),
-            //         classification: classification,
-            //         delegate_reward_rate: 0,
-            //         last_delegate_reward_rate_update: 0,
-            //         unique: Some(bounded_peer_id),
-            //         non_unique: Some(BoundedVec::new()),
-            //         delegate_account: None,
-            //     };
-
-            //     ValidatorSubnetNodes::<T>::mutate(validator_id, |node_map| {
-            //         node_map
-            //             .entry(subnet_id)
-            //             .or_insert_with(BTreeSet::new)
-            //             .insert(current_uid);
-            //     });
-
-            //     // Insert SubnetNodesData
-            //     SubnetNodesData::<T>::insert(subnet_id, current_uid, subnet_node);
-
-            //     // Insert subnet peer account to keep peer_ids unique within subnets
-            //     PeerIdSubnetNodeId::<T>::insert(subnet_id, peer_id.clone(), current_uid);
-
-            //     // Increase total subnet nodes
-            //     TotalSubnetNodes::<T>::mutate(subnet_id, |n: &mut u32| *n += 1);
-            //     TotalNodes::<T>::mutate(|n: &mut u32| *n += 1);
-
-            //     // ===================================
-            //     // Give delegate stake balance to each user
-            //     // ===================================
-            //     let delegate_stake_amount = 1000;
-
-            //     // -- increase account subnet staking shares balance
-            //     AccountSubnetDelegateStakeShares::<T>::mutate(
-            //         account_id.clone(),
-            //         subnet_id,
-            //         |mut n| n.saturating_accrue(delegate_stake_amount),
-            //     );
-
-            //     // -- increase total subnet delegate stake balance
-            //     TotalSubnetDelegateStakeBalance::<T>::mutate(subnet_id, |mut n| {
-            //         n.saturating_accrue(delegate_stake_amount)
-            //     });
-
-            //     // -- increase total subnet delegate stake shares
-            //     TotalSubnetDelegateStakeShares::<T>::mutate(subnet_id, |mut n| {
-            //         n.saturating_accrue(delegate_stake_amount)
-            //     });
-
-            //     TotalDelegateStake::<T>::mutate(|mut n| n.saturating_accrue(delegate_stake_amount));
-
-            //     let current_count = NodeRegistrationsThisEpoch::<T>::get(subnet_id);
-            //     NodeRegistrationsThisEpoch::<T>::insert(subnet_id, current_count.saturating_add(1));
-
-            //     count += 1;
-            // }
         }
     }
 }

@@ -41,21 +41,6 @@ impl<T: Config> Pallet<T> {
         Ok(free_slot)
     }
 
-    pub fn assign_subnet_slot(subnet_id: u32) -> Result<u32, DispatchError> {
-        // A second assignment would overwrite the forward lookup while leaving the old reverse
-        // lookup and occupied-slot marker behind. Reject it before selecting another free slot so
-        // the three slot indexes remain a bijection.
-        ensure!(
-            !SubnetSlot::<T>::contains_key(subnet_id),
-            Error::<T>::SubnetSlotAlreadyAssigned
-        );
-
-        let free_slot = Self::get_available_subnet_slot()?;
-        Self::insert_subnet_slot_assignment(subnet_id, free_slot);
-
-        Ok(free_slot)
-    }
-
     pub(crate) fn insert_subnet_slot_assignment(subnet_id: u32, free_slot: u32) {
         let mut assigned_slots = AssignedSlots::<T>::get();
 
@@ -83,14 +68,6 @@ impl<T: Config> Pallet<T> {
 
     pub fn get_target_subnet_nodes(min_subnet_nodes: u32) -> u32 {
         min_subnet_nodes
-    }
-
-    pub fn get_total_subnets() -> u32 {
-        SubnetsData::<T>::iter()
-            .collect::<Vec<_>>()
-            .len()
-            .try_into()
-            .unwrap_or(0)
     }
 
     // Check if the subnet state is registered, and if it's in the registration period
@@ -129,11 +106,13 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    pub(crate) fn ensure_subnet_exists(subnet_id: u32) -> DispatchResult {
+        ensure!(Self::subnet_exists(subnet_id), Error::<T>::InvalidSubnetId);
+        Ok(())
+    }
+
     pub fn subnet_exists(subnet_id: u32) -> bool {
-        match SubnetsData::<T>::try_get(subnet_id) {
-            Ok(_) => true,
-            Err(()) => false,
-        }
+        SubnetsData::<T>::contains_key(subnet_id)
     }
 
     pub fn is_subnet_registered(subnet_id: u32) -> Option<bool> {
@@ -162,13 +141,6 @@ impl<T: Config> Pallet<T> {
             && subnet
                 .consensus_eligible_from_subnet_epoch
                 .is_some_and(|eligible_from_epoch| eligible_from_epoch <= subnet_epoch)
-    }
-
-    pub fn is_subnet_paused(subnet_id: u32) -> Option<bool> {
-        match SubnetsData::<T>::try_get(subnet_id) {
-            Ok(subnet) => Some(subnet.state == SubnetState::Paused),
-            Err(()) => None,
-        }
     }
 
     pub fn is_subnet_owner(account_id: &T::AccountId, subnet_id: u32) -> Option<bool> {
@@ -273,7 +245,7 @@ impl<T: Config> Pallet<T> {
                 let addr: &[u8] = &multiaddr.clone();
 
                 ensure!(
-                    multiaddr::Multiaddr::verify(addr).is_ok(),
+                    multiaddr::verify(addr).is_ok(),
                     Error::<T>::InvalidMultiaddr
                 );
 
@@ -386,13 +358,12 @@ impl<T: Config> Pallet<T> {
         }
 
         // In registration, this equals total electable nodes
-        if TotalActiveSubnetNodes::<T>::get(subnet_id) < MinSubnetNodes::<T>::get() {
+        if TotalAdmittedSubnetNodes::<T>::get(subnet_id) < MinSubnetNodes::<T>::get() {
             return (false, Some(SubnetRemovalReason::MinSubnetNodes));
         }
 
         let subnet_delegate_stake_balance = TotalSubnetDelegateStakeBalance::<T>::get(subnet_id);
-        let min_subnet_delegate_stake_balance =
-            Self::get_min_subnet_delegate_stake_balance(subnet_id);
+        let min_subnet_delegate_stake_balance = MinSubnetDelegateStakeBalance::<T>::get();
 
         if subnet_delegate_stake_balance < min_subnet_delegate_stake_balance {
             return (false, Some(SubnetRemovalReason::MinSubnetDelegateStake));

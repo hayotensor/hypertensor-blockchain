@@ -204,9 +204,10 @@ pub enum SubnetState {
     #[default]
     Registered,
     Active,
-    Paused,
 }
 
+/// Ordered subnet-node lifecycle, distinct from the subnet's own registration state.
+/// SCALE and contract codes are Queued = 0, Probation = 1, and Active = 2.
 #[derive(
     Default,
     Copy,
@@ -225,10 +226,9 @@ pub enum SubnetState {
 #[serde(rename_all = "camelCase")]
 pub enum SubnetNodeClass {
     #[default]
-    Registered,
-    Idle,
-    Included,
-    Validator,
+    Queued = 0,
+    Probation = 1,
+    Active = 2,
 }
 
 mod decimal_u128 {
@@ -303,15 +303,6 @@ pub struct SubnetReputationFactors {
 }
 
 #[derive(
-    Default, Copy, Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo, Serialize, Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingSubnetReputationFactors {
-    pub effective_subnet_epoch: u32,
-    pub factors: SubnetReputationFactors,
-}
-
-#[derive(
     Default, Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo, Serialize, Deserialize,
 )]
 #[serde(rename_all = "camelCase")]
@@ -334,32 +325,21 @@ pub struct SubnetInfo<AccountId> {
     pub consensus_mechanism: ConsensusMechanism,
     pub state: SubnetState,
     pub consensus_eligible_from_subnet_epoch: Option<u32>,
-    pub pause_started_global_epoch: Option<u32>,
-    pub pause_started_subnet_epoch: Option<u32>,
     pub churn_limit: u32,
     pub churn_limit_multiplier: u32,
     pub min_stake: RpcU128,
     pub max_stake: RpcU128,
     pub queue_immunity_epochs: u32,
-    pub pending_queue_immunity_epochs: Option<PendingValueUpdate<u32, AccountId>>,
     pub target_node_registrations_per_epoch: u32,
     pub node_registrations_this_epoch: u32,
     pub subnet_node_queue_epochs: u32,
     pub pending_subnet_node_queue_epochs: Option<PendingValueUpdate<u32, AccountId>>,
-    pub idle_classification_epochs: u32,
-    pub pending_idle_classification_epochs: Option<PendingValueUpdate<u32, AccountId>>,
-    pub included_classification_epochs: u32,
-    pub pending_included_classification_epochs: Option<PendingValueUpdate<u32, AccountId>>,
+    pub probation_rounds: u32,
     pub delegate_stake_percentage: RpcU128,
-    pub pending_delegate_stake_percentage: Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub last_delegate_stake_rewards_update: u32,
     pub consensus_validator_node_count_decay: RpcU128,
-    pub pending_consensus_validator_node_count_decay:
-        Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub last_consensus_validator_node_count_decay_update: Option<u32>,
     pub consensus_validator_stake_weight_power: RpcU128,
-    pub pending_consensus_validator_stake_weight_power:
-        Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub last_consensus_validator_stake_weight_power_update: Option<u32>,
     pub node_burn_rate_alpha: RpcU128,
     pub current_node_burn_rate: RpcU128,
@@ -369,17 +349,13 @@ pub struct SubnetInfo<AccountId> {
     pub registration_epoch: Option<u32>,
     pub slot_index: Option<u32>,
     pub subnet_node_min_weight_decrease_reputation_threshold: RpcU128,
-    pub pending_subnet_node_min_weight_decrease_reputation_threshold:
-        Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub reputation: RpcU128,
     pub min_subnet_node_reputation: RpcU128,
-    pub pending_min_subnet_node_reputation: Option<PendingValueUpdate<RpcU128, AccountId>>,
     pub reputation_factors: SubnetReputationFactors,
-    pub pending_reputation_factors: Option<PendingSubnetReputationFactors>,
     pub bootnode_access: Vec<AccountId>,
     pub bootnodes: Vec<BootnodeInfo>,
     pub total_nodes: u32,
-    pub total_active_nodes: u32,
+    pub total_admitted_nodes: u32,
     pub total_electable_nodes: u32,
     pub current_min_delegate_stake: RpcU128,
     pub total_subnet_stake: RpcU128,
@@ -393,7 +369,7 @@ pub struct SubnetInfo<AccountId> {
 #[serde(rename_all = "camelCase")]
 pub struct SubnetBootnodes {
     pub official: Vec<BootnodeInfo>,
-    pub active_nodes: Vec<BootnodeInfo>,
+    pub admitted_nodes: Vec<BootnodeInfo>,
 }
 
 #[derive(
@@ -411,6 +387,8 @@ pub struct PeerInfo {
 #[serde(rename_all = "camelCase")]
 pub struct SubnetNodeClassification {
     pub node_class: SubnetNodeClass,
+    /// Queued: first logical queue epoch, excluding global paused blocks.
+    /// Probation/Active: first ordinary subnet-local epoch for this classification.
     pub start_epoch: u32,
 }
 
@@ -431,8 +409,8 @@ pub struct SubnetNodeInfo<AccountId> {
     pub stake_balance: RpcU128,
     pub subnet_node_reputation: Option<RpcU128>,
     pub node_slot_index: Option<u32>,
-    pub consecutive_idle_epochs: u32,
-    pub consecutive_included_epochs: u32,
+    /// Qualifying inclusions toward promotion; zero for Queued and Active nodes.
+    pub probation_progress: u32,
 }
 
 // Validator and stake wire types.
@@ -484,7 +462,6 @@ pub struct ValidatorInfo<AccountId> {
     pub identity: Option<IdentityInfo>,
     pub delegate_pool_shares: RpcU128,
     pub delegate_pool_balance: RpcU128,
-    pub delegate_pool_slash_lock_until: u32,
     pub last_node_allocation_update: Option<u32>,
 }
 
@@ -553,16 +530,6 @@ pub struct EffectiveOverwatchSubnetWeight {
     Default, Copy, Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo, Serialize, Deserialize,
 )]
 #[serde(rename_all = "camelCase")]
-pub enum ConsensusElectionSource {
-    #[default]
-    Regular,
-    Emergency,
-}
-
-#[derive(
-    Default, Copy, Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo, Serialize, Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
 pub enum ConsensusRoundStatus {
     #[default]
     Elected,
@@ -584,9 +551,7 @@ pub struct ConsensusPolicyInfo {
     pub attestor_min_reward_factor: RpcU128,
     pub base_slash_percentage: RpcU128,
     pub max_slash_amount: RpcU128,
-    pub validator_delegate_stake_slash_threshold: RpcU128,
-    pub base_validator_delegate_stake_slash_percentage: RpcU128,
-    pub max_validator_delegate_stake_slash_amount: RpcU128,
+    pub strong_rejection_threshold: RpcU128,
     pub validator_absent_subnet_reputation_factor: RpcU128,
     pub in_consensus_subnet_reputation_factor: RpcU128,
     pub not_in_consensus_subnet_reputation_factor: RpcU128,
@@ -597,21 +562,9 @@ pub struct ConsensusPolicyInfo {
     pub subnet_delegate_stake_rewards_percentage: RpcU128,
     pub consensus_validator_node_count_decay: RpcU128,
     pub consensus_validator_stake_weight_power: RpcU128,
-    pub idle_classification_epochs: u32,
-    pub included_classification_epochs: u32,
+    pub probation_rounds: u32,
     pub queue_immunity_epochs: u32,
     pub reputation_factors: SubnetReputationFactors,
-}
-
-#[derive(
-    Default, Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo, Serialize, Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct EmergencyConsensusInfo {
-    pub subnet_node_ids: Vec<u32>,
-    pub reputation_factors: SubnetReputationFactors,
-    pub min_subnet_node_reputation: RpcU128,
-    pub min_weight_decrease_reputation_threshold: RpcU128,
 }
 
 #[derive(
@@ -663,12 +616,11 @@ pub struct ConsensusProposalInfo {
     pub validator_epoch_progress: RpcU128,
     pub validator_reward_factor: RpcU128,
     pub eligible_attestors: Vec<ConsensusAttestorInfo>,
-    pub active_subnet_node_ids: Vec<u32>,
+    pub admitted_subnet_node_ids: Vec<u32>,
     pub prioritize_queue_node_id: Option<u32>,
     pub remove_queue_node_id: Option<u32>,
     pub scores: Vec<ConsensusNodeScore>,
     pub args: Option<RpcBytes>,
-    pub emergency: Option<EmergencyConsensusInfo>,
 }
 
 /// Historical election and proposal snapshots. It never fetches mutable current node data, so a
@@ -681,10 +633,8 @@ pub struct ConsensusRoundInfo {
     pub subnet_id: u32,
     pub subnet_epoch: u32,
     pub status: ConsensusRoundStatus,
-    pub election_source: ConsensusElectionSource,
     pub elected_subnet_node_id: u32,
     pub elected_validator_id: u32,
-    pub validator_delegate_balance_at_election: RpcU128,
     pub election_candidates: Vec<ConsensusCandidateInfo>,
     pub policy: ConsensusPolicyInfo,
     pub proposal: Option<ConsensusProposalInfo>,
@@ -716,8 +666,6 @@ pub struct SubnetEpochStatus {
     pub within_proposal_attestation_window: bool,
     pub elected_validator_subnet_node_id: Option<u32>,
     pub proposal_submitted: bool,
-    pub validator_set_source: ConsensusElectionSource,
-    pub pending_emergency_set: bool,
 }
 
 // Convenient concrete page aliases used by the runtime API trait and RPC surface.
@@ -733,6 +681,72 @@ pub type OverwatchNodesPage<AccountId> = Page<OverwatchNodeInfo<AccountId>, u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_classifications_have_exact_json_names_and_scale_codes() {
+        let scale_info::TypeDef::Variant(metadata) = SubnetNodeClass::type_info().type_def else {
+            panic!("node classification must be an enum");
+        };
+        assert_eq!(
+            metadata
+                .variants
+                .iter()
+                .map(|variant| (variant.name, variant.index))
+                .collect::<Vec<_>>(),
+            vec![("Queued", 0), ("Probation", 1), ("Active", 2)]
+        );
+        for (class, name, code) in [
+            (SubnetNodeClass::Queued, "queued", 0u8),
+            (SubnetNodeClass::Probation, "probation", 1),
+            (SubnetNodeClass::Active, "active", 2),
+        ] {
+            assert_eq!(class.encode(), vec![code]);
+            assert_eq!(SubnetNodeClass::decode(&mut &[code][..]).unwrap(), class);
+            assert_eq!(serde_json::to_value(class).unwrap(), name);
+            assert_eq!(
+                serde_json::from_value::<SubnetNodeClass>(name.into()).unwrap(),
+                class
+            );
+        }
+        assert!(SubnetNodeClass::decode(&mut &[3u8][..]).is_err());
+        for removed in ["registered", "idle", "included", "validator"] {
+            assert!(serde_json::from_value::<SubnetNodeClass>(removed.into()).is_err());
+        }
+    }
+
+    #[test]
+    fn node_information_exposes_probation_progress_without_removed_counters() {
+        let node = serde_json::to_value(SubnetNodeInfo::<u64> {
+            subnet_id: 1,
+            subnet_node_id: 2,
+            validator_id: 3,
+            coldkey: 4,
+            hotkey: 5,
+            peer_info: None,
+            bootnode_peer_info: None,
+            client_peer_info: None,
+            classification: SubnetNodeClassification {
+                node_class: SubnetNodeClass::Probation,
+                start_epoch: 7,
+            },
+            unique: None,
+            non_unique: None,
+            stake_balance: RpcU128(0),
+            subnet_node_reputation: None,
+            node_slot_index: None,
+            probation_progress: 1,
+        })
+        .unwrap();
+        assert_eq!(node["classification"]["nodeClass"], "probation");
+        assert_eq!(node["classification"]["startEpoch"], 7);
+        assert_eq!(node["probationProgress"], 1);
+        assert!(node.get("consecutiveIdleEpochs").is_none());
+        assert!(node.get("consecutiveIncludedEpochs").is_none());
+        assert_json_keys(&SubnetBootnodes::default(), &["official", "admittedNodes"]);
+        let proposal = serde_json::to_value(ConsensusProposalInfo::default()).unwrap();
+        assert!(proposal.get("admittedSubnetNodeIds").is_some());
+        assert!(proposal.get("activeSubnetNodeIds").is_none());
+    }
 
     fn assert_json_keys<T: serde::Serialize>(value: &T, expected_keys: &[&str]) {
         let value = serde_json::to_value(value).expect("serializes");
@@ -845,7 +859,6 @@ mod tests {
                 identity: None,
                 delegate_pool_shares: RpcU128(6),
                 delegate_pool_balance: RpcU128(7),
-                delegate_pool_slash_lock_until: 8,
                 last_node_allocation_update: None,
             },
             &[
@@ -858,7 +871,6 @@ mod tests {
                 "identity",
                 "delegatePoolShares",
                 "delegatePoolBalance",
-                "delegatePoolSlashLockUntil",
                 "lastNodeAllocationUpdate",
             ],
         );
@@ -895,9 +907,7 @@ mod tests {
                 "attestorMinRewardFactor",
                 "baseSlashPercentage",
                 "maxSlashAmount",
-                "validatorDelegateStakeSlashThreshold",
-                "baseValidatorDelegateStakeSlashPercentage",
-                "maxValidatorDelegateStakeSlashAmount",
+                "strongRejectionThreshold",
                 "validatorAbsentSubnetReputationFactor",
                 "inConsensusSubnetReputationFactor",
                 "notInConsensusSubnetReputationFactor",
@@ -908,8 +918,7 @@ mod tests {
                 "subnetDelegateStakeRewardsPercentage",
                 "consensusValidatorNodeCountDecay",
                 "consensusValidatorStakeWeightPower",
-                "idleClassificationEpochs",
-                "includedClassificationEpochs",
+                "probationRounds",
                 "queueImmunityEpochs",
                 "reputationFactors",
             ],

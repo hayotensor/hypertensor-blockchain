@@ -51,7 +51,7 @@ impl<T: Config> Pallet<T> {
 
         ensure!(
             SubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id)
-                || RegisteredSubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id),
+                || QueuedSubnetNodesData::<T>::contains_key(subnet_id, subnet_node_id),
             Error::<T>::InvalidSubnetNodeId
         );
 
@@ -107,12 +107,12 @@ impl<T: Config> Pallet<T> {
         // Set last block for rate limiting
         Self::set_last_tx_block(&coldkey, block);
 
-        // Self::deposit_event(Event::StakeAdded(
-        //     subnet_id,
-        //     coldkey,
-        //     hotkey,
-        //     stake_to_be_added,
-        // ));
+        Self::deposit_event(Event::StakeAdded {
+            subnet_id,
+            subnet_node_id,
+            coldkey,
+            amount: stake_to_be_added,
+        });
 
         Ok(())
     }
@@ -129,8 +129,10 @@ impl<T: Config> Pallet<T> {
 
         Self::ensure_node_stake_owner(&coldkey, subnet_id, subnet_node_id)?;
 
-        // Check if node is currently active
-        let is_subnet_node = SubnetNodeReputation::<T>::contains_key(subnet_id, subnet_node_id);
+        // Residual reputation can outlive whole-subnet removal. Only live membership imposes
+        // a minimum; persistent ownership, principal and pending slash locks survive removal.
+        let is_subnet_node = Self::subnet_exists(subnet_id)
+            && SubnetNodeReputation::<T>::contains_key(subnet_id, subnet_node_id);
 
         let node_stake_balance: u128 = NodeSubnetStake::<T>::get(subnet_node_id, subnet_id);
 
@@ -143,6 +145,12 @@ impl<T: Config> Pallet<T> {
             Error::<T>::NotEnoughStakeToWithdraw
         );
 
+        ensure!(
+            node_stake_balance - stake_to_be_removed
+                >= Self::pending_node_slash_locked_amount(subnet_id, subnet_node_id),
+            Error::<T>::NodeStakeReservedForPendingSlash
+        );
+
         // if user is still a subnet node they must keep the required minimum balance
         if is_subnet_node {
             let remaining_node_stake = node_stake_balance
@@ -153,14 +161,6 @@ impl<T: Config> Pallet<T> {
                 Error::<T>::MinStakeNotReached
             );
         }
-
-        // Election commits this position's direct principal to the round. Keep that principal
-        // collectible until settlement; physical node removal is harmless because ownership and
-        // stake accounting intentionally survive it, but an unstake would otherwise evade slash.
-        ensure!(
-            !Self::is_node_stake_slash_locked(subnet_id, subnet_node_id),
-            Error::<T>::ElectedValidatorCannotUnstake
-        );
 
         // --- Ensure that we can convert this u128 to a balance.
         match Self::u128_to_balance(stake_to_be_removed) {
@@ -193,12 +193,12 @@ impl<T: Config> Pallet<T> {
         // Set last block for rate limiting
         Self::set_last_tx_block(&coldkey, block);
 
-        // Self::deposit_event(Event::StakeRemoved(
-        //     subnet_id,
-        //     coldkey,
-        //     subnet_node_id,
-        //     stake_to_be_removed,
-        // ));
+        Self::deposit_event(Event::StakeRemoved {
+            subnet_id,
+            subnet_node_id,
+            coldkey,
+            amount: stake_to_be_removed,
+        });
 
         Ok(())
     }

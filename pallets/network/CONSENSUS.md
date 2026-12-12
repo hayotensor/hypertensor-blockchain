@@ -4,8 +4,8 @@ Consensus is the per-subnet process that turns an elected validator node's view 
 
 Consensus is not global block production. It is a subnet-level incentives and attestation system.
 Each consensus-live active subnet attempts an election on its own epoch schedule. When its
-effective candidate set is nonempty and internally consistent, one subnet node is elected to
-propose consensus data and the eligible validator-class subnet nodes can attest to that proposal.
+effective candidate set contains an attributable node, one subnet node is elected to
+propose consensus data and the eligible Active-class subnet nodes can attest to that proposal.
 
 Each subnet stores a `ConsensusMechanism` selector for future mechanism-specific routing. The only
 supported variant is currently `Attestation`, it is assigned automatically during registration,
@@ -14,7 +14,7 @@ and subnet owners cannot change it.
 At a high level, consensus answers four questions for each subnet epoch:
 
 - Which subnet nodes performed well enough to receive emissions?
-- Did enough validator-class nodes agree with the proposed scoring data?
+- Did enough Active-class nodes agree with the proposed scoring data?
 - Should queued nodes be prioritized or removed?
 - Should the proposer, attestors, subnet, or subnet nodes be rewarded or penalized?
 
@@ -24,12 +24,11 @@ At a high level, consensus answers four questions for each subnet epoch:
 
 Subnet nodes are the entities being scored and rewarded. A subnet node can move through several classifications:
 
-- `Registered`: the node is registered but not active in the subnet.
-- `Idle`: the node has activated from the registration queue but is not yet included in consensus scoring.
-- `Included`: the node can appear in consensus score data.
-- `Validator`: the node can be elected to propose consensus data and can attest to proposals.
+- `Queued`: the node awaits queue maturity and available subnet capacity; it cannot be scored, vote, or earn node rewards.
+- `Probation`: the node occupies subnet capacity and can be scored, but cannot propose, attest, or earn node-related rewards.
+- `Active`: the node can be scored, elected to propose, attest, and earn node-related rewards.
 
-Only validator-class nodes are election candidates and attestors. Included and validator-class nodes can be scored by consensus data. Idle nodes can graduate into Included through epoch progression.
+Only Active nodes are election candidates and attestors. Probation and Active nodes can be scored. The admitted population consists of both classifications; Queued nodes occupy the separate registration queue.
 
 ### Validators
 
@@ -39,7 +38,7 @@ The validator identity itself is not elected. A specific subnet node owned by th
 
 ### Subnet Owners
 
-Subnet owners configure subnet-level policy inside network bounds. For consensus, the most important owner controls are validator node-count decay, per-node validator stake-weight power, reputation factors, classification timing, queue settings, and emergency validator sets. The admin collective separately controls the network-wide validator-identity attestation percentage.
+Subnet owners configure subnet-level policy inside network bounds. For consensus, the most important owner controls are validator node-count decay, per-node validator stake-weight power, reputation factors, probation requirements, and queue settings. The admin collective separately controls the network-wide validator-identity attestation percentage.
 
 ### Delegators
 
@@ -49,78 +48,75 @@ Delegators can stake to validators. Validator delegate stake is the stake source
 
 Each subnet has an assigned slot inside the chain epoch. When the chain reaches that subnet's slot, the pallet processes that subnet's consensus step.
 
+The hook first reserves settlement, recovery, and election together. The runtime integrity
+check uses the same weight calculation at the supported maximum sizes. Election is reserved
+against the admitted population because settlement can promote Probation nodes before the
+new election. Once admitted, this mandatory work has no second weight gate between settlement
+and election.
+
 The normal flow at a subnet's slot is:
 
-1. If the exact previous round has an emission allocation, its proposal is prechecked; a missing
-   proposal follows the allocated-round absence penalty path.
+1. The immediately preceding subnet epoch is prechecked. Settlement in subnet epoch `S` uses
+   `FinalSubnetEmissionWeights[S]` for round `S - 1`; the lookup never uses the current global
+   epoch. A missing allocation is zero; a missing proposal receives the normal absence outcome.
 2. For a present proposal, attestation ratios are calculated from its stored snapshots.
-3. Rewards or penalties are applied to that allocated round when its precheck yields settlement
-   data.
-4. If the subnet is active and consensus-live, it attempts to elect a validator-class node for the
-   new subnet epoch. An election is stored only when the effective candidate set is nonempty and
-   every candidate resolves to a validator identity.
-5. If the subnet is active, its registration queue is processed.
-6. If the subnet is active and block weight permits, its burn-rate state is updated.
+3. Valid rounds receive their rewards or penalties. Unusable historical election, voting, or
+   proposal evidence cancels the round without inventing a consensus decision or penalty.
+4. If the subnet is active and consensus-live, it elects an attributable Active-class node for
+   the new subnet epoch. Quarantined nodes and nodes missing their validator identity mapping
+   are excluded without blocking the remaining candidates.
+5. Remaining block weight funds pending node cleanup and consensus-history pruning. Pruning
+   visits at most four epochs per slot, including empty epochs, and reserves both database work
+   and proof space before deleting a round.
+6. If the subnet is active and block weight permits, its registration queue and burn-rate state
+   are updated. Queue admission preserves enough weight for the final queue write on every
+   iteration, so deferred work cannot invalidate the completed election.
 
 An elected node for the new subnet epoch is then responsible for submitting that epoch's consensus
 proposal.
 
 A successful step 4 stores the epoch-keyed elected node, candidate set, and round policy snapshots.
-Outcome-dependent subnet and node reputation updates occur only if that round receives an
-allocation and reaches settlement at the following subnet slot; a missing proposal follows step
-1, while a submitted proposal follows steps 2 and 3. Consequently, an allocated settlement in
-epoch `E` evaluates epoch `E - 1`.
+Outcome-dependent subnet and node reputation updates occur when that round reaches settlement;
+a missing proposal follows step 1, while a submitted proposal follows steps 2 and 3. Settlement
+in epoch `E` evaluates only epoch `E - 1`. Skipped older rounds are not retried, do not block
+elections, and expire with the bounded consensus history.
+
+Cancellation preserves the processed round's bounded allocation in the reward capacitor and
+emits `ConsensusRoundCancelled` exactly once. Per-round settlement status prevents duplicate
+rewards and penalties; it never gates a new election or subnet removal. A repeated call in the
+same slot does not settle a freshly elected round. The hook reserves weight for settlement,
+recovery, and election before optional maintenance.
+
+Voting-weight totals use wide intermediate arithmetic. If a raw total exceeds `u128`, the linear
+weights are proportionally scaled to fit, rounding down and storing their exact resulting sum.
+Representable raw weights remain unchanged. Missing balance-time history restarts with zero past
+credit instead of preventing reward settlement. Global pause, subnet lifecycle eligibility, and
+absence of eligible candidates remain intentional reasons not to elect.
 
 Consensus eligibility and reward eligibility are separate. An active, live subnet attempts an
 election at its slot even when it has no emission allocation; a valid effective candidate set can
 therefore produce an election independently of allocation. Emission weights for general epoch `G`
 only include subnets with an elected validator for subnet epoch `G - 1`, the exact epoch being
-settled. This lets a new or resumed subnet complete its first consensus round before it can affect
-reward normalization. Once that exact election exists it remains eligible for its following
-allocation and settlement if the owner pauses; pausing only prevents new elections and operational
-maintenance.
-
-Each subnet's epoch changes at its own assigned slot. If an owner unpauses while that subnet's
-phase-aware epoch is `E`, `consensus_eligible_from_subnet_epoch` is set to `E + 2`. The remainder of `E`
-is extra preparation time and all of `E + 1` is a complete local preparation epoch. Queue processing
-and burn-rate maintenance continue during preparation, but no validator is elected and no new
-consensus round begins. At the assigned slot starting `E + 2`, the subnet becomes consensus-live
-and attempts its first post-unpause election. If a valid effective candidate set produces an
-election, it can first receive an emission allocation at the following general epoch and is settled
-at the next assigned subnet slot.
+settled. This lets a newly activated subnet complete its first consensus round before it can affect
+reward normalization.
 
 General-epoch preliminary processing runs at slot zero, before subnet slots. Ordinary reputation,
 minimum-node, and stake checks skip an active subnet whose phase-aware local epoch has not reached
-`consensus_eligible_from_subnet_epoch`. The global boundary immediately before the first `E + 2` subnet slot therefore
-cannot penalize the preparing subnet; those checks resume at the following global boundary, after
-the subnet has reached its first live slot.
+`consensus_eligible_from_subnet_epoch`. These checks begin after the subnet reaches its first live slot.
 
-The minimum subnet delegation needed for activation and continued survival is shared across the
-consensus-live subnet cohort. A subnet enters that cohort only after it is Active and its phase-aware
-local epoch reaches `consensus_eligible_from_subnet_epoch`; Registered, Paused, and preparation-period
-subnets are excluded. The common requirement is:
+The minimum subnet delegation needed for activation and continued survival is
+`MinSubnetDelegateStakeBalance`. This is one governance-configured balance shared by all subnets,
+initially 100 tokens under the launch economics. The collective can update it through
+`set_min_subnet_delegate_stake_balance`. Other subnets' balances, their counts and states, and
+validator delegate stake do not affect this requirement. Equality satisfies the requirement;
+only a balance below it is underfunded. The subnet RPC field `currentMinDelegateStake` reports
+this configured balance.
 
-```text
-max(
-    MinSubnetDelegateStakeBalance,
-    MinSubnetDelegateStakeFactor * total live subnet delegation / live subnet count,
-)
-```
-
-There is no node-count weighting. The initial absolute floor is 100 tokens and the default factor is
-50%. If no subnet is live, the absolute floor applies. Activation compares a candidate with the
-current live-cohort requirement; the candidate begins contributing to the average once it becomes
-consensus-live. On a delegate-stake removal epoch, preliminary processing snapshots every live
-subnet's delegation before iterating, so all subnets are evaluated against the same total, count,
-and boundary even if an earlier subnet is removed. Equality satisfies the requirement; only a
-balance below it is underfunded.
-
-Pausing uses both clocks for different purposes. The phase-aware subnet epoch records skipped local
-slots for queue compensation, and the global pause-start epoch governs maximum-pause reputation
-decay and removal. Paused subnets remain eligible for lowest-stake capacity removal when the network
-exceeds `MaxSubnets`. Re-pause cooldowns are local, count only from the first consensus-eligible epoch, and
-must be at least one subnet epoch. Because subnet-slot `on_initialize` runs before extrinsics, the
-round satisfying the cooldown is settled before the owner can pause again.
+Activation checks the base balance under the existing registration/enactment rules. Periodic
+survival checks read the base once on `DelegateStakeSubnetRemovalInterval` epochs and apply it
+only to Active subnets whose phase-aware local epoch has reached
+`consensus_eligible_from_subnet_epoch`. Registered and preparation-period subnets retain
+their existing exemptions. Deposits and withdrawals keep their existing rules.
 
 ### Overwatch Epochs
 
@@ -178,11 +174,13 @@ weights are never used as a fallback.
 
 ## Becoming Electable
 
-A subnet node becomes electable only when it reaches `Validator` classification.
+A subnet node becomes electable only when it reaches `Active` classification.
 
-During subnet bootstrap, initial validator nodes enter directly as validator-class nodes while the subnet is still in the registration phase - this is similar to how blockchains are required to be bootstrapped by multiple validators. After the subnet is active, new nodes normally enter the registration queue, activate as Idle, progress to Included, and eventually graduate to Validator if they satisfy the subnet's consensus and reputation requirements.
+During subnet bootstrap, initial validator nodes enter directly as Active-class nodes while the subnet is still in the registration phase - this is similar to how blockchains are required to be bootstrapped by multiple validators. After the subnet is active, new nodes enter as Queued and are admitted directly as Probation when queue maturity, capacity, and churn controls allow.
 
-When a node graduates to Validator, it is inserted into `SubnetNodeElectionSlots`. That list is the election candidate set for the subnet. Removing a validator-class node removes it from the election set.
+Probation requires `ProbationRounds` qualifying inclusions (default 2) and full reputation. An ordinary accepted round qualifies only when its canonical score total is nonzero and its distinct-identity support reaches the snapshotted supermajority threshold. A scored Probation node advances even if its individual score is zero; omission in such a round resets its progress. Missing, rejected, zero-total-score, and below-supermajority rounds leave progress unchanged. Quarantined nodes cannot progress.
+
+Promotion atomically changes the node to Active, inserts it into `SubnetNodeElectionSlots`, updates the slot index and electable counters, clears probation progress, and emits `SubnetNodePromoted`. It takes effect for the next election, including one later in the same hook. It does not grant rewards or voting rights in the round that evaluated the node as Probation. Removing an Active node removes it from the election set.
 
 ## Validator Election
 
@@ -190,9 +188,7 @@ At the subnet's slot, the pallet randomly selects one node from the effective el
 new subnet epoch. If that set is empty or any candidate lacks its node-to-validator attribution,
 the attempt stores no election.
 
-Election probability is per eligible subnet node, not stake-weighted. If a validator operates multiple validator-class nodes in the same subnet, each eligible node is separately present in the election list unless removed or replaced by an emergency validator set.
-
-If an emergency validator set is active, election uses the active emergency validator nodes instead of the normal election list. Emergency validator sets are owner-controlled recovery tools and are only activated through the pause and unpause flow.
+Election probability is per eligible subnet node, not stake-weighted. If a validator operates multiple Active-class nodes in the same subnet, each eligible node is separately present in the election list unless removed.
 
 ## Proposing Consensus Data
 
@@ -214,11 +210,11 @@ there is no separate proposal-signature or attestation-signature payload.
 
 ### Score Data
 
-Score data is a list of `(subnet_node_id, score)` entries. Scores are produced off-chain by the subnet's own validation logic. The pallet does not decide whether a score is semantically correct for the subnet's application; it verifies whether enough eligible validator-class nodes attest to the submitted data.
+Score data is a list of `(subnet_node_id, score)` entries. Scores are produced off-chain by the subnet's own validation logic. The pallet does not decide whether a score is semantically correct for the subnet's application; it verifies whether enough eligible Active-class nodes attest to the submitted data.
 
 Before storage, consensus data is canonicalized:
 
-- nodes below `Included` classification are filtered out;
+- Queued nodes and nodes whose classification is not yet effective are filtered out;
 - duplicate entries for the same subnet node are collapsed to the lowest submitted score;
 - score totals are checked for overflow;
 - the canonical data is ordered by subnet node ID.
@@ -227,18 +223,21 @@ The score sum is later used to normalize node rewards.
 
 ## Attesting
 
-After a proposal exists, validator-class subnet nodes can call `attest` for the same subnet epoch.
+After a proposal exists, Active-class subnet nodes can call `attest` for the same subnet epoch.
 
 An attesting node must:
 
 - submit the `attest` extrinsic from the hotkey associated with that subnet node;
-- currently have `Validator` classification;
+- currently have `Active` classification;
 - be part of the proposal's snapshotted validator set;
 - not have attested already for that proposal.
 
 An attestation records the attesting node ID, block, epoch progress from proposal to attestation, a reward factor, and optional attestation data. Attestation timing can affect the attesting node's reward factor if that node later receives subnet-node rewards. The optional data is not interpreted by on-chain logic; it exists for subnet-specific or off-chain coordination.
 
-The validator set used for attestation is snapshotted when the proposal is submitted. This prevents later node churn, pauses, or emergency changes from rewriting who counts as an eligible attestor for that epoch.
+The election freezes candidate membership and every node's voting weight. Proposal submission
+derives its eligible-attestor set by removing candidates currently quarantined for removal.
+This set then remains fixed, so later node churn or quarantine cannot rewrite the proposal's
+eligible identities or quorum denominator.
 
 ## Stake-Weighted Attestation
 
@@ -246,7 +245,8 @@ Consensus uses stake-weighted attestation to decide whether a proposal has enoug
 
 Percentages are represented as fixed-point values where `1e18` is 100%.
 
-For each eligible attestor node, the pallet snapshots an attestor weight:
+For each eligible attestor node, the pallet computes and snapshots an attestor weight during
+the assigned-slot election, before the block's extrinsics:
 
 ```text
 allocated_weight = validator_delegate_stake * node_allocation
@@ -285,7 +285,7 @@ Any value below `1e18` enables the policy, and lower values diminish a multi-nod
 
 Owner updates are rate-limited by `ConsensusValidatorNodeCountDecayUpdateInterval`, which defaults to one global epoch. A successful update is scheduled for the next subnet epoch: if it is submitted in subnet epoch `S`, the live value remains unchanged for `S` and the pending value is used beginning with subnet epoch `S + 1`. This is a next-epoch boundary, not a guaranteed full epoch of elapsed notice: depending on where the call lands in `S`, activation is between roughly one block and one epoch away. The owner may replace a future schedule before it becomes effective, but cannot replace it during its activation epoch. On a later update, the pallet materializes the already-effective value before scheduling the replacement for the following subnet epoch.
 
-The global-epoch rate limit and subnet-epoch activation delay are separate checks. Scheduling never rewrites an attestor-weight snapshot that was already stored for a proposal.
+The global-epoch rate limit and subnet-epoch activation delay are separate checks. Scheduling never rewrites an attestor-weight snapshot that was already stored at election.
 
 ### Configuring Per-Node Validator Stake-Weight Power
 
@@ -318,7 +318,7 @@ Subnet owner values must be within the inclusive `MinConsensusValidatorStakeWeig
 
 Owner updates are rate-limited by `ConsensusValidatorStakeWeightPowerUpdateInterval`, which defaults to one global epoch. A supermajority collective can change that interval with `set_consensus_validator_stake_weight_power_update_interval(value)`. A successful update is scheduled for the next subnet epoch: an update submitted in subnet epoch `S` leaves the live value unchanged in `S` and becomes the effective power in `S + 1`. As with node-count decay, this means the remainder of `S`, not a guaranteed full epoch of elapsed notice. A future schedule may be replaced before activation, is locked during its activation epoch, and is materialized before a later replacement is scheduled.
 
-The global-epoch rate limit and subnet-epoch activation delay are independent. The scheduled power is selected by the subnet epoch when a proposal's attestor weights are snapshotted, and an existing snapshot is never rewritten.
+The global-epoch rate limit and subnet-epoch activation delay are independent. The scheduled power is selected by the subnet epoch at election, and the resulting weight snapshot is never rewritten.
 
 ### Final Attestation Normalization
 
@@ -337,6 +337,11 @@ attestation_ratio = sum(effective_weight of attesting nodes)
 ```
 
 If the total snapshotted attestor weight is zero, the stake-weighted attestation ratio is zero.
+
+Deposits, withdrawals, node-allocation updates, and node-count changes after election affect
+voting power only in future rounds. Proposal-time quarantine excludes a node's frozen weight from both the
+eligible set and effective denominator without deleting it from the election snapshot. The
+remaining weights are summed as stored; decay and stake-weight power are not recomputed.
 
 ## Validator-Identity Participation
 
@@ -386,7 +391,7 @@ The same snapshotted threshold supplies two separate supermajority gates:
 
 - queue prioritization or removal requires the **stake-weighted** attestation ratio to be at least
   the threshold;
-- proposal-derived reputation-score and Included-to-Validator classification changes require the
+- proposal-derived reputation-score and Probation-to-Active classification changes require the
   **distinct-validator-identity** attestation ratio to be at least the threshold.
 
 Equality qualifies for both gates. The identity ratio is:
@@ -466,18 +471,20 @@ Subnet rewards are then calculated from the subnet's emission weight. The reward
 - a configured delegate account then receives its percentage of the remaining node reward;
 - the final remainder is added to node stake.
 
-For each scored validator-class node:
+For each scored Active-class node:
 
 ```text
 node_score_share = node_score / total_score
 node_reward = subnet_node_rewards * node_score_share * reward_factor
 ```
 
-If the canonical score sum is zero but consensus is reached, the proposer reward has already been handled, but normal owner, delegate, and node rewards are forfeited for that epoch. No rewards are carried into a future epoch.
+If the canonical score sum is zero but consensus is reached, the round can still pay its eligible
+proposer bonus, owner reward, and active subnet delegate pool. It pays no score-based node rewards.
+Failed financial credits enter the shared retry queue; the round itself still finalizes.
 
 ## Reputation Updates
 
-Settlement of allocated rounds also drives subnet and node reputation.
+Settlement of accepted rounds also drives subnet and node reputation, even with zero reward allocation.
 
 When consensus succeeds, proposal contents affect reputation scores only if the proposal is
 identity-verified. At or above the snapshotted identity-supermajority threshold:
@@ -485,13 +492,13 @@ identity-verified. At or above the snapshotted identity-supermajority threshold:
 - subnet reputation can increase when its existing minimum-node precondition is met, scaled by the
   distinct-identity support ratio rather than stake support;
 - `included_increase` can increase the reputation of nodes present in the score vector;
-- `absent_decrease` can decrease nodes omitted from that vector and reset an omitted Included
-  node's consecutive-inclusion count;
-- `below_min_weight_decrease` can decrease scored Validator-class nodes below the configured
+- `absent_decrease` can decrease nodes omitted from that vector and reset an omitted Probation
+  node's progress in an ordinary, nonzero-total-score round;
+- `below_min_weight_decrease` can decrease scored Active-class nodes below the configured
   score-share threshold;
-- Included nodes present in the score vector can advance their consecutive-inclusion count and
-  progress toward Validator classification;
-- scored Validator-class nodes without their own attestation can receive the full configured
+- Probation nodes present in an ordinary, nonzero-total-score round can advance their progress
+  toward Active classification; promotion also requires full reputation;
+- scored Active-class nodes without their own attestation can receive the full configured
   `non_attestor_decrease`.
 
 These are full configured factors except for the subnet increase, whose existing multiplier is
@@ -503,13 +510,11 @@ attested.
 
 An accepted proposal between the ordinary quorum and the identity-supermajority gate can still
 distribute rewards, but its subjective score vector is neutral for reputation scores and
-Included-to-Validator classification.
-Queue actions remain independently stake-supermajority gated. Idle-to-Included time progression,
-minimum-reputation removal, and other lifecycle checks are objective and remain independent of
+Probation-to-Active classification.
+Queue actions remain independently stake-supermajority gated. Queue admission,
+minimum-reputation removal, and other objective lifecycle checks remain independent of
 identity verification. The existing zero-score early return also remains: it skips the per-node
-distribution loop. In an emergency-validator round, the identity gate uses only the snapshotted
-emergency identities, non-attestor accountability is limited to the emergency nodes, and normal
-classification progression remains disabled.
+distribution loop.
 
 When consensus fails:
 
@@ -563,18 +568,14 @@ slash_amount = min(MaxSlashAmount, base_slash * shortfall)
 
 By default, `BaseSlashPercentage` is 3.125%. `MaxSlashAmount` caps any single direct-node slash.
 
-Strong rejection has a separate, governance-controlled validator delegate-pool penalty. It applies
-only when the stake-weighted attestation rate is strictly below the round's snapshotted
-`ValidatorDelegateStakeSlashThreshold`, which defaults to the fixed-point representation of
-one-third. This economic penalty applies only to the elected proposer's validator identity; an
-attesting node is not slashed merely for attesting to the proposal.
+Only the elected subnet node's direct stake can be slashed. Validator identities organize
+ownership across nodes; their delegate pools and other nodes' stake are unaffected by this penalty.
 
-The same snapshotted configurable threshold also gates all submitted-proposal reputation decreases
-based solely on distinct validator-identity support rather than stake-weighted support. This
-includes the subnet, proposer node, and supporting attestors. The proposal-time validator snapshot
-fixes the eligible identity denominator. Each validator identity with one or more attesting nodes
-contributes exactly one supporter, and the proposer contributes one through its automatic
-attestation.
+`StrongRejectionThreshold` separately governs submitted-proposal reputation decreases for the
+subnet, proposer node, and supporting attestors. It defaults to one-third and uses distinct
+validator-identity support. The proposal snapshot fixes the eligible identity denominator. Each
+identity with one or more attesting nodes counts once, including the proposer through its
+automatic attestation.
 
 The proposer-role decrease uses the subnet's snapshotted `validator_non_consensus_decrease` as its
 maximum loss factor. The supporter decrease uses the separately snapshotted
@@ -603,42 +604,21 @@ direct stake or validator delegate pools; proposer economic slashing remains rol
 the proposer, the supporter decrease is applied to the reputation remaining after the
 proposer-role decrease, and the minimum-reputation removal check runs after both.
 
-The delegate-pool shortfall and slash are:
+The supermajority collective can update the reputation threshold with
+`set_strong_rejection_threshold(threshold)`. The threshold must remain above zero and below
+`MinAttestationPercentage`; each elected round retains its own immutable policy snapshot.
 
-```text
-delegate_shortfall = 1 - attestation_rate / delegate_slash_threshold
+Election creates no stake withdrawal lock. Direct node withdrawals remain subject to ownership,
+live-node minimum stake, rate limits, and unbonding rules. Slashes use the election-time principal
+and are capped by the stake still present at settlement. Validator delegate-pool operations
+remain available and cannot change the round's already frozen attestor weights.
 
-pool_slash = min(
-  snapshotted_pool_balance,
-  current_pool_balance,
-  max_pool_slash_amount,
-  snapshotted_pool_balance * base_pool_slash_percentage * delegate_shortfall
-)
-```
-
-The curve is linear: the pool slash is zero at the threshold and reaches the configured base
-percentage at 0% attestation. The election snapshots the threshold, base percentage, maximum
-amount, and validator-pool balance. Governance changes therefore apply to later elections, while
-rewards or incoming stake after election cannot increase an in-progress round's liability. The
-live balance cap prevents a settlement from taking more than remains in the pool.
-
-Pool slashing reduces `ValidatorDelegateStakeBalance` and the network-wide validator delegate
-stake total without burning shares. Every share consequently loses the same proportional
-redemption value. The whole validator identity pool is exposed, not merely the delegate weight
-allocated to the elected subnet node.
-
-Delegate-pool slashing is enabled only when both
-`BaseValidatorDelegateStakeSlashPercentage` and `MaxValidatorDelegateStakeSlashAmount` are
-nonzero. Both launch as zero, which disables only the delegate-pool balance loss and protects
-delegator principal. The threshold continues to govern the distinct-identity-support reputation
-curves even while pool slashing is disabled. A supermajority collective can later enable,
-reconfigure, or atomically disable the economic tier. The configured threshold must remain above
-zero and below `MinAttestationPercentage`; the base percentage cannot exceed 100%.
-
-When an enabled round is elected, outgoing removals and swaps from that validator pool are locked
-until the round's settlement slot, `election_block + EpochLength`. Incoming delegation and
-transfers of pool shares remain available because neither removes value from the slashable pool.
-Overlapping elected rounds extend the lock to the latest settlement block.
+If a node slash cannot be applied safely, its deduction rolls back and the fixed penalty enters
+`PendingConsensusOperations`. Only that unpaid amount is reserved against withdrawal until it
+is paid or expires. New slashes exclude existing active reservations. `SubnetNodeSlashFailed`
+records the reason; reputation processing and settlement continue. The shared queue retries
+financial operations during `on_idle`, after history cleanup, with a fixed 100,800-block deadline.
+Retries do not re-evaluate consensus or apply reputation penalties again. See [REWARDS.md](REWARDS.md).
 
 Only a strongly identity-rejected submitted proposal decreases the subnet, the proposer node under
 `validator_non_consensus_decrease`, and each recorded attestor under
@@ -648,7 +628,7 @@ economic slash. If a node's reputation falls below the subnet's minimum, it can 
 the active subnet and election set.
 
 If no proposal is submitted for an allocated elected round when it reaches settlement, the pallet
-treats the attestation rate as 0% for both economic formulas. It does not apply the
+treats the attestation rate as 0% for the node-stake slash. It does not apply the
 submitted-proposal strong-rejection reputation curves. The objective `validator_absent_decrease`
 and `ValidatorAbsentSubnetReputationFactor` penalties apply exactly once. There is no proposal
 content, attestor set, or successful consensus data to reward.
@@ -663,8 +643,7 @@ The proposer can include two optional queue decisions:
 These decisions are validated when submitted. During allocated settlement they are executed only
 if the proposal's stake-weighted attestation ratio is at least the snapshotted supermajority
 threshold. This queue gate remains stake-weighted and is independent of the distinct-identity gate
-for proposal-derived reputation scores and classification. Emergency validator-set consensus
-cannot mutate the normal registration queue.
+for proposal-derived reputation scores and classification.
 
 Queue duration and immunity changes become effective at the next subnet epoch. Both periods use the same strict elapsed-period boundary:
 
@@ -672,15 +651,7 @@ Queue duration and immunity changes become effective at the next subnet epoch. B
 period_has_elapsed = start_epoch + configured_epochs < evaluated_subnet_epoch
 ```
 
-Equality is still the final waiting or immune epoch. With equal queue-duration and immunity values, the node becomes activation-eligible by duration no later than removal becomes valid. Actual activation can still wait for queue capacity and churn cadence. Saturating epoch arithmetic keeps an overflowed deadline from becoming prematurely eligible.
-
-## Emergency Validator Sets
-
-An emergency validator set lets a subnet owner recover a paused subnet with a temporary validator set.
-
-Emergency validator nodes must already be valid validator-class subnet nodes. When the emergency set activates, proposer election and attestor snapshots use the emergency node set instead of the normal election list. The emergency snapshot also carries the reputation factors and minimum reputation settings that should apply during the emergency period.
-
-Emergency sets are bounded by size, duration, expiration rules, and cooldowns. They end automatically when their target duration is reached, their maximum epoch expires, or too few emergency validators remain valid. The owner can also revert the set while the subnet is paused.
+Equality is still the final waiting or immune epoch. With equal queue-duration and immunity values, the node becomes admission-eligible by duration no later than removal becomes valid. Actual admission can still wait for subnet capacity and churn cadence. Saturating epoch arithmetic keeps an overflowed deadline from becoming prematurely eligible.
 
 ## Consensus Boundaries
 
@@ -688,4 +659,4 @@ On-chain consensus verifies participation, stake-weighted agreement, validator-i
 score normalization, reward distribution, and penalties. It does not run the subnet's off-chain
 evaluation logic itself.
 
-Each subnet is responsible for defining how its nodes produce scores and how validators decide whether to attest. The chain enforces the economic result once enough eligible validator-class nodes attest under the configured thresholds.
+Each subnet is responsible for defining how its nodes produce scores and how validators decide whether to attest. The chain enforces the economic result once enough eligible Active-class nodes attest under the configured thresholds.

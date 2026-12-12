@@ -3,42 +3,38 @@ use super::test_utils::*;
 use crate::Event;
 use crate::{
     AttestorMinRewardFactor, AttestorRewardExponent, BaseNodeBurnAmount, BaseSlashPercentage,
-    BaseValidatorDelegateStakeSlashPercentage, BaseValidatorReward,
-    ConsensusValidatorIdentityAttestationPercentage,
+    BaseValidatorReward, ConsensusValidatorIdentityAttestationPercentage,
     ConsensusValidatorNodeCountDecayUpdateInterval,
     ConsensusValidatorStakeWeightPowerUpdateInterval, DefaultOverwatchSubnetWeight,
     DelegateStakeCooldownEpochs, DelegateStakeSubnetRemovalInterval, DelegateStakeWeightFactor,
     Error, InConsensusSubnetReputationFactor, LessThanMinNodesSubnetReputationFactor, MaxBootnodes,
     MaxChurnLimit, MaxChurnLimitMultiplier, MaxConsensusValidatorStakeWeightPower,
-    MaxDelegateStakePercentage, MaxEmergencySubnetNodes, MaxEmergencyValidatorEpochsMultiplier,
-    MaxIdleClassificationEpochs, MaxIncludedClassificationEpochs, MaxMaxRegisteredNodes,
-    MaxMinSubnetNodeReputation, MaxNodeBurnRate, MaxNodeReputationFactor, MaxOverwatchNodes,
-    MaxPauseEpochsSubnetReputationFactor, MaxQueueEpochs, MaxRewardRateDecrease, MaxSlashAmount,
-    MaxSubnetBootnodeAccess, MaxSubnetDelegateStakeRewardsPercentageChange, MaxSubnetMinStake,
-    MaxSubnetNodeMinWeightDecreaseReputationThreshold, MaxSubnetNodes, MaxSubnetPauseEpochs,
-    MaxSubnets, MaxSwapQueueCallsPerBlock, MaxUnbondings, MaxValidatorDelegateStakeSlashAmount,
-    MinActiveNodeStakeEpochs, MinChurnLimit, MinChurnLimitMultiplier,
-    MinConsensusValidatorStakeWeightPower, MinDelegateStakeDeposit, MinDelegateStakePercentage,
-    MinIdleClassificationEpochs, MinIncludedClassificationEpochs, MinMaxRegisteredNodes,
-    MinMinSubnetNodeReputation, MinNodeBurnRate, MinNodeReputationFactor, MinQueueEpochs,
-    MinRegistrationCost, MinSubnetDelegateStakeBalance, MinSubnetDelegateStakeFactor,
-    MinSubnetMinStake, MinSubnetNodes, MinSubnetRegistrationEpochs, MinSubnetReputation,
-    NetworkMaxStakeBalance, NewRegistrationCostMultiplier, NodeDelegateStakeCooldownEpochs,
-    NodeRewardRateUpdatePeriod, NotInConsensusSubnetReputationFactor, OverwatchCommitCutoffPercent,
+    MaxDelegateStakePercentage, MaxMaxRegisteredNodes, MaxMinSubnetNodeReputation, MaxNodeBurnRate,
+    MaxNodeReputationFactor, MaxOverwatchNodes, MaxProbationRounds, MaxQueueEpochs,
+    MaxRewardRateDecrease, MaxSlashAmount, MaxSubnetBootnodeAccess,
+    MaxSubnetDelegateStakeRewardsPercentageChange, MaxSubnetMinStake,
+    MaxSubnetNodeMinWeightDecreaseReputationThreshold, MaxSubnetNodes, MaxSubnets,
+    MaxSwapQueueCallsPerBlock, MaxUnbondings, MinActiveNodeStakeEpochs, MinChurnLimit,
+    MinChurnLimitMultiplier, MinConsensusValidatorStakeWeightPower, MinDelegateStakeDeposit,
+    MinDelegateStakePercentage, MinMaxRegisteredNodes, MinMinSubnetNodeReputation, MinNodeBurnRate,
+    MinNodeReputationFactor, MinProbationRounds, MinQueueEpochs, MinRegistrationCost,
+    MinSubnetDelegateStakeBalance, MinSubnetMinStake, MinSubnetNodes, MinSubnetRegistrationEpochs,
+    MinSubnetReputation, NetworkMaxStakeBalance, NetworkPauseStartBlock,
+    NewRegistrationCostMultiplier, NodeDelegateStakeCooldownEpochs, NodeRewardRateUpdatePeriod,
+    NotInConsensusSubnetReputationFactor, OverwatchCommitCutoffPercent,
     OverwatchEpochLengthMultiplier, OverwatchEpochStartBlock, OverwatchMinStakeBalance,
-    OverwatchStakeWeightFactor, OverwatchTxPauseStartBlock, OverwatchValidatorWhitelist,
-    OverwatchWeightFactor, RegistrationCostAlpha, RegistrationCostDecayBlocks,
-    RequireSubnetRegistrationWhitelist, StakeCooldownEpochs,
-    SubnetDelegateStakeRewardsUpdatePeriod, SubnetDistributionPower, SubnetEnactmentEpochs,
-    SubnetName, SubnetNetFlowSmoothingAlpha, SubnetNodeValidatorId, SubnetOwnerPercentage,
-    SubnetPauseCooldownEpochs, SubnetRegistrationEpochs, SubnetRegistrationWhitelist,
+    OverwatchStakeWeightFactor, OverwatchValidatorWhitelist, OverwatchWeightFactor,
+    RegistrationCostAlpha, RegistrationCostDecayBlocks, RequireSubnetRegistrationWhitelist,
+    StakeCooldownEpochs, StrongRejectionThreshold, SubnetDelegateStakeRewardsUpdatePeriod,
+    SubnetDistributionPower, SubnetEnactmentEpochs, SubnetName, SubnetNodeValidatorId,
+    SubnetOwnerPercentage, SubnetRegistrationEpochs, SubnetRegistrationWhitelist,
     SubnetRemovalActivationCooldown, SubnetRemovalCheckInterval, SubnetWeightFactors,
     SubnetWeightFactorsData, SubnetsData, TotalValidatorNodes, TxRateLimit,
-    ValidatorAbsentSubnetReputationFactor, ValidatorDelegateStakeSlashThreshold,
-    ValidatorNodeDelegateStakeWeightUpdateInterval, ValidatorNodeDelegateStakeWeights,
-    ValidatorRewardK, ValidatorRewardMidpoint, ValidatorSubnetNodes,
+    ValidatorAbsentSubnetReputationFactor, ValidatorNodeDelegateStakeWeightUpdateInterval,
+    ValidatorNodeDelegateStakeWeights, ValidatorRewardK, ValidatorRewardMidpoint,
+    ValidatorSubnetNodes,
 };
-use frame_support::{assert_err, assert_ok};
+use frame_support::{assert_err, assert_noop, assert_ok};
 
 //
 // Admin / Collective Extrinsic Tests
@@ -87,10 +83,6 @@ fn test_network_bound_config_values() {
         assert_eq!(
             <Test as crate::Config>::MaxSwapCallsPerBlockUpperBound::get(),
             1_000
-        );
-        assert_eq!(
-            <Test as crate::Config>::MaxEmergencySubnetNodesUpperBound::get(),
-            64
         );
     });
 }
@@ -144,13 +136,6 @@ fn collective_capacity_limits_cannot_exceed_runtime_ceilings() {
             ),
             Error::<Test>::InvalidValues
         );
-        assert_err!(
-            Network::set_max_emergency_subnet_nodes(
-                origin(),
-                <Test as crate::Config>::MaxEmergencySubnetNodesUpperBound::get() + 1,
-            ),
-            Error::<Test>::InvalidMaxEmergencySubnetNodes
-        );
     });
 }
 
@@ -166,7 +151,7 @@ fn test_collective_pause() {
             pallet_collective::RawOrigin::Members(2, 3)
         )));
 
-        assert_eq!(OverwatchTxPauseStartBlock::<Test>::get(), Some(1));
+        assert_eq!(NetworkPauseStartBlock::<Test>::get(), Some(1));
 
         // Verify event emitted
         assert_eq!(*network_events().last().unwrap(), Event::SetTxPause {});
@@ -202,7 +187,7 @@ fn test_collective_unpause() {
         )));
 
         assert_eq!(OverwatchEpochStartBlock::<Test>::get(), 10);
-        assert_eq!(OverwatchTxPauseStartBlock::<Test>::get(), None);
+        assert_eq!(NetworkPauseStartBlock::<Test>::get(), None);
         let events = network_events();
         assert_eq!(
             events.get(events.len() - 2),
@@ -299,6 +284,57 @@ fn test_set_subnet_owner_percentage_fails_without_super_majority() {
 }
 
 #[test]
+fn test_set_subnet_reward_capacitor_release_percentage() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(System::block_number() + 1);
+        let percentage_factor = Network::percentage_factor_as_u128();
+        assert_eq!(
+            crate::SubnetRewardCapacitorReleasePercentage::<Test>::get(),
+            percentage_factor / 10
+        );
+
+        for value in [0, percentage_factor / 4, percentage_factor] {
+            assert_ok!(Network::set_subnet_reward_capacitor_release_percentage(
+                RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+                value,
+            ));
+            assert_eq!(
+                crate::SubnetRewardCapacitorReleasePercentage::<Test>::get(),
+                value
+            );
+            System::assert_last_event(RuntimeEvent::Network(
+                Event::SetSubnetRewardCapacitorReleasePercentage(value),
+            ));
+        }
+    });
+}
+
+#[test]
+fn test_capacitor_release_percentage_rejects_bad_origin_and_invalid_percent() {
+    new_test_ext().execute_with(|| {
+        let percentage_factor = Network::percentage_factor_as_u128();
+        for origin in [
+            RuntimeOrigin::signed(account(1)),
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
+        ] {
+            assert_noop!(
+                Network::set_subnet_reward_capacitor_release_percentage(origin, percentage_factor),
+                sp_runtime::DispatchError::BadOrigin
+            );
+        }
+        for value in [percentage_factor + 1, u128::MAX] {
+            assert_noop!(
+                Network::set_subnet_reward_capacitor_release_percentage(
+                    RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+                    value,
+                ),
+                Error::<Test>::InvalidPercent
+            );
+        }
+    });
+}
+
+#[test]
 fn test_set_max_subnets() {
     new_test_ext().execute_with(|| {
         System::set_block_number(System::block_number() + 1);
@@ -339,26 +375,6 @@ fn test_set_max_subnets_reserves_slot_for_rotation_subnet() {
             Error::<Test>::InvalidMaxSubnets
         );
         assert_eq!(MaxSubnets::<Test>::get(), largest_valid_max);
-    });
-}
-
-#[test]
-fn test_set_max_pause_epochs() {
-    new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        let new_value: u32 = 100;
-
-        assert_ok!(Network::set_max_pause_epochs(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-            new_value
-        ));
-
-        assert_eq!(MaxSubnetPauseEpochs::<Test>::get(), new_value);
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetMaxSubnetPauseEpochs(new_value)
-        );
     });
 }
 
@@ -550,26 +566,6 @@ fn test_set_overwatch_commit_cutoff_percent() {
     });
 }
 
-#[test]
-fn test_set_min_subnet_delegate_stake_factor() {
-    new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        let new_value: u128 = test_percent(1, 2); // 50%
-
-        assert_ok!(Network::set_min_subnet_delegate_stake_factor(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
-            new_value
-        ));
-
-        assert_eq!(MinSubnetDelegateStakeFactor::<Test>::get(), new_value);
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetMinSubnetDelegateStakeFactor(new_value)
-        );
-    });
-}
-
 // === Edge Case Tests ===
 
 #[test]
@@ -603,11 +599,6 @@ fn test_multiple_parameter_updates() {
             new_max_subnets
         ));
 
-        assert_ok!(Network::set_max_pause_epochs(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-            120
-        ));
-
         assert_ok!(Network::set_base_validator_reward(
             RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
             60000000000000000
@@ -615,7 +606,6 @@ fn test_multiple_parameter_updates() {
 
         // Verify all updated
         assert_eq!(MaxSubnets::<Test>::get(), new_max_subnets);
-        assert_eq!(MaxSubnetPauseEpochs::<Test>::get(), 120);
         assert_eq!(BaseValidatorReward::<Test>::get(), 60000000000000000);
     });
 }
@@ -758,84 +748,62 @@ fn test_set_queue_epochs() {
 }
 
 #[test]
-fn test_set_min_idle_classification_epochs() {
-    new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        let new_value: u32 = 5;
-
-        assert_ok!(Network::set_min_idle_classification_epochs(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-            new_value
-        ));
-
-        assert_eq!(MinIdleClassificationEpochs::<Test>::get(), new_value);
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetMinIdleClassificationEpochs(new_value)
-        );
-    });
-}
-
-#[test]
-fn test_set_max_idle_classification_epochs() {
-    new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        let new_value: u32 = 20;
-
-        assert_ok!(Network::set_max_idle_classification_epochs(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-            new_value
-        ));
-
-        assert_eq!(MaxIdleClassificationEpochs::<Test>::get(), new_value);
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetMaxIdleClassificationEpochs(new_value)
-        );
-    });
-}
-
-#[test]
 fn test_set_subnet_activation_enactment_epochs() {
     new_test_ext().execute_with(|| {
         System::set_block_number(System::block_number() + 1);
 
         let new_value: u32 = 3;
+        let current = SubnetEnactmentEpochs::<Test>::get();
+        assert!(new_value < current);
+
+        // Shortening the enactment window (which removes Registered subnets) needs 4/5.
+        assert_err!(
+            Network::set_subnet_activation_enactment_epochs(
+                RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
+                new_value
+            ),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_eq!(SubnetEnactmentEpochs::<Test>::get(), current);
 
         assert_ok!(Network::set_subnet_activation_enactment_epochs(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
             new_value
         ));
-
         assert_eq!(SubnetEnactmentEpochs::<Test>::get(), new_value);
+
+        // Lengthening stays Majority-gated.
+        assert_ok!(Network::set_subnet_activation_enactment_epochs(
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
+            current
+        ));
+        assert_eq!(SubnetEnactmentEpochs::<Test>::get(), current);
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::SetSubnetEnactmentEpochs(new_value)
+            Event::SetSubnetEnactmentEpochs(current)
         );
     });
 }
 
 #[test]
-fn test_set_included_classification_epochs() {
+fn test_set_probation_rounds() {
     new_test_ext().execute_with(|| {
         System::set_block_number(System::block_number() + 1);
 
         let min: u32 = 2;
         let max: u32 = 15;
 
-        assert_ok!(Network::set_included_classification_epochs(
+        assert_ok!(Network::set_probation_rounds(
             RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
             min,
             max
         ));
 
-        assert_eq!(MinIncludedClassificationEpochs::<Test>::get(), min);
-        assert_eq!(MaxIncludedClassificationEpochs::<Test>::get(), max);
+        assert_eq!(MinProbationRounds::<Test>::get(), min);
+        assert_eq!(MaxProbationRounds::<Test>::get(), max);
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::SetIncludedClassificationEpochs(min, max)
+            Event::SetProbationRounds(min, max)
         );
     });
 }
@@ -1061,117 +1029,35 @@ fn test_set_max_slash_amount() {
 }
 
 #[test]
-fn test_set_validator_delegate_stake_slash_config() {
+fn test_set_strong_rejection_threshold() {
     new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        assert_eq!(
-            ValidatorDelegateStakeSlashThreshold::<Test>::get(),
-            333333333333333333
-        );
-        assert_eq!(BaseValidatorDelegateStakeSlashPercentage::<Test>::get(), 0);
-        assert_eq!(MaxValidatorDelegateStakeSlashAmount::<Test>::get(), 0);
-
-        let threshold = test_percent(3, 10);
-        let base_percentage = test_percent(1, 10);
-        let max_amount = 5_000_000_000_000_000_000;
+        System::set_block_number(1);
+        assert_eq!(StrongRejectionThreshold::<Test>::get(), 333333333333333333);
         let supermajority = || RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5));
-
-        assert_ok!(Network::set_validator_delegate_stake_slash_config(
+        let threshold = test_percent(3, 10);
+        assert_ok!(Network::set_strong_rejection_threshold(
             supermajority(),
-            threshold,
-            base_percentage,
-            max_amount
-        ));
-        assert_eq!(
-            ValidatorDelegateStakeSlashThreshold::<Test>::get(),
             threshold
-        );
+        ));
+        assert_eq!(StrongRejectionThreshold::<Test>::get(), threshold);
         assert_eq!(
-            BaseValidatorDelegateStakeSlashPercentage::<Test>::get(),
-            base_percentage
+            network_events().last(),
+            Some(&Event::SetStrongRejectionThreshold { threshold })
         );
-        assert_eq!(
-            MaxValidatorDelegateStakeSlashAmount::<Test>::get(),
-            max_amount
-        );
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetValidatorDelegateStakeSlashConfig {
-                threshold,
-                base_percentage,
-                max_amount,
-            }
-        );
-
-        let invalid_configs = [
-            (0, base_percentage, max_amount),
-            (
-                <Test as crate::Config>::MinAttestationPercentage::get(),
-                base_percentage,
-                max_amount,
-            ),
-            (
-                <Test as crate::Config>::MinAttestationPercentage::get() + 1,
-                base_percentage,
-                max_amount,
-            ),
-            (
-                threshold,
-                Network::percentage_factor_as_u128() + 1,
-                max_amount,
-            ),
-            (threshold, 0, max_amount),
-            (threshold, base_percentage, 0),
-        ];
-
-        for (invalid_threshold, invalid_base, invalid_max) in invalid_configs {
-            assert_err!(
-                Network::set_validator_delegate_stake_slash_config(
-                    supermajority(),
-                    invalid_threshold,
-                    invalid_base,
-                    invalid_max
-                ),
-                Error::<Test>::InvalidValidatorDelegateStakeSlashConfig
-            );
-            assert_eq!(
-                ValidatorDelegateStakeSlashThreshold::<Test>::get(),
-                threshold
-            );
-            assert_eq!(
-                BaseValidatorDelegateStakeSlashPercentage::<Test>::get(),
-                base_percentage
-            );
-            assert_eq!(
-                MaxValidatorDelegateStakeSlashAmount::<Test>::get(),
-                max_amount
+        for value in [
+            0,
+            <Test as crate::Config>::MinAttestationPercentage::get(),
+            u128::MAX,
+        ] {
+            frame_support::assert_noop!(
+                Network::set_strong_rejection_threshold(supermajority(), value),
+                Error::<Test>::InvalidStrongRejectionThreshold
             );
         }
-
-        assert_err!(
-            Network::set_validator_delegate_stake_slash_config(
-                RuntimeOrigin::signed(account(1)),
-                threshold,
-                base_percentage,
-                max_amount
-            ),
+        frame_support::assert_noop!(
+            Network::set_strong_rejection_threshold(RuntimeOrigin::signed(account(1)), threshold),
             sp_runtime::DispatchError::BadOrigin
         );
-
-        let disabled_threshold = test_percent(1, 4);
-        assert_ok!(Network::set_validator_delegate_stake_slash_config(
-            supermajority(),
-            disabled_threshold,
-            0,
-            0
-        ));
-        assert_eq!(
-            ValidatorDelegateStakeSlashThreshold::<Test>::get(),
-            disabled_threshold
-        );
-        assert_eq!(BaseValidatorDelegateStakeSlashPercentage::<Test>::get(), 0);
-        assert_eq!(MaxValidatorDelegateStakeSlashAmount::<Test>::get(), 0);
     });
 }
 
@@ -1646,35 +1532,6 @@ fn test_set_subnet_removal_intervals() {
 }
 
 #[test]
-fn test_set_subnet_pause_cooldown_epochs() {
-    new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        assert_err!(
-            Network::set_subnet_pause_cooldown_epochs(
-                RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-                0
-            ),
-            Error::<Test>::InvalidSubnetPauseCooldownEpochs
-        );
-        assert_eq!(SubnetPauseCooldownEpochs::<Test>::get(), 1);
-
-        let new_value: u32 = 10;
-
-        assert_ok!(Network::set_subnet_pause_cooldown_epochs(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-            new_value
-        ));
-
-        assert_eq!(SubnetPauseCooldownEpochs::<Test>::get(), new_value);
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetSubnetPauseCooldownEpochs(new_value)
-        );
-    });
-}
-
-#[test]
 fn test_set_delegate_stake_cooldown_epochs() {
     new_test_ext().execute_with(|| {
         System::set_block_number(System::block_number() + 1);
@@ -1861,7 +1718,7 @@ fn test_collective_remove_overwatch_node() {
         let validator_id = 7;
         manual_insert_validator(validator_id, 7, 8);
         OverwatchValidatorWhitelist::<Test>::insert(validator_id, ());
-        let node_id = insert_overwatch_node_v2(validator_id);
+        let node_id = insert_overwatch_node(validator_id, None);
 
         // A 2/3 vote cannot create active-but-unapproved state.
         assert_err!(
@@ -2250,8 +2107,9 @@ fn test_set_min_subnet_reputation() {
 
         let new_value: u128 = test_percent(1, 2);
 
+        // Raising the removal threshold requires the SuperMajority origin.
         assert_ok!(Network::set_min_subnet_reputation(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
             new_value
         ));
 
@@ -2260,6 +2118,37 @@ fn test_set_min_subnet_reputation() {
             *network_events().last().unwrap(),
             Event::SetMinSubnetReputation(new_value)
         );
+    });
+}
+
+#[test]
+fn test_majority_cannot_raise_min_subnet_reputation() {
+    new_test_ext().execute_with(|| {
+        let current = MinSubnetReputation::<Test>::get();
+        let raised = Network::percentage_factor_as_u128();
+        assert!(raised > current);
+
+        assert_err!(
+            Network::set_min_subnet_reputation(
+                RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
+                raised
+            ),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_eq!(MinSubnetReputation::<Test>::get(), current);
+
+        assert_ok!(Network::set_min_subnet_reputation(
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(4, 5)),
+            raised
+        ));
+        assert_eq!(MinSubnetReputation::<Test>::get(), raised);
+
+        // Lowering the threshold cannot remove subnets and stays Majority-gated.
+        assert_ok!(Network::set_min_subnet_reputation(
+            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
+            current
+        ));
+        assert_eq!(MinSubnetReputation::<Test>::get(), current);
     });
 }
 
@@ -2377,59 +2266,6 @@ fn test_set_overwatch_weight_factor() {
 }
 
 #[test]
-fn test_set_max_emergency_validator_epochs_multiplier() {
-    new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        let new_value: u128 = Network::percentage_factor_as_u128();
-
-        assert_ok!(Network::set_max_emergency_validator_epochs_multiplier(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-            new_value
-        ));
-
-        assert_eq!(
-            MaxEmergencyValidatorEpochsMultiplier::<Test>::get(),
-            new_value
-        );
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetMaxEmergencyValidatorEpochsMultiplier(new_value)
-        );
-    });
-}
-
-#[test]
-fn test_set_max_emergency_subnet_nodes() {
-    new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        let new_value = MinSubnetNodes::<Test>::get() + 1;
-
-        assert_ok!(Network::set_max_emergency_subnet_nodes(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-            new_value
-        ));
-
-        assert_eq!(MaxEmergencySubnetNodes::<Test>::get(), new_value);
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetMaxEmergencySubnetNodes(new_value)
-        );
-
-        let new_value = MinSubnetNodes::<Test>::get() - 1;
-
-        assert_err!(
-            Network::set_max_emergency_subnet_nodes(
-                RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-                new_value
-            ),
-            Error::<Test>::InvalidMaxEmergencySubnetNodes
-        );
-    });
-}
-
-#[test]
 fn test_set_overwatch_stake_weight_factor() {
     new_test_ext().execute_with(|| {
         System::set_block_number(System::block_number() + 1);
@@ -2489,30 +2325,54 @@ fn test_set_subnet_weight_factors() {
 }
 
 #[test]
-fn test_set_subnet_net_flow_smoothing_alpha() {
+fn test_subnet_weight_factors_require_exactly_one_hundred_percent() {
     new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        let value = test_percent(1, 2);
-
-        assert_ok!(Network::set_subnet_net_flow_smoothing_alpha(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-            value
-        ));
-
-        assert_eq!(SubnetNetFlowSmoothingAlpha::<Test>::get(), value);
+        System::set_block_number(1);
+        let full = Network::percentage_factor_as_u128();
+        let original = SubnetWeightFactors::<Test>::get();
         assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetSubnetNetFlowSmoothingAlpha(value)
+            original.delegate_stake + original.node_count + original.net_flow,
+            full
         );
-
-        assert_err!(
-            Network::set_subnet_net_flow_smoothing_alpha(
+        for (delegate_stake, node_count, net_flow) in [
+            (0, 0, 0),
+            (full * 2 / 5, full * 2 / 5, 0),
+            (full / 2, full / 2 - 1, 0),
+            (full / 2, full / 2, 1),
+            (u128::MAX, 1, 0),
+            (0, u128::MAX, u128::MAX),
+        ] {
+            frame_support::assert_noop!(
+                Network::set_subnet_weight_factors(
+                    RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
+                    SubnetWeightFactorsData {
+                        delegate_stake,
+                        node_count,
+                        net_flow
+                    },
+                ),
+                Error::<Test>::InvalidPercent
+            );
+            assert_eq!(SubnetWeightFactors::<Test>::get(), original);
+        }
+        // Individual factors may be zero; only the combined total must equal 100%.
+        for (delegate_stake, node_count, net_flow) in [
+            (full, 0, 0),
+            (0, full, 0),
+            (0, 0, full),
+            (full / 2, full / 2, 0),
+        ] {
+            let value = SubnetWeightFactorsData {
+                delegate_stake,
+                node_count,
+                net_flow,
+            };
+            assert_ok!(Network::set_subnet_weight_factors(
                 RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-                Network::percentage_factor_as_u128() + 1
-            ),
-            Error::<Test>::InvalidPercent
-        );
+                value.clone(),
+            ));
+            assert_eq!(SubnetWeightFactors::<Test>::get(), value);
+        }
     });
 }
 
@@ -2593,21 +2453,39 @@ fn test_set_overwatch_validator_whitelist() {
 }
 
 #[test]
-fn test_set_max_pause_epochs_subnet_reputation_factor() {
+fn probation_round_bounds_reject_zero_reversed_and_unauthorized_updates() {
     new_test_ext().execute_with(|| {
-        System::set_block_number(System::block_number() + 1);
-
-        let value: u128 = 5;
-
-        assert_ok!(Network::set_max_pause_epochs_subnet_reputation_factor(
-            RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
-            value.clone()
-        ));
-
-        assert_eq!(MaxPauseEpochsSubnetReputationFactor::<Test>::get(), value);
+        let before = (
+            MinProbationRounds::<Test>::get(),
+            MaxProbationRounds::<Test>::get(),
+        );
+        for (min, max) in [(0, 0), (0, 2), (2, 2), (3, 2)] {
+            assert_err!(
+                Network::set_probation_rounds(
+                    RuntimeOrigin::from(pallet_collective::RawOrigin::Members(2, 3)),
+                    min,
+                    max,
+                ),
+                Error::<Test>::InvalidValues
+            );
+            assert_eq!(
+                (
+                    MinProbationRounds::<Test>::get(),
+                    MaxProbationRounds::<Test>::get()
+                ),
+                before
+            );
+        }
+        assert_err!(
+            Network::set_probation_rounds(RuntimeOrigin::signed(account(1)), 1, 2),
+            sp_runtime::DispatchError::BadOrigin
+        );
         assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SetMaxPauseEpochsSubnetReputationFactor(value)
+            (
+                MinProbationRounds::<Test>::get(),
+                MaxProbationRounds::<Test>::get()
+            ),
+            before
         );
     });
 }

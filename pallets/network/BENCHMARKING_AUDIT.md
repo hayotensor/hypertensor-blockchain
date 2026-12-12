@@ -2,6 +2,235 @@
 
 Date: 2026-08-30
 
+## Deferred subnet configuration and node cleanup (2026-11-26)
+
+`do_remove_subnet` now has one fixed reservation. It takes `SubnetsData`, clears reusable
+name/repository/friendly-ID and slot mappings plus authority/registration records, subtracts scalar
+membership totals once, and enqueues a compact `RemovedSubnetCleanupQueue` job. Repeated removal
+cannot reset cleanup progress or subtract counters again. No node count, initial-validator map,
+node metadata, pending-removal set, or global cleanup queue is decoded to select removal weight.
+
+The removed-subnet worker has 63 stages: 43 singleton deletions, 13 node/index prefixes, and seven
+consensus-history prefixes. A step removes one key or probes one empty prefix. Values are never
+decoded. Selection rotates individual jobs in storage-key order, with at most 256 steps per pass.
+Every step reserves execution time, proof size, and progress persistence before touching storage.
+A local raw-key cursor advances within a pass; persisted stage plus remaining keys resume later.
+Financial retries and individual-node metadata jobs run first; live-history pruning and whole-subnet
+cleanup alternate priority. Existing metadata jobs safely overlap whole-subnet cleanup.
+
+Ownership and all financial state stay out of garbage collection, including zero-balance node
+ownership, pool generations, unbondings, queued payments, and slash reservations. Withdrawals use
+the current validator coldkey. Only a live subnet can impose a node minimum or intercept a call
+for quarantine cleanup. Election, queue maintenance, settlement, node mutation, and live node RPCs
+check the parent subnet; existing helper costs compose the measured liveness read. The contract
+node read envelope includes its additional parent read. Raw admission/removal/promotion helpers
+are internal and require the enclosing live-subnet check, keeping it outside per-node loops.
+
+Measurements use pinned CLI 60.0.0, compiled Wasm, 20 repeats, proof recording, and verification.
+Fixed removal fixtures fill the 512 admitted / 64 queued node ceilings, maximum subnet metadata,
+and all physical slots. Activation separately measures successful activation and removal; its
+weight uses their componentwise maximum. Epoch preliminaries sample every production subnet count
+from zero to 16. Each of the 63 stages has populated and empty measurements (20 execution samples
+and one storage sample per case). Heterogeneous stages are never fitted to an affine `s` model:
+the merger installs their individual maxima with 10% plus 1 microsecond execution margin, a
+4 KiB trie allowance, and at least two reads plus one write. Progress persistence has its own
+measured weight and an additional trie/dispatch allowance. Incomplete stage data is rejected.
+
+```bash
+bash .maintain/benchmark-subnet-cleanup.sh /tmp/network-subnet-cleanup-benchmarks
+python3 .maintain/merge-subnet-cleanup-weights.py /tmp/network-subnet-cleanup-benchmarks
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s .maintain/tests \
+  -p 'test_subnet_cleanup_weights.py'
+```
+
+The verified benchmark runtime SHA-256 is
+`2e7266421604a4f5a36c0808237d35b8ece4628e5a46095ce3a851cd5f61bf85`.
+Immediate removal performs **16 reads and 22 writes**, independent of node population and cleanup
+backlog. Its production RocksDB reservation is **3.013019 ms and 346,868 proof bytes**. Owner and
+collective removal reserve 3.094372 ms / 347,035 bytes and 3.137585 ms / 346,831 bytes respectively.
+The largest individual cleanup-stage reservation is 0.3296323 ms / 5,317 bytes, before the separate
+selector/progress costs. These are charged weights from the measured models, not end-to-end block
+timings. All 3,171 recorded timing/storage samples fit their installed time and proof envelopes.
+
+The benchmark-enabled pallet suite passed 1,272 tests (one existing ignored test). After installing
+the final measurements, all 15 focused cleanup/benchmark checks passed. Four merger tests verify
+per-stage coverage, rejection of missing samples, preservation of unrelated models, and enum order.
+The final runtime checks passed: 17 production tests, 24 Revive contract tests (including first-call
+withdrawal before/after cleanup and precompile benchmark fixtures), the runtime integrity check,
+and six precompile ABI/coverage tests. The broader Python tooling suite still has an existing
+`test_node_metadata_weights` assertion expecting four manual allowances; the unchanged baseline
+already contains eight. The focused cleanup merger suite passes independently.
+
+The runner records the source archive/diff, runtime hash, raw samples, and generated fixed models.
+The per-stage table and both fixed-model implementations are installed together. Idle storage
+reclamation remains best effort; a busy chain can retain residual records indefinitely without
+blocking exits or allowing removed subnets to resume consensus.
+
+## Batched consensus failures and hook refunds (2026-11-24)
+
+Reward settlement collects failed operations in memory, then appends the original individual
+FIFO records in one batch. The queue cursor and `ConsensusOperationsQueued` event are
+written once per nonempty batch. The event carries the subnet, first wrapping operation ID,
+record count, and shared expiry. Idle retry, expiry, frozen recipients/generations, payout
+amounts, and slash reservations retain their behavior. Early settlement returns still flush
+the batch. Failed slashes retain their separate atomic reservation and single append.
+
+Persistence was subsequently made infallible at the application level: reward appends no
+longer open a transaction or return an error, and single-slash appends perform all reservation
+validation before the first write. There is no fallible step between the reservation and FIFO
+writes. Reward allocation reporting is checked before crediting instead of asserting after it,
+and missing-proposer event capacity cannot panic the slot. The measured weights below are
+retained conservatively; removing the enqueue transaction does not claim new lower coefficients.
+Benchmark fixtures now exercise the infallible reward appender.
+
+Slot admission reserves the measured maximum batch (`historical_items + 3`), then the hook
+returns unused enqueue weight to the block in both dimensions. The refund cannot reduce the
+rejected/cancelled settlement envelope or any non-enqueue work. The internal meter keeps the
+full reservation through optional work; the refund itself does not change that admission.
+
+Measurements used the pinned-SDK node CLI 60.0.0, compiled Wasm, proof recording and
+verification, 50 steps, 20 repeats, and maximum time/PoV analysis. Empty and nonempty queues
+each have 1,000 timing samples and 50 storage samples over 1–515 records; the single append
+has 20 timing samples and one storage sample. Every recorded sample fits its charged time
+and proof model. Both weight implementations take the componentwise maximum of the two batch
+models, and the independent single-append method retains its previous floor.
+
+```bash
+SKIP_FRAME_STORAGE_ACCESS_TEST_RUNTIME_WASM_BUILD=1 SKIP_PALLET_REVIVE_FIXTURES=1 \
+  cargo build --release --locked --offline -p hypertensor-runtime --features runtime-benchmarks
+CONSENSUS_ENQUEUE_SKIP_BUILD=1 \
+  bash .maintain/benchmark-consensus-enqueue.sh /tmp/network-consensus-enqueue-benchmarks
+python3 .maintain/merge-consensus-enqueue-weights.py \
+  /tmp/network-consensus-enqueue-benchmarks/weights.rs
+```
+
+The runner records the commit, source diff, runtime hash, raw measurements, CLI output, and
+partial generated weights. The benchmark runtime SHA-256 was
+`17a552a1a81deec7653ed8f39536dd38b845f2eefd0b495a9d4cac5ca5c1a5f8`.
+
+With production RocksDB costs, the 515-record batch reserves 53.046412128 ms and 1,837 proof
+bytes, versus the former repeated single-append reservation of 288.292880 ms and 994,465 bytes.
+For the same healthy 512-node slot with the minimum queue component, mandatory-plus-optional
+hook accounting falls from 859.744928280 ms to 571.452048280 ms after refund (42.99% to 28.57%
+of a 2,000 ms block). Proof accounting falls from 14,771,930 to 13,777,465 bytes (44.02% to
+41.06% of 32 MiB). These are charged-weight calculations using measured component models,
+not new end-to-end execution timings or an increase to the supported 512-node limit.
+
+Validation passed: 1,257 pallet tests and benchmark fixture checks (one existing ignored test),
+17 production-runtime tests, and the runtime integrity test. The expanded failure suite also
+passes at 512 nodes: a healthy round refunds the entire batch allowance in both dimensions,
+while failures at every destination persist all 515 operations without an enqueue refund.
+Coverage includes partial failures, zero-score early returns, FIFO wraparound, atomic slash
+reservations, unchanged idle retries, and exact/insufficient mandatory-slot budgets.
+Transaction-limit fault injection covers accepted rounds at both 4 and 512 nodes, rejected
+rounds, and missing proposals. Every round completes and elects again; failed rewards and
+reserved slashes survive for exactly-once idle payment after the injected failures are repaired.
+An invalid slash reservation still leaves both the queue and existing reservations unchanged.
+
+## Single-call Overwatch submissions (2026-11-22)
+
+Commit and reveal now accept one successful complete batch per node and epoch.
+Invalid batches, duplicate subnet IDs, and repeat submissions fail without writes;
+only successful native calls return `Pays::No`. Reveal completeness uses stored
+commitments and the hard subnet bound, including after subnet removal or a decrease
+of the mutable admission limit.
+
+The successful commit fixture starts with no commitment row, and the successful
+reveal fixture starts with no reveal row for its caller. Other nodes populate the
+maximum aggregate state. Five extra benchmarks cover a late invalid commit, a
+repeat commit, an incomplete reveal against a maximum commitment row, a late hash
+mismatch with maximum-length salts, and a repeat reveal. Fixed rejection envelopes
+apply at every submitted length, so small rejected calls cannot undercharge reads
+of maximum-sized rows. The existing bounds remain part of the componentwise maximum.
+Only `commit_overwatch_subnet_weights` and `reveal_overwatch_subnet_weights` changed
+in the two weight implementations; the `WeightInfo` interface is unchanged.
+
+Measurements used the pinned-SDK node CLI 60.0.0 and a rebuilt benchmark runtime,
+compiled Wasm, proof recording and verification, 50 steps, 20 repeats, and maximum
+time/PoV analysis. Both successful benchmarks sampled every batch size from 1 to
+16 (1,000 timing samples each); each fixed rejection case has 20 timing samples.
+The runtime Wasm SHA-256 was
+`70116f95e5ebdb87e968672ed2f9f48c412e7e2203107b6c4ace85bc15223672`.
+The generated artifact's UTC date is 2026-11-23; the local run date above is
+America/New_York.
+
+```bash
+SKIP_FRAME_STORAGE_ACCESS_TEST_RUNTIME_WASM_BUILD=1 SKIP_PALLET_REVIVE_FIXTURES=1 \
+  cargo build --release --locked -p hypertensor-runtime --features runtime-benchmarks
+OVERWATCH_SUBMISSIONS_SKIP_BUILD=1 \
+  .maintain/benchmark-overwatch-submissions.sh /tmp/overwatch-submission-benchmarks
+python3 .maintain/merge-overwatch-submission-weights.py \
+  /tmp/overwatch-submission-benchmarks/weights.rs
+```
+
+The runner records the source diff, source commit, Wasm hash, raw measurements,
+CLI output, and partial generated weights. Use a node built against the pinned SDK;
+the standalone bencher described below has an incompatible host interface.
+
+Validation passed: 963 network tests (one existing ignored test), 164 Overwatch
+tests and benchmark fixture checks with `runtime-benchmarks`, and four targeted
+runtime tests against the merged weights. The signed capacity test uses 16 entries,
+64-byte reveal salts, the full opening snapshot, and the network's maximum hook
+reservation. Native encoded commits/reveals are 686/1,486 bytes; successful calls
+pay zero inclusion fees with zero tips, while rejected calls pay fees. The precompile
+test also verifies batch rejection and preserves contract gas charging. Formatting
+checks still report pre-existing differences outside the changed code.
+
+
+## Fixed subnet delegation minimum (2026-11-08)
+
+Activation, periodic survival checks, and RPC reporting now read the configured base balance
+directly. The factor setter and formula helper benchmarks and weight methods were removed.
+There are 239 surviving `WeightInfo` methods in the trait and in each implementation. The
+activation fixture no longer seeds other subnets solely to measure a delegation scan; epoch
+preliminaries still exercise the bounded subnet scan, health checks, and capacity recheck.
+
+The two affected weights, `activate_subnet` and `do_epoch_preliminaries`, were regenerated from
+the release benchmark runtime using the matching node CLI, compiled Wasm, 50 steps, 20 repeats,
+maximum timing/PoV analysis, proof recording, and verification. The current production runtime
+caps physical subnets at 16, so the explicit range is 0–16; the recorded samples include every
+integer in that range, including the empty network and maximum capacity. Both implementations
+retain their existing capacitor-removal and pending-liability safety allowances. All other
+surviving weight method bodies are unchanged.
+
+```bash
+SKIP_FRAME_STORAGE_ACCESS_TEST_RUNTIME_WASM_BUILD=1 SKIP_PALLET_REVIVE_FIXTURES=1 \
+  cargo build --release --locked -p hypertensor-node --features runtime-benchmarks
+target/release/hypertensor-node benchmark pallet \
+  --runtime target/release/wbuild/hypertensor-runtime/hypertensor_runtime.compact.compressed.wasm \
+  --genesis-builder runtime --pallets pallet_network \
+  --extrinsic activate_subnet,do_epoch_preliminaries \
+  --low 0 --high 16 --steps 50 --repeat 20 --min-duration 0 \
+  --wasm-execution compiled --output-analysis max --output-pov-analysis max \
+  --output /tmp/subnet-minimum-weights.rs \
+  --json-file /tmp/subnet-minimum-measurements.json \
+  --template .maintain/frame-weight-template.hbs
+```
+
+The skip flags bypass unrelated SDK test-runtime and Revive fixture builds; they do not skip
+the Hypertensor benchmark Wasm. The installed standalone bencher 0.11.0 uses an incompatible
+storage-key host interface, so this regeneration uses the node built against the pinned SDK.
+Validation passed: 877 network tests (one existing ignored test), 36 collective tests,
+258 benchmark/capacity tests, eight runtime tokenomics tests, and the precompile call-manifest
+test. The manifest now contains 156 calls with all surviving indices unchanged.
+
+## Node classification follow-up (2026-10-17)
+
+The runtime now uses Queued, Probation, and Active. In the historical measurements below,
+"active nodes" meant the admitted population, now represented by `TotalAdmittedSubnetNodes`;
+"registered nodes" meant Queued nodes. Pending-removal storage and removal weight methods now
+use admitted/queued terminology. The earlier measurements and conclusions below predate this
+change. Test and benchmark fixtures now use the three-state schema, with dedicated lifecycle,
+RPC, and contract-code coverage. Surviving weight coefficients have been retained. Fixture tests
+do not regenerate measured weights: mixed Probation/Active settlement, mass promotion, and removal
+branches still need benchmarking before claiming lower block weight or renewed weight coverage.
+
+Symbol references and example commands below use current admitted/queued names; archived measurements
+retain their original source. The metadata weight-generation list now contains 57 surviving methods.
+Its merge helper preserves both pending-removal scan allowances under their current names, with a
+regression check against both weight implementations. These tooling corrections do not change any
+weight coefficient or establish new benchmark coverage.
+
 ## Automated Overwatch eligibility-removal addendum (2026-08-31)
 
 Validator reputation and the automated Overwatch qualification policy were deleted directly. The
@@ -39,46 +268,38 @@ Final validation after the guarded 37-method, two-implementation splice was:
 - ordinary pallet regression tests: 785 passed, 0 failed;
 - generated benchmark harness: 222 passed, 0 failed (220 public plus two extras);
 - RPC wire-shape tests: 6 passed, 0 failed; custom RPC tests: 3 passed, 0 failed;
-- pallet, runtime-benchmark runtime, runtime API, and precompile checks passed;
-- Solidity compilation and TypeScript/Markdown formatting checks passed;
+- pallet, runtime-benchmark runtime, and runtime API checks passed;
 - structural parity and component-wise removal-envelope assertions passed;
 - `cargo fmt --all -- --check` and `git diff --check` passed; and
 - the repository-wide search found no deleted eligibility/reputation symbol.
 
-The checked-in EVM TypeScript project still requires its generated
-`@polkadot-api/descriptors` package before `tsc --noEmit` or chain-backed tests can run. Solidity
-compilation and ABI/Solidity/precompile selector parity do not depend on that missing generated
-package and were verified separately.
-
 ## Reward-first pending-removal addendum
 
-Reward settlement no longer performs physical node removal. It writes at most one bounded active
-set and one bounded registered set per subnet settlement, emits one bounded event, and leaves
+Reward settlement no longer performs physical node removal. It writes at most one bounded admitted-node
+set and one bounded queued-node set per subnet settlement, emits one bounded event, and leaves
 physical cleanup to independently admitted post-election work or authenticated node calls. The
 old four-removals-per-settlement model and `MaxConsensusNodeRemovalsPerSettlement` selector have
 therefore been retired.
 
 The benchmark fixtures now assert logical quarantine rather than inline deletion:
 
-- rejected and emergency settlements stop after marker persistence and retain all physical nodes;
-- accepted queue removal retains the registered record, removes it from `SubnetNodeQueue`, and
-  writes `PendingRegisteredNodeRemovals`;
+- rejected settlements stop after marker persistence and retain all physical nodes;
+- accepted queue removal retains the queued record, removes it from `SubnetNodeQueue`, and
+  writes `PendingQueuedNodeRemovals`;
 - regular election uses the physical candidate count for selection while persisted eligibility is
   filtered through one pending-set snapshot;
 - proposal fixtures exercise the frozen elected-round source and the two pending-set reads.
 
 The focused compiled-Wasm regeneration was run at 50 steps and 20 repeats. The two pending-set scan
-selectors, regular/emergency/fallback election, regular/emergency proposal, and every affected
+selectors, election, proposal, and every affected
 node-addressed dispatch now use measured storage metadata and timing constants. Election and
 proposal still compose the scan selectors at their reachable maximums because their normal
 fixtures cannot simultaneously maximize pending-set decoding and successful output persistence.
-`elect_validator_expired(x, e)` likewise keeps the complete emergency-election envelope, safely
-covering an active emergency scan that falls back to the regular set.
 
 Settlement keeps one small conservative marker envelope in addition to its generated branch. This
-represents the independent maximum active-marker insertion case, which is mutually exclusive with
+represents the independent maximum admitted-node marker insertion case, which is mutually exclusive with
 paying every healthy node in the accepted fixture. Per-node physical cleanup reserves the complete
-generated active/registered removal branch plus marker clearing before mutation; dispatch cleanup
+generated admitted/queued removal branch plus marker clearing before mutation; dispatch cleanup
 uses the dynamic maximum branch surcharge. These deliberate compositions favor a simple auditable
 upper bound without coupling reward completion to cleanup capacity.
 
@@ -106,16 +327,15 @@ The following limits are now protocol invariants rather than assumptions made on
 | Domain | Bound | Weight-selection storage |
 |---|---:|---|
 | Physical subnet records, including the rotation subnet | 17 | `TotalSubnets` |
-| Active/electable nodes per subnet | 512 | `TotalActiveSubnetNodes`, `TotalSubnetElectableNodes` |
+| Admitted/electable nodes per subnet | 512 | `TotalAdmittedSubnetNodes`, `TotalSubnetElectableNodes` |
 | Nodes owned by one validator | 512 | `TotalValidatorNodes` |
-| Registered queue entries and initial-validator identities | 64 | `TotalSubnetNodes - TotalActiveSubnetNodes`; bounded registration inputs |
-| Emergency validator snapshot | 64 | fixed maximum branch / emergency branch envelope |
+| Queued entries and initial-validator identities | 64 | `TotalSubnetNodes - TotalAdmittedSubnetNodes`; bounded registration inputs |
 | Overwatch nodes | 64 | `TotalOverwatchNodes` |
 | Overwatch reveal subnets | 17 | `ActiveOverwatchRevealStats` |
 | Overwatch reveal records | 1,088 (`64 * 17`) | `PendingOverwatchSettlement.reveal_records` |
 | Ready-swap queue | 1,000 | `SwapQueueCount` |
-| Pending active removals per subnet | 512 | `PendingActiveNodeRemovals` bounded set |
-| Pending registered removals per subnet | 64 | `PendingRegisteredNodeRemovals` bounded set |
+| Pending admitted removals per subnet | 512 | `PendingAdmittedNodeRemovals` bounded set |
+| Pending queued removals per subnet | 64 | `PendingQueuedNodeRemovals` bounded set |
 | Overwatch reveal salt | 64 bytes | `BoundedVec` in `OverwatchReveal` |
 | Validator-owned nodes repaired lazily after subnet removal | 512 | `TotalValidatorNodes`; owner-local dispatches reserve the maximum cleaner weight |
 
@@ -131,18 +351,18 @@ whitelist rotation from growing a removal proof outside the generated domain.
 | `commit_overwatch_subnet_weights` | `x = 1..17` distinct live subnets | `SubnetsData` is max-filled for each per-item existence read. The node's bounded commit row starts with `17 - x` disjoint entries, so every sample decodes and rewrites a cumulatively full 17-entry row. Duplicate/invalid subnet filtering cannot increase work beyond `x`. | Correct after update. Repeated-call subnet churn cannot exceed the row bound, and validation completes before the single row write. |
 | `reveal_overwatch_subnet_weights` | `x = 1..17` new reveal records | Reads `x` maximum-length committed hashes/salts and rewrites one bounded reveal row. `ActiveOverwatchRevealStats` and all other reveal rows start at the largest reachable subnet/record pre-state while leaving exactly the measured entries absent. | Correct after update. The salt, row, and aggregate proof sizes are bounded and maximized, and validation completes before either aggregate or row storage is written. |
 | `set_validator_node_delegate_stake_weights` | `x = 1..512` validator-owned nodes and exact update entries | `TotalValidatorNodes` selects `x`; `ValidatorSubnetNodes` is populated across the largest reachable outer-map domain, and both the old and replacement `ValidatorNodeDelegateStakeWeights` maps contain `x` normalized entries. | Correct after update. Runtime requires a complete, duplicate-free, exact allocation, matching the benchmark. |
-| `elect_validator` | Regular `x = 3..512`; emergency `e = 3..64`; expired/fallback `x,e` | Regular election maxes the physical election-slot vector. Both bounded pending sets are loaded once; candidate filtering and the circular successor scan are then in memory. Emergency election decodes `e` complete node records. | Regenerated. Hook admission takes the maximum reachable branch; the expired model additionally composes a complete emergency scan before regular fallback. |
-| `do_remove_subnet` | `a = 1..512` active nodes, `r = 1..64` registered nodes, `o = 1..64` subnet-local Overwatch peer entries; two fixed cleanup components | Measures all subnet-keyed `clear_prefix` operations and scalar/index updates. It does not scan validator-wide ownership/allocation maps or the global Overwatch forward index. Maximum bootnodes, bootnode access, paused metadata, slot assignments, initial-validator maps, and emergency snapshots are represented. | Correct after update. Validator indexes are repaired by a separately benchmarked owner-local cleaner using a fixed 512-node worst case; Overwatch forward entries are repaired by the affected node's peer update (bounded by 17 physical subnets). `NodeRegistrationInitialValidatorIds`/`InitialValidatorData` and emergency cleanup remain fixed maximum components because those lifecycle values are not independent of `a/r`. |
-| `remove_active_subnet_node` | `n = 1..512` total nodes owned by the validator; small and large `e` election-state regions plus dispatch wrappers | Max-fills `ValidatorSubnetNodes`, `ValidatorNodeDelegateStakeWeights`, node/index records, election slots, and emergency data. A separate `SubnetNodeValidatorId` selector is charged before the branch model. | Correct after update. Models no longer use outer-subnet count and same-subnet count as incomplete proxies for total encoded ownership. |
-| `remove_registered_subnet_node` | `n = 1..512` total validator ownership and `r = 1..64` registered queue entries; dispatch wrapper included | Covers queue decode/rewrite, registered node value, ownership and allocation maps, scalar counters, and indexes. | Correct after update. Runtime selector values are maintained on registration and all removal paths. |
+| `elect_validator` | `x = 3..512` physical candidates | Max-fills the physical election-slot vector. Both bounded pending sets are loaded once; candidate filtering and the circular successor scan are then in memory. | Hook admission reserves the election model with the maximum pending-set scans. |
+| `do_remove_subnet` | Fixed immediate removal | Takes the maximum-size subnet record, frees reusable mappings and the bounded physical-slot set, removes authority/registration records, subtracts scalar membership counts, and enqueues a compact cleanup job. No node/metadata prefixes or initial-validator maps are read or deleted. | Replaced by the November deferred-cleanup measurements above. Validator-wide indexes retain their separately benchmarked owner-local repair. |
+| `remove_admitted_subnet_node` | `n = 1..512` total nodes owned by the validator; small and large `e` election-state regions plus dispatch wrappers | Max-fills `ValidatorSubnetNodes`, `ValidatorNodeDelegateStakeWeights`, node/index records, and election slots. A separate `SubnetNodeValidatorId` selector is charged before the branch model. | Correct after update. Models no longer use outer-subnet count and same-subnet count as incomplete proxies for total encoded ownership. |
+| `remove_queued_subnet_node` | `n = 1..512` total validator ownership and `r = 1..64` queued entries; dispatch wrapper included | Covers queue decode/rewrite, queued node value, ownership and allocation maps, scalar counters, and indexes. | Correct after update. Runtime selector values are maintained on registration and all removal paths. |
 | `handle_subnet_emission_weights` | `x = 1..17` eligible subnet rounds plus an empty branch | Iterates subnet keys, reads every elected round, and uses maximum 512-entry eligible node/identity collections so `contains_key` proofs are measured at the reachable encoded maximum. Both branches independently seed a valid 17-key effective Overwatch cache, including raw keys for subnets no longer live. | Correct after update. Empty live state has its own fixed benchmark without assuming an empty latest-only cache. |
 | `execute_ready_swap_calls` | Queue `q = 1..1000`; homogeneous ready prefixes `x = 1..1000`; three mixed vertices `x = 3..1000` | Separates `SwapQueueOrder` decode/rewrite from per-call work. Validator and subnet destinations use max-filled metadata; refunds use maximum unbonding ledgers. Mixed validator-, subnet-, and refund-dominant fixtures include the union of all branch proofs. Public swap benchmarks enqueue into a queue at `MaxSwapQueueLength - 1`. | Correct after update. Hook binary search and final consumption use the same homogeneous/mixed envelope, including the 1,000-call boundary. Existing-destination credit rejection followed by an exact refund is covered by adding one complete refund model per admitted call. |
-| `do_epoch_preliminaries` | `x = 0..17` physical subnet records | Uses maximum `SubnetsData` values, captures the six-component locked-TVL base once on delegate-stake removal epochs, and includes the compact removal selectors read for each subnet before any variable cleanup is admitted. Actual removal is composed through `try_do_remove_subnet`. | Correct and conservative. Every subnet in one pass uses the same funding base. Selector reads are also reserved by the removal helper, producing safe double reservation when removal occurs. |
+| `do_epoch_preliminaries` | `x = 0..16` production physical subnet records | Uses maximum `SubnetsData` values and the shared funding threshold. Actual removal is admitted separately through the fixed `try_do_remove_subnet` reservation. | Regenerated without the former node-count removal selectors. No removal read occurs before its complete fixed reservation fits. |
 | `advance_overwatch_epoch` | Fixed maximum close with 64 revealing nodes; separate no-op branch | The close fixture seeds 64 canonical validator-to-Overwatch-node relationships with unequal 18-decimal stakes, then verifies the complete bounded settlement snapshot. | Correct after snapshot update. The fixed weight covers every membership and stake read needed to build the close-time snapshot; later node removal may purge an entry before settlement. |
 | `calculate_overwatch_rewards` | Empty; `r = 1..17`; `r = 17..64`; `r = 64..1088` | The three regions reflect the correlation between at most 64 revealing nodes and 17 revealed subnets. Fixtures seed an exact reveal matrix, compact pending header, matching close-time stakes with exponent `0.9`, and the maximum prior 64-node by 17-subnet latest-only input/cache that finalization replaces. | Correct after snapshot update. Boundary values use the component-wise maximum of adjacent regressions, and even an empty new epoch measures replacement of maximum prior latest-only state. |
-| `emission_step` | Accepted/rejected `h = 3..512`; emergency `h = 64..512`; accepted queue `q = 1..64`; below-min reputation `h = 3..512`; non-attestors `a = 1..509`; missing and selector branches | Settlement fixtures include bounded marker writes and no physical deletion. Election, cleanup, queue activation, and burn maintenance are independently admitted after the complete settlement envelope. | Regenerated. The accepted path composes both reputation loops and the settlement-only marker reserve; physical-removal weights are consumed only by deferred cleanup. |
-| `propose_attestation` | Regular 512-node and emergency 64-validator frozen rounds | Loads both pending sets once, filters scores before canonical duplicate/overflow handling, and filters reward/quorum/attestor snapshots from the frozen elected round. | Regenerated. Both generated proposal weights retain measured maximum pending-set scan compositions. |
-| pending cleanup and node calls | Active scan `a = 1..512`; registered scan `r = 1..64`; physical active `n,e`; physical registered `n,r`; normal and pending dispatch branches | `pending_active_removal_scan(a)` and `pending_registered_removal_scan(r)` cover bounded-set decode/materialization plus a full deterministic membership scan. Slot cleanup then uses the existing complete generated physical removal branch per admitted ID. Node-addressed dispatches select the pending branch dynamically after authentication and reserve maximum active/registered cleanup plus marker proof. | Correct after focused regeneration and conservative maximum-branch composition. |
+| `emission_step` | Accepted/rejected `h = 3..512`; accepted queue `q = 1..64`; below-min reputation `h = 3..512`; non-attestors `a = 1..509`; missing and selector branches | Settlement fixtures include bounded marker writes and no physical deletion. Election, cleanup, queue admission, and burn maintenance are independently admitted after the complete settlement envelope. | Regenerated. The accepted path composes both reputation loops and the settlement-only marker reserve; physical-removal weights are consumed only by deferred cleanup. |
+| `propose_attestation` | 512-node frozen rounds | Loads both pending sets once, filters scores before canonical duplicate/overflow handling, and filters reward/quorum/attestor snapshots from the frozen elected round. | Regenerated. The generated proposal weight retains measured maximum pending-set scan compositions. |
+| pending cleanup and node calls | Admitted scan `a = 1..512`; queued scan `r = 1..64`; physical admitted `n,e`; physical queued `n,r`; normal and pending dispatch branches | `pending_admitted_removal_scan(a)` and `pending_queued_removal_scan(r)` cover bounded-set decode/materialization plus a full deterministic membership scan. Slot cleanup then uses the existing complete generated physical removal branch per admitted ID. Node-addressed dispatches select the pending branch dynamically after authentication and reserve maximum admitted/queued cleanup plus marker proof. | Correct after focused regeneration and conservative maximum-branch composition. |
 | `precheck_subnet_consensus_submission` | `x = 3..512` snapshot entries plus a missing branch | Uses the elected round and consensus snapshot at `x`, with proposal args and attestation payloads stored separately from the compact main submission. `SubnetConsensusSubmissionMaxItems` lets the hook reserve `x` without decoding the large value first. | Correct after update. All caller-controlled consensus vectors are capped at 512 before iteration. |
 | `calculate_subnet_weights` | `x = 0..17` eligible subnets | Uses maximum-size elected rounds for each historical subnet-election membership check and exact latest-effective Overwatch/default inputs. | Correct after update. Zero-subnet state remains explicitly sampled, and historical Overwatch outputs are not an allocation fallback. |
 
@@ -157,20 +377,22 @@ and queue-consumption updates.
 
 Some storage values remain encoded as ordinary `Vec`/`BTreeMap` types, but their growth paths now
 enforce the same compile-time limits used by their benchmark. This applies in particular to the
-initial-validator whitelist/history, validator ownership/allocation maps, emergency snapshots, and
+initial-validator whitelist/history, validator ownership/allocation maps, and
 consensus submissions. Maximum-value fixtures are used where a value contributes proof size but
 does not provide an independent runtime selector.
 
-Subnet removal immediately clears all subnet-keyed state with `clear_prefix`. It intentionally
-leaves owner-wide validator ownership/allocation entries and Overwatch forward peer entries for
-bounded owner-local repair. Validator node registration and validator self-removal reserve the fixed
+Subnet removal immediately detaches lifecycle state and membership totals. Configuration, node
+records/indexes, and subnet-local consensus history are deleted incrementally by `on_idle`. The
+worker never scans a global backlog or changes counters or balances. Owner-wide validator
+ownership/allocation entries and Overwatch forward peer entries retain bounded owner-local repair. Validator node registration and validator self-removal reserve the fixed
 maximum `clean_validator_subnet_nodes()` weight; Overwatch peer updates scan only that node's bounded
 17-subnet map. RPC output filters stale Overwatch forward entries until the owner next updates.
 
-Four generated helper methods (`graduate_class`, `insert_node_into_election_slot`,
-`get_min_subnet_delegate_stake_balance`, and the informational `calculate_subnet_weights`) do not
-currently have a direct `WeightInfo` call site. Their helpers execute inside outer benchmarked
-paths, so this is harmless generated API surface rather than an uncharged runtime path.
+Two surviving generated helper methods (`insert_node_into_election_slot`
+and the informational `calculate_subnet_weights`) have no
+direct `WeightInfo` call site; they execute inside outer benchmarked paths. The former graduation
+weight method has been removed. `promote_probation_node_to_active` is now an extra benchmark, not
+a standalone `WeightInfo` method; its settlement coverage still requires measured regeneration.
 
 `SubnetNodeValidatorId` is retained as exit-state after a node leaves so staking/unbonding claims
 can still resolve ownership. Removal benchmarks and cleanup assertions intentionally account for
@@ -178,17 +400,19 @@ that retained state rather than assuming the mapping is deleted with live node d
 
 ## Intentional conservative reservations
 
-- Subnet removal always composes the fixed Registered-initial-map and emergency cleanup weights,
-  although those maximum values belong to mutually exclusive lifecycle states.
-- Election and emission admission take the maximum complete regular, emergency, expired/fallback,
-  accepted, rejected, and missing branch envelopes when compact state cannot identify the branch
+- Immediate subnet removal uses a fixed benchmark. Idle stages use per-stage maxima of their
+  populated and empty cases, with execution and trie allowances; each step reserves progress
+  persistence before deleting anything.
+- Emission admission takes the maximum complete accepted, rejected, and missing branch
+  envelopes when compact state cannot identify the branch
   cheaply. Independent pending-set or marker envelopes remain composed where maxima are mutually
   exclusive in a single benchmark fixture.
 - Ready-swap admission uses the maximum homogeneous/mixed affine vertex, adds the one-item
   boundary reserve at a 1,000-call mixed prefix, and composes one complete refund allowance per
   call so failed destination credit plus refund is covered.
-- `do_epoch_preliminaries` includes removal-selector reads in its per-subnet model while
-  `try_do_remove_subnet` also charges those reads before cleanup.
+- Lifecycle guards compose the measured `subnet_existence_check` cost into election, settlement,
+  queue maintenance, and node-addressed dispatch budgets. The dispatch surcharge reserves six
+  checks to cover selection, authentication, and nested helpers conservatively.
 - Empty historical queues are occasionally charged at the one-item queue boundary. This is an
   overcharge only; no variable collection is read without a prior reservation.
 
@@ -225,14 +449,14 @@ For the 2026-08-30 pending-removal addendum, final validation is:
 - `git diff --check`
 
 The focused pending-removal regeneration rebuilt the benchmark runtime and used the same settings
-as the existing generated file. The reproducible command shape is:
+as the existing generated file. The equivalent command shape with current benchmark names is:
 
 ```bash
 cargo build --release -p hypertensor-node --features runtime-benchmarks
 /home/bob/.cargo/bin/frame-omni-bencher v1 benchmark pallet \
   --runtime target/release/wbuild/hypertensor-runtime/hypertensor_runtime.compact.compressed.wasm \
   --pallet pallet_network \
-  --extrinsic elect_validator,elect_validator_emergency,elect_validator_expired,pending_active_removal_scan,pending_registered_removal_scan,propose_attestation,propose_attestation_emergency,attest,remove_subnet_node,update_node_hotkey,add_node_stake,remove_node_stake,update_node_unique,update_node_non_unique,update_node_peer_info,update_node_bootnode_peer_info,update_node_client_peer_info,emission_step,emission_step_accepted_queue_mutations,emission_step_accepted_queue_mutations_front,emission_step_accepted_below_min_weight_reputation,emission_step_accepted_non_attestor_reputation,emission_step_missing,emission_step_rejected,emission_step_emergency \
+  --extrinsic elect_validator,pending_admitted_removal_scan,pending_queued_removal_scan,propose_attestation,attest,remove_subnet_node,update_node_hotkey,add_node_stake,remove_node_stake,update_node_unique,update_node_non_unique,update_node_peer_info,update_node_bootnode_peer_info,update_node_client_peer_info,emission_step,emission_step_accepted_queue_mutations,emission_step_accepted_queue_mutations_front,emission_step_accepted_below_min_weight_reputation,emission_step_accepted_non_attestor_reputation,emission_step_missing,emission_step_rejected \
   --steps 50 \
   --repeat 20 \
   --wasm-execution compiled \
@@ -244,8 +468,7 @@ cargo build --release -p hypertensor-node --features runtime-benchmarks
 
 Only the selected generated regions were merged. The pending-set scan selectors remain composed
 into election/proposal and cleanup because maximum pending-set decoding and maximum successful
-output persistence cannot be reached in one fixture. The emergency election composition likewise
-retains the complete fallback branch. Settlement retains its explicit marker reserve because its
+output persistence cannot be reached in one fixture. Settlement retains its explicit marker reserve because its
 maximum healthy payout fixture and maximum threshold-crossing marker writes are mutually exclusive.
 
 A post-generation structural audit also confirmed that all 225 active `#[benchmark]` functions
@@ -306,9 +529,9 @@ cleanup: subnet activation and the two public subnet-removal calls, `do_remove_s
 node unstaking, validator node-allocation updates, and Overwatch peer updates. A subsequent
 four-method run regenerated validator self-removal, collective node removal, node unstaking, and
 validator allocation updates after narrowing validator cleanup to node registration and validator
-self-removal only. The removal model now has only `a/r/o` subnet-local components; its maximum
+self-removal only. That earlier removal model had `a/r/o` subnet-local components; its maximum
 RocksDB ref-time reservation is approximately `888.5e9`, below the runtime's `1e12` hook ref-time
-limit. The validator cleaner uses a fixed maximum 512-node model and is never executed by the
+limit. The November deferred-cleanup model supersedes that removal weight. The validator cleaner uses a fixed maximum 512-node model and is never executed by the
 consensus or collective removal paths.
 
 Seven queued-swap execution weights were regenerated on 2026-08-30 after introducing non-blocking
@@ -316,3 +539,55 @@ rotation for mature items whose refunds cannot be recorded. The queue-rebuild be
 the all-rotated case using the same bounded per-ID pushes as production. The six homogeneous and
 mixed execution envelopes were regenerated in the same 50-step, 20-repeat compiled-Wasm run with
 proof recording and verification enabled. Only those seven generated method regions were merged.
+
+## BABE randomness integration (2026-09-21)
+
+Network now reads `Babe::Randomness` and `Babe::EpochStart` through
+`pallet-randomness`. Election no longer reads the parent hash or includes the
+election block in its random subject. The unused scalar random-number helpers
+have been removed. The subsequent availability audit replaced the bounded
+rejection sampler with full-hash modular reduction: 32 arithmetic steps with no
+retry hashes and no exhaustion path for a nonempty pool.
+
+The three election methods in each `WeightInfo` implementation retain their
+previous measured reference time, read counts, and proof allowances. The old
+randomness path read the parent hash, system block number, and an 81-hash buffer;
+the replacement reads a 32-byte seed and the pair of epoch-start block numbers.
+The new path has no additional storage operations for range reduction. The storage
+annotations were updated to identify the BABE keys, while the larger existing
+envelopes remain in place. This change is not a hardware benchmark regeneration;
+regenerate these methods with the final candidate-commitment protocol and target
+validator hardware before launch.
+
+## Election-time attestor snapshots (2026-11-14)
+
+Seven production methods in both weight implementations were regenerated using
+compiled Wasm, 20 steps, 10 repeats, and `max` time/PoV analysis. Election combines
+distinct-identity and nonlinear multi-node profiles with maximum-size ownership
+and allocation records. The prior measured envelopes and all manual allowances
+remain floors; the production `WeightInfo` interface is unchanged. All 226 trait
+methods have exactly two implementations; the additional profile is measurement-only.
+
+The follow-up slot-budget review corrected the election fixtures to exercise
+general fractional powers rather than libm's `0.5` square-root shortcut. It added
+maximum pending-set scan allowances and an observed precheck timing margin, and
+selectively refreshed three production methods while preserving prior floors.
+The installed maximum mandatory subnet-slot reservation at 512 nodes is now
+469.012 ms and 10,868,091 proof bytes, below the unchanged 1-second/16-MiB allowance.
+All five fresh verified capacity profiles passed from 64 through 512 nodes; the
+full healthy hook peaked at 33.407109 ms in timing-only samples. The final-weight
+pallet/benchmark suite passed 1,111 tests (one ignored), runtime production passed
+14 tests, and generated runtime integrity passed. Real signed transfer, proposal,
+attestation, and small Revive calls fit after conservative hook reservations,
+including a modeled busy-Scheduler block.
+
+An unresolved preexisting history-pruning issue prevents a blanket full-hook
+budget guarantee: the pruning admission guard reserves fewer prefix reads than
+it can later charge, and history cleanup has no proof-size allowance. Capacity
+fixtures do not cover persisted retention backlogs. This finding is separate
+from the measured snapshot/settlement paths and needs its own benchmark and
+accounting correction.
+
+See the [measurement audit](../../.maintain/election-snapshot-audit.md) for exact
+commands, artifact paths, Wasm hashes, capacity measurements, extrinsic headroom,
+merge safeguards, and the pruning finding.

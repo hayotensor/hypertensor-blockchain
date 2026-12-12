@@ -8,16 +8,13 @@ use crate::{
     NewRegistrationCostMultiplier, OverwatchEpochLengthMultiplier, OverwatchNodeStakeBalance,
     OverwatchNodeValidatorId, OverwatchNodeWeights, OverwatchStakeWeightFactor,
     OverwatchSubnetWeights, OverwatchValidatorWhitelist, OverwatchWeightFactor,
-    PendingOverwatchSettlement, PendingSubnetDelegateStakeRewardsPercentage,
-    PendingSubnetDelegateStakeRewardsPercentageUpdate, QueueImmunityEpochs,
-    RegisteredSubnetNodesData, RewardsData, SubnetConsensusSubmission,
-    SubnetDelegateStakeRewardsPercentage, SubnetElectedValidator, SubnetName, SubnetNetFlow,
-    SubnetNetFlowSmoothedWeight, SubnetNetFlowSmoothingAlpha, SubnetNodeQueue,
-    SubnetOwnerPercentage, SubnetRemovalReason, SubnetWeightFactors, SubnetWeightFactorsData,
-    SubnetsData, TotalActiveSubnets, TotalDelegateStake, TotalElectableNodes,
-    TotalSubnetDelegateStakeBalance, TotalSubnetDelegateStakeCirculatingShares,
-    TotalSubnetDelegateStakeShares, TotalSubnetElectableNodes, NETWORK_OVERWATCH_SETTLEMENT_SLOT,
-    NETWORK_SUBNET_EMISSION_SLOT,
+    PendingOverwatchSettlement, QueueImmunityEpochs, QueuedSubnetNodesData, RewardsData,
+    SubnetConsensusSubmission, SubnetDelegateStakeRewardsPercentage, SubnetElectedValidator,
+    SubnetName, SubnetNetFlow, SubnetNetFlows, SubnetNodeQueue, SubnetRemovalReason,
+    SubnetWeightFactors, SubnetWeightFactorsData, SubnetsData, TotalActiveSubnets,
+    TotalDelegateStake, TotalElectableNodes, TotalSubnetDelegateStakeBalance,
+    TotalSubnetDelegateStakeCirculatingShares, TotalSubnetDelegateStakeShares,
+    TotalSubnetElectableNodes, NETWORK_OVERWATCH_SETTLEMENT_SLOT, NETWORK_SUBNET_EMISSION_SLOT,
 };
 use frame_support::traits::OnInitialize;
 use frame_support::weights::WeightMeter;
@@ -30,8 +27,6 @@ use sp_std::collections::btree_map::BTreeMap;
 // emission_step: See incentives_protocol.rs
 // 	- test_distribute_rewards_prioritized_queue_node_id: Tests node registration queue prioritization
 // 	- test_distribute_rewards_remove_queue_node_id: Tests removing node from registration
-// 	- test_distribute_rewards_graduate_idle_to_included: Tests graduating nodes
-// 	- test_distribute_rewards_graduate_included_to_validator: Tests emissions generation
 // handle_registration_queue
 // See:
 //  - test_distribute_rewards_prioritized_queue_node_id
@@ -39,7 +34,7 @@ use sp_std::collections::btree_map::BTreeMap;
 // handle_subnet_emission_weights: test_handle_subnet_emission_weights
 // calculate_subnet_weights: test_calculate_subnet_weights
 // precheck_subnet_consensus_submission: test_precheck_subnet_consensus_submission
-// calculate_rewards: test_calculate_rewards
+// calculate_rewards_with_policy: test_calculate_rewards_with_policy
 
 fn build_active_subnet_ids(count: u32) -> Vec<u32> {
     NewRegistrationCostMultiplier::<Test>::set(Network::percentage_factor_as_u128());
@@ -49,13 +44,13 @@ fn build_active_subnet_ids(count: u32) -> Vec<u32> {
     let end = 12;
 
     for s in 0..count {
-        let subnet_name: Vec<u8> = format!("net-flow-subnet-{s}").into();
+        let subnet_name: Vec<u8> = format!("balance-time-subnet-{s}").into();
         build_activated_subnet(subnet_name.clone().into(), 0, end, deposit_amount, amount);
     }
 
     let subnet_ids: Vec<u32> = (0..count)
         .map(|s| {
-            let subnet_name: Vec<u8> = format!("net-flow-subnet-{s}").into();
+            let subnet_name: Vec<u8> = format!("balance-time-subnet-{s}").into();
             SubnetName::<Test>::get(subnet_name).unwrap()
         })
         .collect();
@@ -99,6 +94,12 @@ fn seed_exact_prior_election_with_eligible_nodes(subnet_id: u32, epoch: u32, eli
                     .map(|validator_id| (subnet_node_id, validator_id))
             })
             .collect();
+        let weights = Network::snapshot_consensus_attestor_weights(
+            subnet_id,
+            &round.policy,
+            &round.eligible_validator_identity_ids,
+        );
+        crate::SubnetConsensusAttestorWeights::<Test>::insert(subnet_id, previous_epoch, weights);
     });
 }
 
@@ -124,9 +125,10 @@ fn test_calculate_overwatch_rewards() {
         let default_weight = Network::percentage_factor_as_u128();
         let overwatch_epoch = Network::get_current_overwatch_epoch_as_u32();
 
-        let overwatch_node_id = insert_overwatch_node_v2(1);
+        let overwatch_node_id = insert_overwatch_node(1, None);
         let starting_stake = 100;
         set_overwatch_node_stake(overwatch_node_id, starting_stake);
+        snapshot_overwatch_epoch();
 
         for s in 0..max_subnets {
             let subnet_name: Vec<u8> = format!("subnet-name-{s}").into();
@@ -185,8 +187,6 @@ fn test_calculate_overwatch_rewards() {
 // 		// See:
 // 		// 	test_distribute_rewards_prioritized_queue_node_id: Tests node registration queue prioritization
 // 		// 	test_distribute_rewards_remove_queue_node_id: Tests removing node from registration
-// 		// 	test_distribute_rewards_graduate_idle_to_included: Tests graduating nodes
-// 		// 	test_distribute_rewards_graduate_included_to_validator: Tests emissions generation
 // 	});
 // }
 
@@ -222,6 +222,14 @@ fn test_handle_subnet_emission_weights() {
         let _ = Network::handle_subnet_emission_weights(current_epoch);
 
         let subnet_emission_weights = FinalSubnetEmissionWeights::<Test>::get(current_epoch);
+        System::assert_last_event(
+            crate::Event::SubnetEmissionWeightsFinalized {
+                epoch: current_epoch,
+                subnets_emissions: subnet_emission_weights.subnets_emissions,
+                subnet_count: max_subnets,
+            }
+            .into(),
+        );
 
         for s in 0..max_subnets {
             let subnet_name: Vec<u8> = format!("subnet-name-{s}").into();
@@ -268,9 +276,9 @@ fn effective_signal_change_preserves_written_allocation_and_changes_next_epoch()
             for validator_id in 10_001..=10_003 {
                 OverwatchValidatorWhitelist::<Test>::insert(validator_id, ());
             }
-            let target = insert_overwatch_node_v2(10_001);
-            let first_survivor = insert_overwatch_node_v2(10_002);
-            let second_survivor = insert_overwatch_node_v2(10_003);
+            let target = insert_overwatch_node(10_001, None);
+            let first_survivor = insert_overwatch_node(10_002, None);
+            let second_survivor = insert_overwatch_node(10_003, None);
             set_overwatch_node_stake(target, 9);
             set_overwatch_node_stake(first_survivor, 4);
             set_overwatch_node_stake(second_survivor, 1);
@@ -301,10 +309,7 @@ fn effective_signal_change_preserves_written_allocation_and_changes_next_epoch()
                 FinalSubnetEmissionWeights::<Test>::get(current_epoch).subnet_weights;
 
             if remove_target {
-                assert_ok!(Network::remove_overwatch_node(
-                    RuntimeOrigin::signed(account(20_001)),
-                    target,
-                ));
+                assert_ok!(Network::do_collective_remove_overwatch_node(target));
             }
             let current_after_removal =
                 FinalSubnetEmissionWeights::<Test>::get(current_epoch).subnet_weights;
@@ -609,7 +614,7 @@ fn test_empty_finalized_overwatch_epoch_replaces_stale_signal_with_default() {
     assert_ne!(fallback_weights, stale_weights);
 }
 
-// Only subnets that are active and live get weights (no registering or paused subnets)
+// Only subnets that are active and live get weights (no registering subnets)
 #[test]
 fn test_calculate_subnet_weights_active_live_only() {
     new_test_ext().execute_with(|| {
@@ -731,8 +736,27 @@ fn test_ineligible_subnet_totals_do_not_dilute_eligible_weights() {
         TotalElectableNodes::<Test>::set(4);
 
         for subnet_id in subnet_ids.iter().copied() {
-            SubnetNetFlow::<Test>::remove(subnet_id);
-            SubnetNetFlowSmoothedWeight::<Test>::remove(subnet_id);
+            SubnetNetFlows::<Test>::insert(
+                subnet_id,
+                SubnetNetFlow {
+                    epoch: (System::block_number()) / EpochLength::get(),
+                    flow: Default::default(),
+                    ema: Default::default(),
+                },
+            );
+        }
+
+        // Seed steady-state EMAs matching this fixture's explicitly assigned pool balances.
+        for subnet_id in subnet_ids.iter().copied() {
+            crate::SubnetDelegateStakeEmas::<Test>::insert(
+                subnet_id,
+                crate::SubnetDelegateStakeEma {
+                    balance: sp_core::U256::from(TotalSubnetDelegateStakeBalance::<Test>::get(
+                        subnet_id,
+                    )) * sp_core::U256::from(Network::percentage_factor_as_u128()),
+                    last_updated_block: 0,
+                },
+            );
         }
 
         let (baseline_weights, _) = Network::calculate_subnet_weights(current_epoch);
@@ -748,6 +772,14 @@ fn test_ineligible_subnet_totals_do_not_dilute_eligible_weights() {
         TotalSubnetDelegateStakeBalance::<Test>::insert(
             ineligible_subnet_id,
             ineligible_delegate_stake,
+        );
+        crate::SubnetDelegateStakeEmas::<Test>::insert(
+            ineligible_subnet_id,
+            crate::SubnetDelegateStakeEma {
+                balance: sp_core::U256::from(ineligible_delegate_stake)
+                    * sp_core::U256::from(Network::percentage_factor_as_u128()),
+                last_updated_block: 0,
+            },
         );
         TotalDelegateStake::<Test>::set(400 + ineligible_delegate_stake);
         TotalSubnetElectableNodes::<Test>::insert(ineligible_subnet_id, ineligible_electable_nodes);
@@ -787,186 +819,9 @@ fn test_emission_step_elects_live_subnet_without_final_emission_weights() {
             .is_empty());
         assert!(get_elected_subnet_node_id(subnet_id, current_subnet_epoch).is_none());
 
-        Network::emission_step(
-            &mut WeightMeter::new(),
-            block,
-            current_epoch,
-            current_subnet_epoch,
-            subnet_id,
-        );
+        Network::emission_step(&mut WeightMeter::new(), current_subnet_epoch, subnet_id);
 
         assert!(get_elected_subnet_node_id(subnet_id, current_subnet_epoch).is_some());
-    });
-}
-
-#[test]
-fn test_get_net_flow_weights_smoothes_relative_weights() {
-    new_test_ext().execute_with(|| {
-        let subnet_ids = build_active_subnet_ids(3);
-        let alpha = test_percent(1, 2);
-        SubnetNetFlowSmoothingAlpha::<Test>::set(alpha);
-
-        SubnetNetFlow::<Test>::insert(subnet_ids[0], -100);
-        SubnetNetFlow::<Test>::insert(subnet_ids[1], 0);
-        SubnetNetFlow::<Test>::insert(subnet_ids[2], 100);
-
-        let (weights, _) = Network::get_net_flow_weights(
-            SubnetsData::<Test>::iter_keys().collect(),
-            Network::get_current_epoch_as_u32(),
-        );
-
-        let raw_middle_weight = Network::percent_div(100, 300);
-        let raw_high_weight = Network::percent_div(200, 300);
-        let expected_middle_weight = Network::percent_mul(raw_middle_weight, alpha);
-        let expected_high_weight = Network::percent_mul(raw_high_weight, alpha);
-
-        assert_eq!(weights.get(&subnet_ids[0]).copied().unwrap_or(0), 0);
-        assert_eq!(
-            weights.get(&subnet_ids[1]).copied().unwrap_or(0),
-            expected_middle_weight
-        );
-        assert_eq!(
-            weights.get(&subnet_ids[2]).copied().unwrap_or(0),
-            expected_high_weight
-        );
-        assert!(expected_high_weight > expected_middle_weight);
-
-        for subnet_id in subnet_ids.iter().copied() {
-            assert_eq!(SubnetNetFlow::<Test>::get(subnet_id), 0);
-            assert_eq!(
-                SubnetNetFlowSmoothedWeight::<Test>::get(subnet_id),
-                weights.get(&subnet_id).copied().unwrap_or(0)
-            );
-        }
-    });
-}
-
-#[test]
-fn test_get_net_flow_weights_decays_on_equal_flow_epoch() {
-    new_test_ext().execute_with(|| {
-        let subnet_ids = build_active_subnet_ids(3);
-        let alpha = test_percent(1, 2);
-        SubnetNetFlowSmoothingAlpha::<Test>::set(alpha);
-
-        SubnetNetFlow::<Test>::insert(subnet_ids[0], -100);
-        SubnetNetFlow::<Test>::insert(subnet_ids[1], 0);
-        SubnetNetFlow::<Test>::insert(subnet_ids[2], 100);
-
-        let (first_weights, _) = Network::get_net_flow_weights(
-            SubnetsData::<Test>::iter_keys().collect(),
-            Network::get_current_epoch_as_u32(),
-        );
-        let first_high_weight = first_weights.get(&subnet_ids[2]).copied().unwrap_or(0);
-        assert!(first_high_weight > 0);
-
-        let (second_weights, _) = Network::get_net_flow_weights(
-            SubnetsData::<Test>::iter_keys().collect(),
-            Network::get_current_epoch_as_u32(),
-        );
-
-        let expected_decayed_weight = Network::percent_mul(first_high_weight, alpha);
-        assert_eq!(
-            second_weights.get(&subnet_ids[2]).copied().unwrap_or(0),
-            expected_decayed_weight
-        );
-        assert!(expected_decayed_weight < first_high_weight);
-    });
-}
-
-#[test]
-fn test_get_net_flow_weights_excludes_non_live_subnets_and_clears_storage() {
-    new_test_ext().execute_with(|| {
-        let _active_subnet_ids = build_active_subnet_ids(2);
-
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let registering_subnet_name: Vec<u8> = "net-flow-registering-subnet".into();
-        build_registered_subnet(
-            registering_subnet_name.clone(),
-            0,
-            4,
-            deposit_amount,
-            amount,
-            true,
-            None,
-        );
-        let registering_subnet_id =
-            SubnetName::<Test>::get(registering_subnet_name.clone()).unwrap();
-
-        SubnetNetFlow::<Test>::insert(registering_subnet_id, 1000);
-        SubnetNetFlowSmoothedWeight::<Test>::insert(
-            registering_subnet_id,
-            Network::percentage_factor_as_u128(),
-        );
-
-        let (weights, _) = Network::get_net_flow_weights(
-            SubnetsData::<Test>::iter_keys().collect(),
-            Network::get_current_epoch_as_u32(),
-        );
-
-        assert!(!weights.contains_key(&registering_subnet_id));
-        assert_eq!(SubnetNetFlow::<Test>::get(registering_subnet_id), 0);
-        assert_eq!(
-            SubnetNetFlowSmoothedWeight::<Test>::get(registering_subnet_id),
-            0
-        );
-    });
-}
-
-#[test]
-fn test_subnet_removal_clears_net_flow_storage() {
-    new_test_ext().execute_with(|| {
-        let subnet_id = build_active_subnet_ids(1)[0];
-
-        SubnetNetFlow::<Test>::insert(subnet_id, -100);
-        SubnetNetFlowSmoothedWeight::<Test>::insert(
-            subnet_id,
-            Network::percentage_factor_as_u128(),
-        );
-
-        Network::do_remove_subnet(subnet_id, SubnetRemovalReason::Owner);
-
-        assert_eq!(SubnetNetFlow::<Test>::get(subnet_id), 0);
-        assert_eq!(SubnetNetFlowSmoothedWeight::<Test>::get(subnet_id), 0);
-    });
-}
-
-#[test]
-fn test_subnet_net_flow_rejects_outgoing_amount_outside_signed_range_without_mutation() {
-    new_test_ext().execute_with(|| {
-        const ACCOUNT_SHARES: u128 = 2_000_000_000;
-        const TOTAL_SHARES: u128 = 3_000_000_000;
-
-        let subnet_id = build_active_subnet_ids(1)[0];
-        let staker = account(1);
-        let original_flow = SubnetNetFlow::<Test>::get(subnet_id);
-        AccountSubnetDelegateStakeShares::<Test>::insert(&staker, subnet_id, ACCOUNT_SHARES);
-        TotalSubnetDelegateStakeShares::<Test>::insert(subnet_id, TOTAL_SHARES);
-        TotalSubnetDelegateStakeCirculatingShares::<Test>::insert(subnet_id, ACCOUNT_SHARES);
-        TotalSubnetDelegateStakeBalance::<Test>::insert(subnet_id, u128::MAX);
-        TotalDelegateStake::<Test>::put(u128::MAX);
-
-        let (result, balance_removed, shares_removed) =
-            Network::perform_do_remove_subnet_delegate_stake(
-                &staker,
-                subnet_id,
-                ACCOUNT_SHARES,
-                1,
-                false,
-            );
-        assert!(result.is_err());
-        assert_eq!(balance_removed, 0);
-        assert_eq!(shares_removed, 0);
-        assert_eq!(SubnetNetFlow::<Test>::get(subnet_id), original_flow);
-        assert_eq!(
-            TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id),
-            u128::MAX
-        );
-        assert_eq!(TotalDelegateStake::<Test>::get(), u128::MAX);
-        assert_eq!(
-            Network::current_account_subnet_delegate_stake_shares(&staker, subnet_id),
-            ACCOUNT_SHARES
-        );
     });
 }
 
@@ -989,7 +844,7 @@ fn test_precheck_subnet_consensus_submission() {
 
         let new_start = end;
         let new_end = new_start + 4;
-        build_registered_nodes_in_queue(subnet_id, new_start, new_end, deposit_amount, amount);
+        build_queued_subnet_nodes(subnet_id, new_start, new_end, deposit_amount, amount);
 
         QueueImmunityEpochs::<Test>::insert(subnet_id, 1);
 
@@ -1005,15 +860,14 @@ fn test_precheck_subnet_consensus_submission() {
         set_block_to_subnet_slot_epoch(removal_epoch, subnet_id);
 
         // Store data
-        let mut registered_nodes_data: BTreeMap<u32, u32> = BTreeMap::new(); // node ID => start_epoch
+        let mut queued_nodes_data: BTreeMap<u32, u32> = BTreeMap::new(); // node ID => start_epoch
         for n in new_start..new_end {
             let _n = n + 1;
             let hotkey = get_hotkey(subnet_id, max_subnet_nodes, max_subnets, _n);
             let hotkey_subnet_node_id = _n;
             let subnet_node_data =
-                RegisteredSubnetNodesData::<Test>::try_get(subnet_id, hotkey_subnet_node_id)
-                    .unwrap();
-            registered_nodes_data.insert(
+                QueuedSubnetNodesData::<Test>::try_get(subnet_id, hotkey_subnet_node_id).unwrap();
+            queued_nodes_data.insert(
                 hotkey_subnet_node_id,
                 subnet_node_data.classification.start_epoch,
             );
@@ -1029,13 +883,14 @@ fn test_precheck_subnet_consensus_submission() {
 
         let exists = queue.iter().any(|node| node.id == last.id);
 
+        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::elect_validator(subnet_id, subnet_epoch, System::block_number());
+        Network::elect_validator(subnet_id, subnet_epoch);
         let validator_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(validator_id != None, "Validator is None");
         assert!(validator_id != Some(0), "Validator is 0");
 
-        run_subnet_consensus_step_v2(subnet_id, Some(last.id), Some(first.id));
+        run_subnet_consensus_step(subnet_id, Some(last.id), Some(first.id));
 
         let submission = SubnetConsensusSubmission::<Test>::get(
             subnet_id,
@@ -1066,7 +921,6 @@ fn test_precheck_subnet_consensus_submission() {
             Network::precheck_subnet_consensus_submission(
                 subnet_id,
                 Network::get_current_epoch_as_u32() - 1,
-                Network::get_current_epoch_as_u32(),
             );
 
         let consensus_results = consensus_submission_data.unwrap();
@@ -1106,7 +960,7 @@ fn test_precheck_queue_removal_uses_saturating_immunity_epoch() {
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
         let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        build_registered_nodes_in_queue(subnet_id, end, end + 4, deposit_amount, amount);
+        build_queued_subnet_nodes(subnet_id, end, end + 4, deposit_amount, amount);
 
         let mut queue = SubnetNodeQueue::<Test>::get(subnet_id);
         let remove_id = queue.first().unwrap().id;
@@ -1114,18 +968,19 @@ fn test_precheck_queue_removal_uses_saturating_immunity_epoch() {
         SubnetNodeQueue::<Test>::set(subnet_id, queue);
         QueueImmunityEpochs::<Test>::insert(subnet_id, u32::MAX);
 
+        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
         increase_epochs(20);
         set_block_to_subnet_slot_epoch(Network::get_current_epoch_as_u32(), subnet_id);
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         assert!(subnet_epoch > 10);
-        Network::elect_validator(subnet_id, subnet_epoch, System::block_number());
+        Network::elect_validator(subnet_id, subnet_epoch);
         let validator_id = get_elected_subnet_node_id(subnet_id, subnet_epoch);
         assert!(validator_id.is_some());
 
         let prioritize_id = SubnetNodeQueue::<Test>::get(subnet_id).last().unwrap().id;
         let _ = max_subnet_nodes;
         let _ = max_subnets;
-        run_subnet_consensus_step_v2(subnet_id, Some(prioritize_id), Some(remove_id));
+        run_subnet_consensus_step(subnet_id, Some(prioritize_id), Some(remove_id));
 
         let submission = SubnetConsensusSubmission::<Test>::get(subnet_id, subnet_epoch).unwrap();
         assert_eq!(submission.remove_queue_node_id, None);
@@ -1133,7 +988,7 @@ fn test_precheck_queue_removal_uses_saturating_immunity_epoch() {
 }
 
 #[test]
-fn test_calculate_rewards() {
+fn test_calculate_rewards_with_policy() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "subnet-name".into();
         let deposit_amount: u128 = 10000000000000000000000;
@@ -1164,10 +1019,11 @@ fn test_calculate_rewards() {
         let delegate_stake_rewards_percentage =
             SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id);
 
-        let (rewards_data, rewards_block_weight) = Network::calculate_rewards(
-            subnet_id,
+        let round = SubnetElectedValidator::<Test>::get(subnet_id, current_epoch - 1).unwrap();
+        let (rewards_data, rewards_block_weight) = Network::calculate_rewards_with_policy(
             subnet_emission_weights.subnets_emissions,
             *subnet_weight.unwrap(),
+            &round.policy,
         );
 
         let overall_subnet_reward = rewards_data.overall_subnet_reward;
@@ -1190,67 +1046,7 @@ fn test_calculate_rewards() {
 }
 
 #[test]
-fn calculate_rewards_fails_closed_for_corrupt_live_reward_percentages() {
-    new_test_ext().execute_with(|| {
-        let subnet_id = 999;
-        let percentage_factor = Network::percentage_factor_as_u128();
-        let invalid_percentage = percentage_factor.checked_add(1).unwrap();
-        let overall_rewards = u128::MAX;
-        let current_subnet_epoch = 2;
-        let valid_owner_percentage = percentage_factor / 10;
-        let valid_delegate_percentage = percentage_factor / 4;
-        let issuance_before = Balances::total_issuance();
-
-        SubnetDelegateStakeRewardsPercentage::<Test>::insert(subnet_id, valid_delegate_percentage);
-        SubnetOwnerPercentage::<Test>::set(invalid_percentage);
-        let (invalid_owner_rewards, _) = Network::calculate_rewards_for_epoch(
-            subnet_id,
-            overall_rewards,
-            percentage_factor,
-            current_subnet_epoch,
-        );
-        assert_eq!(invalid_owner_rewards, RewardsData::default());
-
-        SubnetOwnerPercentage::<Test>::set(valid_owner_percentage);
-        SubnetDelegateStakeRewardsPercentage::<Test>::insert(subnet_id, invalid_percentage);
-        let (invalid_delegate_rewards, _) = Network::calculate_rewards_for_epoch(
-            subnet_id,
-            overall_rewards,
-            percentage_factor,
-            current_subnet_epoch,
-        );
-        assert_eq!(invalid_delegate_rewards, RewardsData::default());
-
-        SubnetDelegateStakeRewardsPercentage::<Test>::insert(subnet_id, valid_delegate_percentage);
-        let pending = PendingSubnetDelegateStakeRewardsPercentageUpdate::<Test> {
-            value: invalid_percentage,
-            effective_subnet_epoch: current_subnet_epoch.saturating_sub(1),
-            owner: account(999),
-        };
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::insert(subnet_id, pending.clone());
-        let (invalid_pending_rewards, _) = Network::calculate_rewards_for_epoch(
-            subnet_id,
-            overall_rewards,
-            percentage_factor,
-            current_subnet_epoch,
-        );
-        assert_eq!(invalid_pending_rewards, RewardsData::default());
-        assert_eq!(
-            SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
-            valid_delegate_percentage,
-            "an invalid pending value must not be promoted to active storage"
-        );
-        assert_eq!(
-            PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
-            Some(pending),
-            "the malformed pending value remains visible for governance repair"
-        );
-        assert_eq!(Balances::total_issuance(), issuance_before);
-    });
-}
-
-#[test]
-fn calculate_rewards_fails_closed_for_corrupt_snapshot_percentages() {
+fn calculate_rewards_clamps_corrupt_snapshot_percentages() {
     new_test_ext().execute_with(|| {
         let percentage_factor = Network::percentage_factor_as_u128();
         let invalid_percentage = percentage_factor.checked_add(1).unwrap();
@@ -1263,34 +1059,53 @@ fn calculate_rewards_fails_closed_for_corrupt_snapshot_percentages() {
         };
 
         policy.subnet_owner_percentage = invalid_percentage;
-        assert!(Network::calculate_rewards_with_policy(
-            overall_rewards,
-            percentage_factor,
-            &policy,
-        )
-        .is_none());
+        let (invalid_owner_rewards, _) =
+            Network::calculate_rewards_with_policy(overall_rewards, percentage_factor, &policy);
+        assert_eq!(
+            invalid_owner_rewards,
+            RewardsData {
+                overall_subnet_reward: overall_rewards,
+                subnet_owner_reward: overall_rewards,
+                ..Default::default()
+            }
+        );
+        assert_eq!(policy.subnet_owner_percentage, invalid_percentage);
 
         policy.subnet_owner_percentage = percentage_factor / 2;
         policy.subnet_delegate_stake_rewards_percentage = invalid_percentage;
-        assert!(Network::calculate_rewards_with_policy(
-            overall_rewards,
-            percentage_factor,
-            &policy,
-        )
-        .is_none());
+        let (invalid_delegate_rewards, _) =
+            Network::calculate_rewards_with_policy(overall_rewards, percentage_factor, &policy);
+        let owner_reward = overall_rewards / 2;
+        let subnet_rewards = overall_rewards - owner_reward;
+        assert_eq!(
+            invalid_delegate_rewards,
+            RewardsData {
+                overall_subnet_reward: overall_rewards,
+                subnet_owner_reward: owner_reward,
+                subnet_rewards,
+                delegate_stake_rewards: subnet_rewards,
+                subnet_node_rewards: 0,
+            }
+        );
 
         policy.subnet_delegate_stake_rewards_percentage = percentage_factor / 4;
-        assert!(Network::calculate_rewards_with_policy(
-            overall_rewards,
-            invalid_percentage,
-            &policy,
-        )
-        .is_none());
+        let (invalid_emission_rewards, _) =
+            Network::calculate_rewards_with_policy(overall_rewards, invalid_percentage, &policy);
+        assert_eq!(
+            invalid_emission_rewards,
+            RewardsData {
+                overall_subnet_reward: overall_rewards,
+                subnet_owner_reward: owner_reward,
+                subnet_rewards,
+                delegate_stake_rewards: subnet_rewards / 4,
+                subnet_node_rewards: subnet_rewards - subnet_rewards / 4,
+            }
+        );
 
         policy.subnet_delegate_stake_rewards_percentage = percentage_factor;
         let (maximal_split, _) =
-            Network::calculate_rewards_with_policy(overall_rewards, percentage_factor, &policy)
-                .expect("individually valid sequential percentages must fit the subnet budget");
+            Network::calculate_rewards_with_policy(overall_rewards, percentage_factor, &policy);
+        assert_eq!(maximal_split, invalid_delegate_rewards);
         assert_eq!(
             maximal_split
                 .subnet_owner_reward
@@ -1299,5 +1114,109 @@ fn calculate_rewards_fails_closed_for_corrupt_snapshot_percentages() {
             Some(maximal_split.overall_subnet_reward)
         );
         assert_eq!(Balances::total_issuance(), issuance_before);
+    });
+}
+
+#[test]
+fn calculate_rewards_preserves_valid_splits_and_rounding() {
+    new_test_ext().execute_with(|| {
+        let q = Network::percentage_factor_as_u128();
+        for (budget, emission, owner, delegate, expected) in [
+            (
+                100,
+                q / 2,
+                q / 5,
+                q / 4,
+                RewardsData {
+                    overall_subnet_reward: 50,
+                    subnet_owner_reward: 10,
+                    subnet_rewards: 40,
+                    delegate_stake_rewards: 10,
+                    subnet_node_rewards: 30,
+                },
+            ),
+            (
+                101,
+                q / 2,
+                q / 3,
+                q / 4,
+                RewardsData {
+                    overall_subnet_reward: 50,
+                    subnet_owner_reward: 16,
+                    subnet_rewards: 34,
+                    delegate_stake_rewards: 8,
+                    subnet_node_rewards: 26,
+                },
+            ),
+            (
+                u128::MAX,
+                q,
+                0,
+                0,
+                RewardsData {
+                    overall_subnet_reward: u128::MAX,
+                    subnet_owner_reward: 0,
+                    subnet_rewards: u128::MAX,
+                    delegate_stake_rewards: 0,
+                    subnet_node_rewards: u128::MAX,
+                },
+            ),
+        ] {
+            let policy = ConsensusPolicySnapshot {
+                subnet_owner_percentage: owner,
+                subnet_delegate_stake_rewards_percentage: delegate,
+                ..Default::default()
+            };
+            let (rewards, _) = Network::calculate_rewards_with_policy(budget, emission, &policy);
+            assert_eq!(rewards, expected);
+        }
+    });
+}
+
+#[test]
+fn calculate_rewards_conserves_budget_for_boundary_inputs() {
+    new_test_ext().execute_with(|| {
+        let q = Network::percentage_factor_as_u128();
+        let rates = [0, 1, q / 3, q / 2, q - 1, q, q + 1, u128::MAX];
+        for budget in [0, 1, q - 1, q, q + 1, u128::MAX - 1, u128::MAX] {
+            for emission in rates {
+                for owner in rates {
+                    for delegate in rates {
+                        let policy = ConsensusPolicySnapshot {
+                            subnet_owner_percentage: owner,
+                            subnet_delegate_stake_rewards_percentage: delegate,
+                            ..Default::default()
+                        };
+                        let (rewards, _) =
+                            Network::calculate_rewards_with_policy(budget, emission, &policy);
+                        assert!(rewards.overall_subnet_reward <= budget);
+                        assert!(rewards.subnet_owner_reward <= rewards.overall_subnet_reward);
+                        assert!(rewards.delegate_stake_rewards <= rewards.subnet_rewards);
+                        assert!(rewards.subnet_node_rewards <= rewards.subnet_rewards);
+                        assert_eq!(
+                            rewards
+                                .subnet_owner_reward
+                                .checked_add(rewards.subnet_rewards),
+                            Some(rewards.overall_subnet_reward)
+                        );
+                        assert_eq!(
+                            rewards
+                                .delegate_stake_rewards
+                                .checked_add(rewards.subnet_node_rewards),
+                            Some(rewards.subnet_rewards)
+                        );
+                        assert_eq!(
+                            rewards
+                                .subnet_owner_reward
+                                .checked_add(rewards.delegate_stake_rewards)
+                                .and_then(
+                                    |allocated| allocated.checked_add(rewards.subnet_node_rewards)
+                                ),
+                            Some(rewards.overall_subnet_reward)
+                        );
+                    }
+                }
+            }
+        }
     });
 }

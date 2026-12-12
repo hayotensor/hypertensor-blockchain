@@ -4,35 +4,28 @@ use crate::Event;
 use crate::{
     ChurnLimit, ChurnLimitMultiplier, ConsensusValidatorNodeCountDecay,
     ConsensusValidatorNodeCountDecayUpdateInterval, ConsensusValidatorStakeWeightPower,
-    ConsensusValidatorStakeWeightPowerUpdateInterval, EmergencySubnetNodeElectionData,
-    EmergencySubnetValidatorData, EmergencyValidatorCooldownEpochs, Error,
-    FinalSubnetEmissionWeights, IdleClassificationEpochs, IncludedClassificationEpochs,
+    ConsensusValidatorStakeWeightPowerUpdateInterval, Error, FinalSubnetEmissionWeights,
     InitialValidatorData, LastConsensusValidatorNodeCountDecayUpdate,
-    LastConsensusValidatorStakeWeightPowerUpdate, LastEmergencyValidatorEndEpoch,
-    LastSubnetDelegateStakeRewardsUpdate, MaxChurnLimit, MaxChurnLimitMultiplier,
-    MaxConsensusValidatorStakeWeightPower, MaxDelegateStakePercentage, MaxEmergencySubnetNodes,
-    MaxIdleClassificationEpochs, MaxIncludedClassificationEpochs, MaxMaxRegisteredNodes,
-    MaxQueueEpochs, MaxRegisteredNodes, MaxSubnetBootnodeAccess, MaxSubnetMinStake,
+    LastConsensusValidatorStakeWeightPowerUpdate, LastSubnetDelegateStakeRewardsUpdate,
+    MaxChurnLimit, MaxChurnLimitMultiplier, MaxConsensusValidatorStakeWeightPower,
+    MaxDelegateStakePercentage, MaxMaxRegisteredNodes, MaxProbationRounds, MaxQueueEpochs,
+    MaxRegisteredNodes, MaxSubnetBootnodeAccess, MaxSubnetMinStake,
     MaxSubnetNodeMinWeightDecreaseReputationThreshold, MaxSubnetNodes, MaxSubnets, MinChurnLimit,
     MinChurnLimitMultiplier, MinConsensusValidatorStakeWeightPower, MinDelegateStakePercentage,
-    MinIdleClassificationEpochs, MinIncludedClassificationEpochs, MinMaxRegisteredNodes,
-    MinNodeReputationFactor, MinQueueEpochs, MinSubnetMinStake, MinSubnetNodeReputation,
-    MinSubnetNodes, NetworkMaxStakeBalance, NodeBurnRateAlpha, NodeRegistrationInitialValidatorIds,
-    PeerInfo, PendingConsensusValidatorNodeCountDecay, PendingConsensusValidatorStakeWeightPower,
-    PendingIdleClassificationEpochs, PendingIncludedClassificationEpochs,
-    PendingMinSubnetNodeReputation, PendingQueueImmunityEpochs,
-    PendingSubnetDelegateStakeRewardsPercentage,
-    PendingSubnetNodeMinWeightDecreaseReputationThreshold, PendingSubnetNodeQueueEpochs,
-    PendingSubnetOwner, QueueImmunityEpochs, RegisteredSubnetNodesData, SubnetBootnodeAccess,
-    SubnetData, SubnetDelegateStakeRewardsPercentage, SubnetDelegateStakeRewardsUpdatePeriod,
-    SubnetElectedValidator, SubnetMaxStakeBalance, SubnetMinStakeBalance, SubnetName, SubnetNode,
-    SubnetNodeClass, SubnetNodeClassification, SubnetNodeElectionSlots,
-    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeQueue, SubnetNodeQueueEpochs,
-    SubnetNodeReputation, SubnetNodesData, SubnetOwner, SubnetPauseCooldownEpochs, SubnetPauseData,
-    SubnetRemovalReason, SubnetRepo, SubnetReputation, SubnetReputationFactorSchedules,
-    SubnetReputationFactorUpdates, SubnetState, SubnetsData, TargetNodeRegistrationsPerEpoch,
-    TotalElectableNodes, TotalSubnetElectableNodes, NETWORK_SUBNET_EMISSION_SLOT,
+    MinMaxRegisteredNodes, MinNodeReputationFactor, MinProbationRounds, MinQueueEpochs,
+    MinSubnetMinStake, MinSubnetNodeReputation, MinSubnetNodes, NetworkMaxStakeBalance,
+    NodeBurnRateAlpha, NodeRegistrationInitialValidatorIds, PeerInfo, PendingSubnetNodeQueueEpochs,
+    PendingSubnetOwner, ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData,
+    SubnetBootnodeAccess, SubnetData, SubnetDelegateStakeRewardsPercentage,
+    SubnetDelegateStakeRewardsUpdatePeriod, SubnetElectedValidator, SubnetMaxStakeBalance,
+    SubnetMinStakeBalance, SubnetName, SubnetNode, SubnetNodeClass, SubnetNodeClassification,
+    SubnetNodeElectionSlots, SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeQueue,
+    SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodesData, SubnetOwner, SubnetRemovalReason,
+    SubnetRepo, SubnetReputation, SubnetReputationFactorUpdates, SubnetReputationFactorsConfig,
+    SubnetState, SubnetsData, TargetNodeRegistrationsPerEpoch, TotalElectableNodes,
+    TotalSubnetElectableNodes, NETWORK_SUBNET_EMISSION_SLOT,
 };
+use crate::{NodeMetadata, SubnetNodeMetadata};
 use codec::Decode;
 use frame_support::{
     assert_err, assert_ok,
@@ -59,8 +52,6 @@ use sp_std::collections::btree_set::BTreeSet;
 //
 //
 //
-// do_owner_pause_subnet
-// do_owner_unpause_subnet
 // do_owner_deactivate_subnet
 // do_owner_update_name
 // do_owner_update_repo
@@ -68,8 +59,7 @@ use sp_std::collections::btree_set::BTreeSet;
 // do_owner_update_misc
 // do_owner_update_churn_limit
 // do_owner_update_registration_queue_epochs
-// do_owner_update_idle_classification_epochs
-// do_owner_update_included_classification_epochs
+// do_owner_update_probation_rounds
 // do_owner_add_or_update_initial_validators -
 // do_owner_remove_initial_validators
 // do_owner_update_min_max_stake
@@ -232,7 +222,7 @@ fn test_do_owner_update_churn_limit() {
         let new_value = ChurnLimit::<Test>::get(subnet_id) + 1;
 
         assert_ok!(Network::owner_update_churn_limit(
-            RuntimeOrigin::signed(original_owner),
+            RuntimeOrigin::signed(original_owner.clone()),
             subnet_id,
             new_value
         ));
@@ -241,7 +231,7 @@ fn test_do_owner_update_churn_limit() {
 
         assert_err!(
             Network::owner_update_churn_limit(
-                RuntimeOrigin::signed(original_owner),
+                RuntimeOrigin::signed(original_owner.clone()),
                 subnet_id,
                 MinChurnLimit::<Test>::get() - 1
             ),
@@ -362,115 +352,39 @@ fn test_registration_queue_update_cannot_be_replaced_during_activation_epoch() {
 }
 
 #[test]
-fn test_do_owner_update_idle_classification_epochs() {
+fn test_do_owner_update_probation_rounds() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
         insert_subnet(subnet_id, SubnetState::Active, 0);
         let original_owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
 
-        let old_value = IdleClassificationEpochs::<Test>::get(subnet_id);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let new_value = IdleClassificationEpochs::<Test>::get(subnet_id) + 1;
+        let new_value = ProbationRounds::<Test>::get(subnet_id) + 1;
 
-        assert_ok!(Network::owner_update_idle_classification_epochs(
-            RuntimeOrigin::signed(original_owner),
+        assert_ok!(Network::owner_update_probation_rounds(
+            RuntimeOrigin::signed(original_owner.clone()),
             subnet_id,
             new_value
         ));
 
-        assert_eq!(IdleClassificationEpochs::<Test>::get(subnet_id), old_value);
-        assert_eq!(
-            Network::get_idle_classification_epochs_for_epoch(subnet_id, current_subnet_epoch),
-            old_value
-        );
-        assert_eq!(
-            Network::get_idle_classification_epochs_for_epoch(subnet_id, current_subnet_epoch + 1),
-            new_value
-        );
-        assert_eq!(
-            PendingIdleClassificationEpochs::<Test>::get(subnet_id)
-                .unwrap()
-                .value,
-            new_value
+        assert_eq!(ProbationRounds::<Test>::get(subnet_id), new_value);
+
+        assert_err!(
+            Network::owner_update_probation_rounds(
+                RuntimeOrigin::signed(original_owner.clone()),
+                subnet_id,
+                MinProbationRounds::<Test>::get() - 1
+            ),
+            Error::<Test>::InvalidProbationRounds
         );
 
         assert_err!(
-            Network::owner_update_idle_classification_epochs(
+            Network::owner_update_probation_rounds(
                 RuntimeOrigin::signed(original_owner),
                 subnet_id,
-                MinIdleClassificationEpochs::<Test>::get() - 1
+                MaxProbationRounds::<Test>::get() + 1
             ),
-            Error::<Test>::InvalidIdleClassificationEpochs
-        );
-
-        assert_err!(
-            Network::owner_update_idle_classification_epochs(
-                RuntimeOrigin::signed(original_owner),
-                subnet_id,
-                MaxIdleClassificationEpochs::<Test>::get() + 1
-            ),
-            Error::<Test>::InvalidIdleClassificationEpochs
-        );
-    })
-}
-
-#[test]
-fn test_do_owner_update_included_classification_epochs() {
-    new_test_ext().execute_with(|| {
-        let subnet_id = 1;
-        insert_subnet(subnet_id, SubnetState::Active, 0);
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        let old_value = IncludedClassificationEpochs::<Test>::get(subnet_id);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let new_value = IncludedClassificationEpochs::<Test>::get(subnet_id) + 1;
-
-        assert_ok!(Network::owner_update_included_classification_epochs(
-            RuntimeOrigin::signed(original_owner),
-            subnet_id,
-            new_value
-        ));
-
-        assert_eq!(
-            IncludedClassificationEpochs::<Test>::get(subnet_id),
-            old_value
-        );
-        assert_eq!(
-            Network::get_included_classification_epochs_for_epoch(subnet_id, current_subnet_epoch),
-            old_value
-        );
-        assert_eq!(
-            Network::get_included_classification_epochs_for_epoch(
-                subnet_id,
-                current_subnet_epoch + 1
-            ),
-            new_value
-        );
-        assert_eq!(
-            PendingIncludedClassificationEpochs::<Test>::get(subnet_id)
-                .unwrap()
-                .value,
-            new_value
-        );
-
-        assert_err!(
-            Network::owner_update_included_classification_epochs(
-                RuntimeOrigin::signed(original_owner),
-                subnet_id,
-                MinIncludedClassificationEpochs::<Test>::get() - 1
-            ),
-            Error::<Test>::InvalidIncludedClassificationEpochs
-        );
-
-        assert_err!(
-            Network::owner_update_included_classification_epochs(
-                RuntimeOrigin::signed(original_owner),
-                subnet_id,
-                MaxIncludedClassificationEpochs::<Test>::get() + 1
-            ),
-            Error::<Test>::InvalidIncludedClassificationEpochs
+            Error::<Test>::InvalidProbationRounds
         );
     })
 }
@@ -486,7 +400,7 @@ fn test_do_owner_update_target_node_registrations_per_epoch() {
         let new_value = TargetNodeRegistrationsPerEpoch::<Test>::get(subnet_id) - 1;
 
         assert_ok!(Network::owner_update_target_node_registrations_per_epoch(
-            RuntimeOrigin::signed(original_owner),
+            RuntimeOrigin::signed(original_owner.clone()),
             subnet_id,
             new_value
         ));
@@ -498,7 +412,7 @@ fn test_do_owner_update_target_node_registrations_per_epoch() {
 
         assert_err!(
             Network::owner_update_target_node_registrations_per_epoch(
-                RuntimeOrigin::signed(original_owner),
+                RuntimeOrigin::signed(original_owner.clone()),
                 subnet_id,
                 MaxRegisteredNodes::<Test>::get(subnet_id) + 1
             ),
@@ -527,7 +441,7 @@ fn test_do_owner_update_node_burn_rate_alpha() {
         let new_value = NodeBurnRateAlpha::<Test>::get(subnet_id) - 1;
 
         assert_ok!(Network::owner_update_node_burn_rate_alpha(
-            RuntimeOrigin::signed(original_owner),
+            RuntimeOrigin::signed(original_owner.clone()),
             subnet_id,
             new_value
         ));
@@ -542,34 +456,6 @@ fn test_do_owner_update_node_burn_rate_alpha() {
             ),
             Error::<Test>::InvalidPercent
         );
-    })
-}
-
-#[test]
-fn test_owner_update_node_burn_rate_alpha_allows_pending_emergency_set() {
-    new_test_ext().execute_with(|| {
-        let subnet_id = 1;
-        insert_subnet(subnet_id, SubnetState::Active, 0);
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        EmergencySubnetNodeElectionData::<Test>::insert(
-            subnet_id,
-            EmergencySubnetValidatorData {
-                subnet_node_ids: vec![1, 2, 3],
-                target_emergency_validators_epochs: 1,
-                activated: false,
-                ..Default::default()
-            },
-        );
-
-        let new_value = NodeBurnRateAlpha::<Test>::get(subnet_id) - 1;
-        assert_ok!(Network::owner_update_node_burn_rate_alpha(
-            RuntimeOrigin::signed(original_owner),
-            subnet_id,
-            new_value
-        ));
-        assert_eq!(NodeBurnRateAlpha::<Test>::get(subnet_id), new_value);
     })
 }
 
@@ -599,8 +485,6 @@ fn test_do_owner_update_queue_immunity_epochs() {
             Error::<Test>::InvalidQueueImmunityEpochs
         );
 
-        let old_value = QueueImmunityEpochs::<Test>::get(subnet_id);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let new_value = MinQueueEpochs::<Test>::get();
 
         assert_ok!(Network::owner_update_queue_immunity_epochs(
@@ -609,20 +493,7 @@ fn test_do_owner_update_queue_immunity_epochs() {
             new_value
         ));
 
-        assert_eq!(QueueImmunityEpochs::<Test>::get(subnet_id), old_value);
-        assert_eq!(
-            Network::get_queue_immunity_epochs_for_epoch(subnet_id, current_subnet_epoch),
-            old_value
-        );
-        assert_eq!(
-            Network::get_queue_immunity_epochs_for_epoch(subnet_id, current_subnet_epoch + 1),
-            new_value
-        );
-
-        let pending = PendingQueueImmunityEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, original_owner.clone());
+        assert_eq!(QueueImmunityEpochs::<Test>::get(subnet_id), new_value);
 
         let replacement_value = new_value + 1;
         assert_ok!(Network::owner_update_queue_immunity_epochs(
@@ -630,50 +501,35 @@ fn test_do_owner_update_queue_immunity_epochs() {
             subnet_id,
             replacement_value
         ));
-        let pending = PendingQueueImmunityEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, replacement_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
+
+        assert_eq!(
+            QueueImmunityEpochs::<Test>::get(subnet_id),
+            replacement_value
+        );
     })
 }
 
 #[test]
-fn test_owner_pending_parameter_update_cannot_be_replaced_during_activation_epoch() {
+fn test_owner_queue_immunity_can_be_updated_in_consecutive_epochs() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
         insert_subnet(subnet_id, SubnetState::Active, 0);
         let owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &owner);
-
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let value = MinQueueEpochs::<Test>::get();
-
         assert_ok!(Network::owner_update_queue_immunity_epochs(
             RuntimeOrigin::signed(owner.clone()),
             subnet_id,
             value
         ));
-
-        PendingQueueImmunityEpochs::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-
-        assert_err!(
-            Network::owner_update_queue_immunity_epochs(
-                RuntimeOrigin::signed(owner),
-                subnet_id,
-                value + 1
-            ),
-            Error::<Test>::OwnerParameterUpdatePendingActivation
-        );
-
-        let pending = PendingQueueImmunityEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch);
-        assert_eq!(
-            Network::get_queue_immunity_epochs_for_epoch(subnet_id, current_subnet_epoch),
-            value
-        );
-    })
+        increase_epochs(1);
+        assert_ok!(Network::owner_update_queue_immunity_epochs(
+            RuntimeOrigin::signed(owner),
+            subnet_id,
+            value + 1
+        ));
+        assert_eq!(QueueImmunityEpochs::<Test>::get(subnet_id), value + 1);
+    });
 }
 
 #[test]
@@ -686,9 +542,6 @@ fn do_owner_update_subnet_node_min_weight_decrease_reputation_threshold() {
 
         let new_value = 1;
 
-        let old_value = SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
         assert_ok!(
             Network::owner_update_subnet_node_min_weight_decrease_reputation_threshold(
                 RuntimeOrigin::signed(original_owner.clone()),
@@ -699,27 +552,8 @@ fn do_owner_update_subnet_node_min_weight_decrease_reputation_threshold() {
 
         assert_eq!(
             SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id),
-            old_value
-        );
-        assert_eq!(
-            Network::get_subnet_node_min_weight_decrease_reputation_threshold_for_epoch(
-                subnet_id,
-                current_subnet_epoch
-            ),
-            old_value
-        );
-        assert_eq!(
-            Network::get_subnet_node_min_weight_decrease_reputation_threshold_for_epoch(
-                subnet_id,
-                current_subnet_epoch + 1
-            ),
             new_value
         );
-        let pending =
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, original_owner.clone());
 
         let replacement_value = new_value + 1;
         assert_ok!(
@@ -729,10 +563,11 @@ fn do_owner_update_subnet_node_min_weight_decrease_reputation_threshold() {
                 replacement_value
             )
         );
-        let pending =
-            PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, replacement_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
+
+        assert_eq!(
+            SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id),
+            replacement_value
+        );
 
         assert_err!(
             Network::owner_update_subnet_node_min_weight_decrease_reputation_threshold(
@@ -743,1642 +578,6 @@ fn do_owner_update_subnet_node_min_weight_decrease_reputation_threshold() {
             Error::<Test>::InvalidPercent
         );
     })
-}
-
-#[test]
-fn test_owner_pause_subnet() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-        let original_owner = account(1);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-
-        // Set initial owner
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-        let epoch = Network::get_current_epoch_as_u32();
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        // Transfer to new owner
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SubnetPaused {
-                subnet_id: subnet_id,
-                owner: original_owner.clone(),
-            }
-        );
-
-        let subnet_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(subnet_data.state, SubnetState::Paused);
-        assert_eq!(
-            subnet_data.pause,
-            Some(SubnetPauseData {
-                started_global_epoch: epoch,
-                started_subnet_epoch: subnet_epoch,
-            })
-        );
-        assert_eq!(subnet_data.consensus_eligible_from_subnet_epoch, None);
-    });
-}
-
-#[test]
-fn test_owner_pause_subnet_must_be_active_error() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_registered_subnet(
-            subnet_name.clone(),
-            0,
-            4,
-            deposit_amount,
-            stake_amount,
-            true,
-            None,
-        );
-
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-        let original_owner = account(1);
-
-        // Set initial owner
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        // Transfer to new owner
-        assert_err!(
-            Network::owner_pause_subnet(RuntimeOrigin::signed(original_owner.clone()), subnet_id),
-            Error::<Test>::SubnetMustBeActive
-        );
-    });
-}
-
-#[test]
-fn test_owner_unpause_subnet() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        let validator_id = 1;
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-
-        let original_owner = account(1);
-
-        // Set initial owner
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-        let pause_epoch = Network::get_current_epoch_as_u32();
-        let pause_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        let coldkey = account(1000);
-        let hotkey = account(1001);
-        let start_epoch = pause_subnet_epoch + 100;
-
-        let hotkey_subnet_node_id = 1000;
-        let queued_node = SubnetNode::<Test> {
-            id: hotkey_subnet_node_id,
-            validator_id: validator_id,
-            peer_info: Some(PeerInfo::<Test> {
-                peer_id: peer(0),
-                multiaddr: None,
-            }),
-            bootnode_peer_info: None,
-            client_peer_info: None,
-            classification: SubnetNodeClassification {
-                node_class: SubnetNodeClass::Validator,
-                start_epoch: start_epoch,
-            },
-            unique: Some(BoundedVec::new()),
-            non_unique: Some(BoundedVec::new()),
-        };
-        RegisteredSubnetNodesData::<Test>::insert(subnet_id, hotkey_subnet_node_id, &queued_node);
-        SubnetNodeQueue::<Test>::insert(subnet_id, vec![queued_node]);
-
-        // Transfer to new owner
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        let subnet_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(subnet_data.state, SubnetState::Paused);
-        assert_eq!(
-            subnet_data.pause,
-            Some(SubnetPauseData {
-                started_global_epoch: pause_epoch,
-                started_subnet_epoch: pause_subnet_epoch,
-            })
-        );
-
-        increase_epochs(10);
-
-        let curr_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let delta = curr_subnet_epoch - pause_subnet_epoch;
-
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SubnetUnpaused {
-                subnet_id: subnet_id,
-                owner: original_owner.clone()
-            }
-        );
-
-        // Ensure was activated
-        let subnet_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(subnet_data.state, SubnetState::Active);
-        assert_eq!(
-            subnet_data.consensus_eligible_from_subnet_epoch,
-            Some(curr_subnet_epoch + 2)
-        );
-        assert_eq!(subnet_data.pause, None);
-
-        let node = RegisteredSubnetNodesData::<Test>::get(subnet_id, hotkey_subnet_node_id);
-        assert_eq!(node.classification.start_epoch, start_epoch + delta);
-        assert_eq!(SubnetNodeQueue::<Test>::get(subnet_id), vec![node]);
-    });
-}
-
-#[test]
-fn test_owner_unpause_reserves_full_epoch_before_consensus() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "full-preparation-subnet".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        let owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &owner);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(owner.clone()),
-            subnet_id,
-        ));
-
-        let unpause_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(owner),
-            subnet_id,
-        ));
-
-        let preparation_epoch = unpause_subnet_epoch.saturating_add(1);
-        let first_consensus_epoch = unpause_subnet_epoch.saturating_add(2);
-        assert_eq!(
-            SubnetsData::<Test>::get(subnet_id)
-                .unwrap()
-                .consensus_eligible_from_subnet_epoch,
-            Some(first_consensus_epoch)
-        );
-        let subnet_reputation_before_historical_settlement =
-            SubnetReputation::<Test>::get(subnet_id);
-
-        // The complete following local epoch is preparation-only for new work. An exact election
-        // made before the pause remains allocation-eligible and settles here, but the preparation
-        // slot must not elect a replacement validator.
-        set_epoch(preparation_epoch, NETWORK_SUBNET_EMISSION_SLOT);
-        Network::on_initialize(System::block_number());
-        assert!(FinalSubnetEmissionWeights::<Test>::get(preparation_epoch)
-            .subnet_weights
-            .contains_key(&subnet_id));
-
-        set_block_to_subnet_slot_epoch(preparation_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-        assert!(!SubnetElectedValidator::<Test>::contains_key(
-            subnet_id,
-            preparation_epoch
-        ));
-        assert!(
-            SubnetReputation::<Test>::get(subnet_id)
-                < subnet_reputation_before_historical_settlement
-        );
-        let subnet_reputation_after_historical_settlement =
-            SubnetReputation::<Test>::get(subnet_id);
-        let node_reputations_after_historical_settlement: BTreeMap<u32, u128> =
-            SubnetNodeReputation::<Test>::iter_prefix(subnet_id).collect();
-
-        // The first live epoch still has no prior work to fund, but the global allocation
-        // records that definitive empty result and its subnet slot begins a complete round.
-        set_epoch(first_consensus_epoch, NETWORK_SUBNET_EMISSION_SLOT);
-        Network::on_initialize(System::block_number());
-        assert!(FinalSubnetEmissionWeights::<Test>::contains_key(
-            first_consensus_epoch
-        ));
-        assert!(
-            !FinalSubnetEmissionWeights::<Test>::get(first_consensus_epoch)
-                .subnet_weights
-                .contains_key(&subnet_id)
-        );
-
-        set_block_to_subnet_slot_epoch(first_consensus_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-        assert!(SubnetElectedValidator::<Test>::contains_key(
-            subnet_id,
-            first_consensus_epoch
-        ));
-        assert_eq!(
-            SubnetReputation::<Test>::get(subnet_id),
-            subnet_reputation_after_historical_settlement
-        );
-        assert_eq!(
-            SubnetNodeReputation::<Test>::iter_prefix(subnet_id).collect::<BTreeMap<_, _>>(),
-            node_reputations_after_historical_settlement
-        );
-
-        // The following distribution now sees exact prior work and includes the subnet.
-        let first_reward_epoch = first_consensus_epoch.saturating_add(1);
-        set_epoch(first_reward_epoch, NETWORK_SUBNET_EMISSION_SLOT);
-        Network::on_initialize(System::block_number());
-        assert!(FinalSubnetEmissionWeights::<Test>::get(first_reward_epoch)
-            .subnet_weights
-            .contains_key(&subnet_id));
-    });
-}
-
-#[test]
-fn test_owner_unpause_rejects_invalid_pending_emergency_set() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        EmergencySubnetNodeElectionData::<Test>::insert(
-            subnet_id,
-            EmergencySubnetValidatorData {
-                subnet_node_ids: vec![1, 2, 999],
-                target_emergency_validators_epochs: 1,
-                ..Default::default()
-            },
-        );
-
-        // A failed unpause must not partially apply lifecycle, emergency, or queue
-        // compensation writes.
-        let queued_node_id = 1_000;
-        let queued_node = SubnetNode::<Test> {
-            id: queued_node_id,
-            validator_id: 1,
-            peer_info: Some(PeerInfo::<Test> {
-                peer_id: peer(0),
-                multiaddr: None,
-            }),
-            bootnode_peer_info: None,
-            client_peer_info: None,
-            classification: SubnetNodeClassification {
-                node_class: SubnetNodeClass::Registered,
-                start_epoch: Network::get_current_subnet_epoch_as_u32(subnet_id),
-            },
-            unique: Some(BoundedVec::new()),
-            non_unique: Some(BoundedVec::new()),
-        };
-        RegisteredSubnetNodesData::<Test>::insert(subnet_id, queued_node_id, &queued_node);
-        SubnetNodeQueue::<Test>::insert(subnet_id, vec![queued_node]);
-
-        let lifecycle_before = SubnetsData::<Test>::get(subnet_id);
-        let emergency_before = EmergencySubnetNodeElectionData::<Test>::get(subnet_id);
-        let canonical_queue_node_before =
-            RegisteredSubnetNodesData::<Test>::get(subnet_id, queued_node_id);
-        let queue_before = SubnetNodeQueue::<Test>::get(subnet_id);
-
-        assert_err!(
-            Network::owner_unpause_subnet(RuntimeOrigin::signed(original_owner), subnet_id),
-            Error::<Test>::InvalidEmergencySubnetNodeId
-        );
-        assert_eq!(SubnetsData::<Test>::get(subnet_id), lifecycle_before);
-        assert_eq!(
-            EmergencySubnetNodeElectionData::<Test>::get(subnet_id),
-            emergency_before
-        );
-        assert_eq!(
-            RegisteredSubnetNodesData::<Test>::get(subnet_id, queued_node_id),
-            canonical_queue_node_before
-        );
-        assert_eq!(SubnetNodeQueue::<Test>::get(subnet_id), queue_before);
-    });
-}
-
-#[test]
-fn test_owner_unpause_finishes_expired_active_emergency_set() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        EmergencySubnetNodeElectionData::<Test>::insert(
-            subnet_id,
-            EmergencySubnetValidatorData {
-                subnet_node_ids: vec![1, 2, 3],
-                target_emergency_validators_epochs: 1,
-                total_epochs: 1,
-                activated: true,
-                started_subnet_epoch: Network::get_current_subnet_epoch_as_u32(subnet_id),
-                max_emergency_validators_epoch: u32::MAX,
-                ..Default::default()
-            },
-        );
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner),
-            subnet_id,
-        ));
-
-        assert!(EmergencySubnetNodeElectionData::<Test>::get(subnet_id).is_none());
-        assert_eq!(
-            LastEmergencyValidatorEndEpoch::<Test>::get(subnet_id),
-            Network::get_current_epoch_as_u32()
-        );
-    });
-}
-
-#[test]
-fn test_owner_unpause_subnet_repause_cooldown_error() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        SubnetPauseCooldownEpochs::<Test>::put(10);
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        let validator_id = 1;
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-
-        let original_owner = account(1);
-
-        // Set initial owner
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-        let pause_epoch = Network::get_current_epoch_as_u32();
-        let pause_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        let coldkey = account(1000);
-        let hotkey = account(1001);
-        let start_epoch = pause_subnet_epoch + 100;
-
-        let hotkey_subnet_node_id = 1000;
-        RegisteredSubnetNodesData::<Test>::insert(
-            subnet_id,
-            hotkey_subnet_node_id,
-            SubnetNode::<Test> {
-                id: hotkey_subnet_node_id,
-                validator_id: validator_id,
-                peer_info: Some(PeerInfo::<Test> {
-                    peer_id: peer(0),
-                    multiaddr: None,
-                }),
-                bootnode_peer_info: None,
-                client_peer_info: None,
-                classification: SubnetNodeClassification {
-                    node_class: SubnetNodeClass::Validator,
-                    start_epoch: start_epoch,
-                },
-                unique: Some(BoundedVec::new()),
-                non_unique: Some(BoundedVec::new()),
-            },
-        );
-
-        // Transfer to new owner
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        let subnet_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(subnet_data.state, SubnetState::Paused);
-        assert_eq!(
-            subnet_data.pause,
-            Some(SubnetPauseData {
-                started_global_epoch: pause_epoch,
-                started_subnet_epoch: pause_subnet_epoch,
-            })
-        );
-
-        increase_epochs(10);
-
-        let curr_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let delta = curr_subnet_epoch - pause_subnet_epoch;
-
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SubnetUnpaused {
-                subnet_id: subnet_id,
-                owner: original_owner.clone()
-            }
-        );
-
-        // Ensure was activated
-        let subnet_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(subnet_data.state, SubnetState::Active);
-        let consensus_eligible_from_subnet_epoch = curr_subnet_epoch.saturating_add(2);
-        assert_eq!(
-            subnet_data.consensus_eligible_from_subnet_epoch,
-            Some(consensus_eligible_from_subnet_epoch)
-        );
-        assert_eq!(subnet_data.pause, None);
-
-        let node = RegisteredSubnetNodesData::<Test>::get(subnet_id, hotkey_subnet_node_id);
-        assert_eq!(node.classification.start_epoch, start_epoch + delta);
-
-        assert_err!(
-            Network::owner_pause_subnet(RuntimeOrigin::signed(original_owner.clone()), subnet_id,),
-            Error::<Test>::SubnetPauseCooldownActive
-        );
-
-        let pause_cooldown_epochs = SubnetPauseCooldownEpochs::<Test>::get();
-        let repause_epoch =
-            consensus_eligible_from_subnet_epoch.saturating_add(pause_cooldown_epochs);
-        set_block_to_subnet_slot_epoch(repause_epoch, subnet_id);
-        System::set_block_number(System::block_number().saturating_sub(1));
-        assert_err!(
-            Network::owner_pause_subnet(RuntimeOrigin::signed(original_owner.clone()), subnet_id,),
-            Error::<Test>::SubnetPauseCooldownActive
-        );
-
-        set_block_to_subnet_slot_epoch(repause_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-    });
-}
-
-#[test]
-fn test_owner_unpause_default_cooldown_requires_first_live_round_to_settle() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "one-round-cooldown-subnet".into();
-        let deposit_amount = 10_000_000_000_000_000_000_000u128;
-        let stake_amount = MinSubnetMinStake::<Test>::get();
-
-        assert_eq!(SubnetPauseCooldownEpochs::<Test>::get(), 1);
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        let owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &owner);
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(owner.clone()),
-            subnet_id,
-        ));
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(owner.clone()),
-            subnet_id,
-        ));
-        let consensus_eligible_from_subnet_epoch = SubnetsData::<Test>::get(subnet_id)
-            .unwrap()
-            .consensus_eligible_from_subnet_epoch
-            .unwrap();
-
-        // The first live slot elects a validator, but the round is not complete until the next
-        // subnet slot settles it. Cooldown one therefore remains active throughout this epoch.
-        set_block_to_subnet_slot_epoch(consensus_eligible_from_subnet_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-        assert!(SubnetElectedValidator::<Test>::contains_key(
-            subnet_id,
-            consensus_eligible_from_subnet_epoch
-        ));
-        assert_err!(
-            Network::owner_pause_subnet(RuntimeOrigin::signed(owner.clone()), subnet_id),
-            Error::<Test>::SubnetPauseCooldownActive
-        );
-
-        let settlement_epoch = consensus_eligible_from_subnet_epoch.saturating_add(1);
-
-        // Allocation runs at the global subnet-emission slot before the subnet's assigned
-        // settlement slot.
-        // Without this hook the later slot would merely advance the local epoch and would not
-        // prove that the missing round was evaluated before the owner could pause again.
-        set_epoch(settlement_epoch, NETWORK_SUBNET_EMISSION_SLOT);
-        Network::on_initialize(System::block_number());
-        assert!(FinalSubnetEmissionWeights::<Test>::get(settlement_epoch)
-            .subnet_weights
-            .contains_key(&subnet_id));
-        let reputation_before_settlement = SubnetReputation::<Test>::get(subnet_id);
-
-        set_block_to_subnet_slot_epoch(settlement_epoch, subnet_id);
-        System::set_block_number(System::block_number().saturating_sub(1));
-        assert_err!(
-            Network::owner_pause_subnet(RuntimeOrigin::signed(owner.clone()), subnet_id),
-            Error::<Test>::SubnetPauseCooldownActive
-        );
-
-        set_block_to_subnet_slot_epoch(settlement_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-        assert!(
-            SubnetReputation::<Test>::get(subnet_id) < reputation_before_settlement,
-            "the missing first live round must be penalized before the pause extrinsic"
-        );
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(owner),
-            subnet_id,
-        ));
-    });
-}
-
-#[test]
-fn test_owner_pause_subnet_cooldown_uses_saturating_add() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        SubnetPauseCooldownEpochs::<Test>::put(10);
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        increase_epochs(20);
-        SubnetsData::<Test>::mutate(subnet_id, |maybe_subnet| {
-            maybe_subnet
-                .as_mut()
-                .unwrap()
-                .consensus_eligible_from_subnet_epoch = Some(u32::MAX - 5);
-        });
-
-        assert_err!(
-            Network::owner_pause_subnet(RuntimeOrigin::signed(original_owner), subnet_id),
-            Error::<Test>::SubnetPauseCooldownActive
-        );
-        assert_eq!(
-            SubnetsData::<Test>::get(subnet_id).unwrap().state,
-            SubnetState::Active
-        );
-    });
-}
-
-#[test]
-fn test_owner_unpause_saturates_resume_and_queue_epochs() {
-    new_test_ext().execute_with(|| {
-        assert_eq!(
-            Network::get_unpause_consensus_eligible_from_subnet_epoch(u32::MAX - 1),
-            u32::MAX
-        );
-        assert_eq!(
-            Network::get_unpause_consensus_eligible_from_subnet_epoch(u32::MAX),
-            u32::MAX
-        );
-
-        let subnet_name: Vec<u8> = "unpause-saturation-subnet".into();
-        let deposit_amount = 10_000_000_000_000_000_000_000u128;
-        let stake_amount = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        let owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &owner);
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(owner.clone()),
-            subnet_id,
-        ));
-
-        let pause_started_subnet_epoch = SubnetsData::<Test>::get(subnet_id)
-            .unwrap()
-            .pause
-            .unwrap()
-            .started_subnet_epoch;
-        let queued_node_id = 1_000;
-        let queued_node = SubnetNode::<Test> {
-            id: queued_node_id,
-            validator_id: 1,
-            peer_info: Some(PeerInfo::<Test> {
-                peer_id: peer(1_000),
-                multiaddr: None,
-            }),
-            bootnode_peer_info: None,
-            client_peer_info: None,
-            classification: SubnetNodeClassification {
-                node_class: SubnetNodeClass::Registered,
-                start_epoch: u32::MAX - 1,
-            },
-            unique: Some(BoundedVec::new()),
-            non_unique: Some(BoundedVec::new()),
-        };
-        RegisteredSubnetNodesData::<Test>::insert(subnet_id, queued_node_id, queued_node.clone());
-        SubnetNodeQueue::<Test>::insert(subnet_id, vec![queued_node]);
-
-        increase_epochs(2);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        assert!(
-            current_subnet_epoch.saturating_sub(pause_started_subnet_epoch) >= 2,
-            "fixture must produce a queue-compensation delta that saturates the start epoch"
-        );
-
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(owner),
-            subnet_id,
-        ));
-
-        let subnet = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(subnet.state, SubnetState::Active);
-        assert_eq!(
-            subnet.consensus_eligible_from_subnet_epoch,
-            Some(Network::get_unpause_consensus_eligible_from_subnet_epoch(
-                current_subnet_epoch
-            ))
-        );
-        assert_eq!(subnet.pause, None);
-        assert_eq!(
-            RegisteredSubnetNodesData::<Test>::get(subnet_id, queued_node_id)
-                .classification
-                .start_epoch,
-            u32::MAX
-        );
-        assert_eq!(
-            SubnetNodeQueue::<Test>::get(subnet_id)[0]
-                .classification
-                .start_epoch,
-            u32::MAX
-        );
-    });
-}
-
-#[test]
-fn test_owner_unpause_subnet_must_be_paused_error() {
-    new_test_ext().execute_with(|| {
-    let subnet_name: Vec<u8> = "subnet-name".into();
-    let deposit_amount: u128 = 10000000000000000000000;
-    let amount: u128 = 1000000000000000000000;
-    let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-    build_registered_subnet(
-      subnet_name.clone(),
-      0,
-      4,
-      deposit_amount,
-      stake_amount,
-      true,
-      None,
-    );
-
-    let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-    let original_owner = account(1);
-
-    // Set initial owner
-    SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-    // Transfer to new owner
-    assert_err!(
-      Network::owner_unpause_subnet(
-        RuntimeOrigin::signed(original_owner.clone()),
-        subnet_id,
-      ),
-      Error::<Test>::SubnetMustBePaused
-    );
-  });
-}
-
-fn assert_registered_queue_copies_match(subnet_id: u32) -> BTreeMap<u32, u32> {
-    let registered: BTreeMap<u32, SubnetNode<Test>> =
-        RegisteredSubnetNodesData::<Test>::iter_prefix(subnet_id).collect();
-    let queue = SubnetNodeQueue::<Test>::get(subnet_id);
-
-    assert_eq!(registered.len(), queue.len());
-    for queued_node in &queue {
-        assert_eq!(registered.get(&queued_node.id), Some(queued_node));
-    }
-
-    registered
-        .into_iter()
-        .map(|(node_id, node)| (node_id, node.classification.start_epoch))
-        .collect()
-}
-
-fn assert_owner_unpause_queue_compensation(pause_before_slot: bool) {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        let owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &owner);
-
-        increase_epochs(SubnetPauseCooldownEpochs::<Test>::get().saturating_add(1));
-
-        let churn_limit = ChurnLimit::<Test>::get(subnet_id);
-        build_registered_nodes_in_queue(
-            subnet_id,
-            4,
-            4 + churn_limit,
-            deposit_amount,
-            stake_amount,
-        );
-
-        let pause_general_epoch = Network::get_current_epoch_as_u32().saturating_add(1);
-        set_block_to_subnet_slot_epoch(pause_general_epoch, subnet_id);
-        if pause_before_slot {
-            System::set_block_number(System::block_number().saturating_sub(1));
-        } else {
-            System::set_block_number(System::block_number().saturating_add(1));
-        }
-
-        let paused_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let unpause_general_epoch = pause_general_epoch.saturating_add(2);
-        let expected_unpause_subnet_epoch = if pause_before_slot {
-            unpause_general_epoch
-        } else {
-            unpause_general_epoch.saturating_sub(1)
-        };
-        let consensus_eligible_from_epoch = expected_unpause_subnet_epoch.saturating_add(2);
-        let queue_epochs = SubnetNodeQueueEpochs::<Test>::get(subnet_id);
-
-        // Crossing the current slot while paused adds it to the missed count. Thus a
-        // before-slot pause followed by an after-slot unpause misses G, G+1, and G+2;
-        // the inverse positions miss only G+1 because the G and G+2 slots remain live.
-        let expected_missed_slots = if pause_before_slot { 3 } else { 1 };
-        let expected_shifted_start = consensus_eligible_from_epoch
-            .checked_sub(queue_epochs.saturating_add(1))
-            .expect("test epoch must leave room for queue readiness");
-        let original_start = expected_shifted_start
-            .checked_sub(expected_missed_slots)
-            .expect("test epoch must leave room for pause compensation");
-
-        let queued_node_ids: Vec<u32> = RegisteredSubnetNodesData::<Test>::iter_prefix(subnet_id)
-            .map(|(node_id, _)| node_id)
-            .collect();
-        for node_id in queued_node_ids {
-            RegisteredSubnetNodesData::<Test>::mutate(subnet_id, node_id, |node| {
-                node.classification.start_epoch = original_start;
-            });
-        }
-        SubnetNodeQueue::<Test>::mutate(subnet_id, |queue| {
-            for node in queue {
-                node.classification.start_epoch = original_start;
-            }
-        });
-        let original_starts = assert_registered_queue_copies_match(subnet_id);
-
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(owner.clone()),
-            subnet_id,
-        ));
-        let paused_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(paused_data.state, SubnetState::Paused);
-        assert_eq!(
-            paused_data.pause,
-            Some(SubnetPauseData {
-                started_global_epoch: pause_general_epoch,
-                started_subnet_epoch: paused_subnet_epoch,
-            })
-        );
-        let recorded_pause_subnet_epoch = paused_data.pause.unwrap().started_subnet_epoch;
-
-        set_block_to_subnet_slot_epoch(unpause_general_epoch, subnet_id);
-        if pause_before_slot {
-            System::set_block_number(System::block_number().saturating_add(1));
-        } else {
-            System::set_block_number(System::block_number().saturating_sub(1));
-        }
-
-        assert_eq!(Network::get_current_epoch_as_u32(), unpause_general_epoch);
-        let unpause_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        assert_eq!(
-            unpause_subnet_epoch.saturating_sub(recorded_pause_subnet_epoch),
-            expected_missed_slots
-        );
-
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(owner),
-            subnet_id,
-        ));
-
-        let unpaused_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(unpaused_data.state, SubnetState::Active);
-        assert_eq!(
-            unpaused_data.consensus_eligible_from_subnet_epoch,
-            Some(consensus_eligible_from_epoch)
-        );
-        assert_eq!(unpaused_data.pause, None);
-
-        let shifted_starts = assert_registered_queue_copies_match(subnet_id);
-        assert_eq!(shifted_starts.len(), original_starts.len());
-        for (node_id, original_node_start) in original_starts {
-            assert_eq!(
-                shifted_starts.get(&node_id),
-                Some(&original_node_start.saturating_add(expected_missed_slots))
-            );
-            assert_eq!(shifted_starts.get(&node_id), Some(&expected_shifted_start));
-        }
-
-        // The local epoch immediately before consensus eligibility is preparation-only and counts
-        // normally toward queue maturity.
-        let preparation_epoch = consensus_eligible_from_epoch.saturating_sub(1);
-        set_block_to_subnet_slot_epoch(preparation_epoch, subnet_id);
-        let preparation_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        assert_eq!(preparation_subnet_epoch, preparation_epoch);
-        for node in SubnetNodeQueue::<Test>::get(subnet_id) {
-            assert_eq!(
-                node.classification.start_epoch.saturating_add(queue_epochs),
-                preparation_subnet_epoch
-            );
-        }
-
-        set_block_to_subnet_slot_epoch(consensus_eligible_from_epoch, subnet_id);
-        let first_consensus_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        assert_eq!(first_consensus_subnet_epoch, consensus_eligible_from_epoch);
-        for node in SubnetNodeQueue::<Test>::get(subnet_id) {
-            assert!(
-                node.classification.start_epoch.saturating_add(queue_epochs)
-                    < first_consensus_subnet_epoch
-            );
-        }
-    });
-}
-
-#[test]
-fn test_owner_unpause_compensates_queue_when_paused_before_slot() {
-    assert_owner_unpause_queue_compensation(true);
-}
-
-#[test]
-fn test_owner_unpause_compensates_queue_when_paused_after_slot() {
-    assert_owner_unpause_queue_compensation(false);
-}
-
-fn assert_emergency_validator_starts_at_phase_aware_resume(unpause_before_slot: bool) {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = if unpause_before_slot {
-            "emergency-resume-before-slot".into()
-        } else {
-            "emergency-resume-after-slot".into()
-        };
-        let deposit_amount = 10_000_000_000_000_000_000_000u128;
-        let stake_amount = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        let owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &owner);
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(owner.clone()),
-            subnet_id,
-        ));
-
-        let emergency_node_ids: Vec<u32> = SubnetNodeElectionSlots::<Test>::get(subnet_id)
-            .into_iter()
-            .take(MinSubnetNodes::<Test>::get() as usize)
-            .collect();
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(owner.clone()),
-            subnet_id,
-            emergency_node_ids,
-        ));
-
-        let unpause_global_epoch = Network::get_current_epoch_as_u32().saturating_add(1);
-        set_block_to_subnet_slot_epoch(unpause_global_epoch, subnet_id);
-        if unpause_before_slot {
-            System::set_block_number(System::block_number().saturating_sub(1));
-        } else {
-            System::set_block_number(System::block_number().saturating_add(1));
-        }
-
-        let current_global_epoch = Network::get_current_epoch_as_u32();
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        assert_eq!(current_global_epoch, unpause_global_epoch);
-        if unpause_before_slot {
-            assert_eq!(current_subnet_epoch.saturating_add(1), current_global_epoch);
-        } else {
-            assert_eq!(current_subnet_epoch, current_global_epoch);
-        }
-        let expected_consensus_eligible_from_epoch =
-            Network::get_unpause_consensus_eligible_from_subnet_epoch(current_subnet_epoch);
-
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(owner),
-            subnet_id,
-        ));
-
-        let subnet = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(
-            subnet.consensus_eligible_from_subnet_epoch,
-            Some(expected_consensus_eligible_from_epoch)
-        );
-        let emergency = EmergencySubnetNodeElectionData::<Test>::get(subnet_id).unwrap();
-        assert!(emergency.activated);
-        assert_eq!(
-            emergency.started_subnet_epoch,
-            expected_consensus_eligible_from_epoch
-        );
-        assert!(emergency.max_emergency_validators_epoch >= expected_consensus_eligible_from_epoch);
-    });
-}
-
-#[test]
-fn test_emergency_validator_starts_at_local_resume_when_unpaused_before_slot() {
-    assert_emergency_validator_starts_at_phase_aware_resume(true);
-}
-
-#[test]
-fn test_emergency_validator_starts_at_local_resume_when_unpaused_after_slot() {
-    assert_emergency_validator_starts_at_phase_aware_resume(false);
-}
-
-#[test]
-fn test_emergency_validator_duration_formula() {
-    new_test_ext().execute_with(|| {
-        assert_eq!(
-            Network::get_emergency_validator_duration_epochs(
-                test_percent(1, 10),
-                test_percent(1, 10)
-            )
-            .unwrap(),
-            23
-        );
-        assert_eq!(
-            Network::get_emergency_validator_duration_epochs(
-                test_percent(1, 20),
-                test_percent(1, 10)
-            )
-            .unwrap(),
-            46
-        );
-        assert_eq!(
-            Network::get_emergency_validator_duration_epochs(
-                test_percent(1, 2),
-                test_percent(1, 10)
-            )
-            .unwrap(),
-            5
-        );
-        assert_eq!(
-            Network::get_emergency_validator_duration_epochs(
-                test_percent(1, 10),
-                test_percent(1, 20)
-            )
-            .unwrap(),
-            30
-        );
-        assert_eq!(
-            Network::get_emergency_validator_duration_epochs(
-                test_percent(1, 10),
-                test_percent(1, 2)
-            )
-            .unwrap(),
-            8
-        );
-        assert_eq!(
-            Network::get_emergency_validator_duration_epochs(
-                Network::percentage_factor_as_u128(),
-                test_percent(1, 10)
-            )
-            .unwrap(),
-            2
-        );
-        assert_eq!(
-            Network::get_emergency_validator_duration_epochs(
-                test_percent(1, 10),
-                Network::percentage_factor_as_u128()
-            )
-            .unwrap(),
-            2
-        );
-    });
-}
-
-#[test]
-fn test_emergency_validator_duration_formula_rejects_invalid_values() {
-    new_test_ext().execute_with(|| {
-        assert!(matches!(
-            Network::get_emergency_validator_duration_epochs(0, test_percent(1, 10)),
-            Err(Error::<Test>::InvalidEmergencyValidatorDuration)
-        ));
-        assert!(matches!(
-            Network::get_emergency_validator_duration_epochs(test_percent(1, 10), 0),
-            Err(Error::<Test>::InvalidEmergencyValidatorDuration)
-        ));
-        assert!(matches!(
-            Network::get_emergency_validator_duration_epochs(
-                test_percent(1, 100_000),
-                test_percent(1, 10)
-            ),
-            Err(Error::<Test>::InvalidEmergencyValidatorDuration)
-        ));
-    });
-}
-
-#[test]
-fn test_owner_set_emergency_validator_subnet() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max = 12;
-
-        build_activated_subnet(subnet_name.clone(), 0, max, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-        let original_owner = account(1);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-
-        // Set initial owner
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-        let epoch = Network::get_current_epoch_as_u32();
-
-        // Transfer to new owner
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SubnetPaused {
-                subnet_id: subnet_id,
-                owner: original_owner.clone(),
-            }
-        );
-
-        let subnet_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(subnet_data.state, SubnetState::Paused);
-        assert_eq!(subnet_data.pause.unwrap().started_global_epoch, epoch);
-
-        let mut original_subnet_node_ids: Vec<u32> = Vec::new();
-        for (id, _) in SubnetNodesData::<Test>::iter_prefix(subnet_id) {
-            original_subnet_node_ids.push(id);
-        }
-
-        let mut subnet_node_ids: Vec<u32> = Vec::new();
-        for (id, _) in SubnetNodesData::<Test>::iter_prefix(subnet_id).take((max - 1) as usize) {
-            subnet_node_ids.push(id);
-        }
-
-        let pre_emergency_validator_data = EmergencySubnetNodeElectionData::<Test>::get(subnet_id);
-        assert!(pre_emergency_validator_data.is_none());
-
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            subnet_node_ids.clone()
-        ));
-
-        let emergency_validator_data =
-            EmergencySubnetNodeElectionData::<Test>::get(subnet_id).unwrap();
-        let expected_target_emergency_epochs = Network::get_emergency_validator_duration_epochs(
-            emergency_validator_data.reputation_factors.absent_decrease,
-            emergency_validator_data.min_subnet_node_reputation,
-        )
-        .unwrap();
-        assert_eq!(emergency_validator_data.subnet_node_ids, subnet_node_ids);
-        assert_ne!(
-            emergency_validator_data.subnet_node_ids,
-            original_subnet_node_ids
-        );
-        assert_eq!(
-            emergency_validator_data.target_emergency_validators_epochs,
-            expected_target_emergency_epochs
-        );
-        assert_eq!(emergency_validator_data.max_emergency_validators_epoch, 0);
-        assert_eq!(emergency_validator_data.total_epochs, 0);
-
-        let unpause_epoch = Network::get_current_epoch_as_u32();
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        let emergency_validator_data =
-            EmergencySubnetNodeElectionData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(emergency_validator_data.subnet_node_ids, subnet_node_ids);
-        assert_ne!(
-            emergency_validator_data.subnet_node_ids,
-            original_subnet_node_ids
-        );
-        assert_eq!(
-            emergency_validator_data.target_emergency_validators_epochs,
-            expected_target_emergency_epochs
-        );
-        assert_ne!(emergency_validator_data.max_emergency_validators_epoch, 0);
-        assert_eq!(emergency_validator_data.total_epochs, 0);
-        assert_eq!(
-            emergency_validator_data.started_subnet_epoch,
-            unpause_epoch.saturating_add(2)
-        );
-        assert!(
-            emergency_validator_data.max_emergency_validators_epoch
-                >= emergency_validator_data.started_subnet_epoch
-        );
-
-        // G+1 is preparation-only. Position the simulated settlements there; emergency
-        // duration advances when a snapshotted round settles, not merely when election is called.
-        increase_epochs(1);
-
-        for _ in 0..emergency_validator_data.target_emergency_validators_epochs {
-            EmergencySubnetNodeElectionData::<Test>::mutate_exists(subnet_id, |maybe_data| {
-                let data = maybe_data
-                    .as_mut()
-                    .expect("emergency state must remain until its final settlement");
-                data.total_epochs = data.total_epochs.saturating_add(1);
-            });
-            Network::maybe_finish_expired_emergency_validator_set(
-                subnet_id,
-                Network::get_current_subnet_epoch_as_u32(subnet_id),
-            );
-        }
-
-        assert_eq!(
-            EmergencySubnetNodeElectionData::<Test>::try_get(subnet_id),
-            Err(())
-        );
-    });
-}
-
-#[test]
-fn test_owner_set_emergency_validator_duration_ignores_current_node_reputations() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max = 12;
-
-        build_activated_subnet(subnet_name.clone(), 0, max, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        let original_owner = account(1);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        let selected_len = MinSubnetNodes::<Test>::get() as usize;
-        let election_slots = SubnetNodeElectionSlots::<Test>::get(subnet_id);
-        let subnet_node_ids: Vec<u32> = election_slots.iter().take(selected_len).copied().collect();
-
-        for subnet_node_id in election_slots.iter().skip(selected_len) {
-            SubnetNodeReputation::<Test>::insert(subnet_id, subnet_node_id, 0);
-        }
-
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            subnet_node_ids.clone()
-        ));
-
-        let emergency_validator_data =
-            EmergencySubnetNodeElectionData::<Test>::get(subnet_id).unwrap();
-        let expected_target_emergency_epochs = Network::get_emergency_validator_duration_epochs(
-            emergency_validator_data.reputation_factors.absent_decrease,
-            emergency_validator_data.min_subnet_node_reputation,
-        )
-        .unwrap();
-
-        assert_eq!(emergency_validator_data.subnet_node_ids, subnet_node_ids);
-        assert_eq!(
-            emergency_validator_data.target_emergency_validators_epochs,
-            expected_target_emergency_epochs
-        );
-        assert_eq!(expected_target_emergency_epochs, 23);
-    });
-}
-
-#[test]
-fn test_owner_fork_subnet_max_fork_epoch() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max = 12;
-
-        build_activated_subnet(subnet_name.clone(), 0, max, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-        let original_owner = account(1);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-
-        // Set initial owner
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-        let epoch = Network::get_current_epoch_as_u32();
-
-        // Transfer to new owner
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SubnetPaused {
-                subnet_id: subnet_id,
-                owner: original_owner.clone(),
-            }
-        );
-
-        let subnet_data = SubnetsData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(subnet_data.state, SubnetState::Paused);
-        assert_eq!(subnet_data.pause.unwrap().started_global_epoch, epoch);
-
-        let mut original_subnet_node_ids: Vec<u32> = Vec::new();
-        for (id, _) in SubnetNodesData::<Test>::iter_prefix(subnet_id) {
-            original_subnet_node_ids.push(id);
-        }
-
-        let mut subnet_node_ids: Vec<u32> = Vec::new();
-        for (id, _) in SubnetNodesData::<Test>::iter_prefix(subnet_id).take((max - 1) as usize) {
-            subnet_node_ids.push(id);
-        }
-
-        let pre_emergency_validator_data = EmergencySubnetNodeElectionData::<Test>::get(subnet_id);
-        assert!(pre_emergency_validator_data.is_none());
-
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            subnet_node_ids.clone()
-        ));
-
-        let emergency_validator_data = EmergencySubnetNodeElectionData::<Test>::get(subnet_id);
-        assert!(emergency_validator_data.is_some());
-        assert_eq!(
-            emergency_validator_data.clone().unwrap().subnet_node_ids,
-            subnet_node_ids
-        );
-        assert_ne!(
-            emergency_validator_data.clone().unwrap().subnet_node_ids,
-            original_subnet_node_ids
-        );
-        assert_ne!(
-            emergency_validator_data
-                .clone()
-                .unwrap()
-                .target_emergency_validators_epochs,
-            0
-        );
-        assert_eq!(
-            emergency_validator_data
-                .clone()
-                .unwrap()
-                .max_emergency_validators_epoch,
-            0
-        );
-        assert_eq!(emergency_validator_data.clone().unwrap().total_epochs, 0);
-
-        let unpause_epoch = Network::get_current_epoch_as_u32();
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        let emergency_validator_data = EmergencySubnetNodeElectionData::<Test>::get(subnet_id);
-        assert_eq!(
-            emergency_validator_data.clone().unwrap().subnet_node_ids,
-            subnet_node_ids
-        );
-        assert_ne!(
-            emergency_validator_data.clone().unwrap().subnet_node_ids,
-            original_subnet_node_ids
-        );
-        assert_ne!(
-            emergency_validator_data
-                .clone()
-                .unwrap()
-                .target_emergency_validators_epochs,
-            0
-        );
-        assert_ne!(
-            emergency_validator_data
-                .clone()
-                .unwrap()
-                .max_emergency_validators_epoch,
-            0
-        );
-        assert_eq!(emergency_validator_data.clone().unwrap().total_epochs, 0);
-        assert_eq!(
-            emergency_validator_data
-                .clone()
-                .unwrap()
-                .started_subnet_epoch,
-            unpause_epoch.saturating_add(2)
-        );
-        assert!(
-            emergency_validator_data
-                .clone()
-                .unwrap()
-                .max_emergency_validators_epoch
-                >= emergency_validator_data
-                    .clone()
-                    .unwrap()
-                    .started_subnet_epoch
-        );
-
-        let emergency_validator_data = emergency_validator_data.unwrap();
-
-        // The pause followed a slot that elected a round. Settle that immutable historical round
-        // during G+1 so its pending pointer cannot (correctly) backpressure the next election.
-        let preparation_subnet_epoch = emergency_validator_data
-            .started_subnet_epoch
-            .saturating_sub(1);
-        set_block_to_subnet_slot_epoch(preparation_subnet_epoch, subnet_id);
-        Network::emission_step(
-            &mut frame_support::weights::WeightMeter::new(),
-            System::block_number(),
-            Network::get_current_epoch_as_u32(),
-            preparation_subnet_epoch,
-            subnet_id,
-        );
-
-        // No emergency round settled, so the wall-clock maximum is the expiry condition under
-        // test. The first election attempt beyond that bound cleans the emergency state.
-        let expired_subnet_epoch = emergency_validator_data
-            .max_emergency_validators_epoch
-            .saturating_add(1);
-        set_block_to_subnet_slot_epoch(expired_subnet_epoch, subnet_id);
-        Network::elect_validator(subnet_id, expired_subnet_epoch, System::block_number());
-
-        assert_eq!(
-            EmergencySubnetNodeElectionData::<Test>::try_get(subnet_id),
-            Err(())
-        );
-    });
-}
-
-#[test]
-fn test_owner_set_emergency_validator_set_strictly_validates_unique_ids() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max = 4;
-
-        build_activated_subnet(subnet_name.clone(), 0, max, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        MaxEmergencySubnetNodes::<Test>::put(3);
-        assert_err!(
-            Network::owner_set_emergency_validator_set(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id,
-                vec![1, 2, 3, 4],
-            ),
-            Error::<Test>::InvalidMaxEmergencySubnetNodes
-        );
-
-        MaxEmergencySubnetNodes::<Test>::put(10);
-        assert_err!(
-            Network::owner_set_emergency_validator_set(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id,
-                vec![1, 999, 1, 998, 1],
-            ),
-            Error::<Test>::InvalidEmergencySubnetNodeId
-        );
-
-        assert_err!(
-            Network::owner_set_emergency_validator_set(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id,
-                vec![1, 2, 1],
-            ),
-            Error::<Test>::InvalidMinEmergencySubnetNodes
-        );
-
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            vec![3, 2, 1],
-        ));
-
-        let emergency_data = EmergencySubnetNodeElectionData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(emergency_data.subnet_node_ids, vec![1, 2, 3]);
-        assert!(!emergency_data.activated);
-    });
-}
-
-#[test]
-fn test_active_emergency_validator_set_cannot_be_reset_by_pause_cycle() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max = 4;
-
-        build_activated_subnet(subnet_name.clone(), 0, max, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            vec![1, 2, 3],
-        ));
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        let activated_data = EmergencySubnetNodeElectionData::<Test>::get(subnet_id).unwrap();
-        assert!(activated_data.activated);
-        let max_emergency_epoch = activated_data.max_emergency_validators_epoch;
-        let started_subnet_epoch = activated_data.started_subnet_epoch;
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-        assert_err!(
-            Network::owner_set_emergency_validator_set(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id,
-                vec![1, 2, 4],
-            ),
-            Error::<Test>::EmergencyValidatorsActive
-        );
-
-        let data_after_failed_reset =
-            EmergencySubnetNodeElectionData::<Test>::get(subnet_id).unwrap();
-        assert_eq!(
-            data_after_failed_reset.max_emergency_validators_epoch,
-            max_emergency_epoch
-        );
-        assert_eq!(
-            data_after_failed_reset.started_subnet_epoch,
-            started_subnet_epoch
-        );
-        assert_eq!(data_after_failed_reset.total_epochs, 0);
-    });
-}
-
-#[test]
-fn test_emergency_validator_cooldown_blocks_immediate_reactivation() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max = 4;
-
-        EmergencyValidatorCooldownEpochs::<Test>::put(5);
-        build_activated_subnet(subnet_name.clone(), 0, max, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            vec![1, 2, 3],
-        ));
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        Network::finish_emergency_validator_set(subnet_id);
-        let ended_epoch = Network::get_current_epoch_as_u32();
-        assert_eq!(
-            LastEmergencyValidatorEndEpoch::<Test>::get(subnet_id),
-            ended_epoch
-        );
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-        assert_err!(
-            Network::owner_set_emergency_validator_set(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id,
-                vec![1, 2, 3],
-            ),
-            Error::<Test>::EmergencyValidatorCooldownActive
-        );
-
-        increase_epochs(EmergencyValidatorCooldownEpochs::<Test>::get());
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            vec![1, 2, 3],
-        ));
-    });
-}
-
-#[test]
-fn test_emergency_validator_set_freezes_owner_reputation_removal_knobs() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max = 4;
-
-        build_activated_subnet(subnet_name.clone(), 0, max, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-        assert_ok!(Network::owner_set_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            vec![1, 2, 3],
-        ));
-        assert_ok!(Network::owner_unpause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        assert_err!(
-            Network::owner_update_min_subnet_node_reputation(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id,
-                MinSubnetNodeReputation::<Test>::get(subnet_id),
-            ),
-            Error::<Test>::EmergencyValidatorsSet
-        );
-
-        assert_err!(
-            Network::owner_update_subnet_node_min_weight_decrease_reputation_threshold(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id,
-                SubnetNodeMinWeightDecreaseReputationThreshold::<Test>::get(subnet_id),
-            ),
-            Error::<Test>::EmergencyValidatorsSet
-        );
-    });
 }
 
 #[test]
@@ -2972,7 +1171,7 @@ fn test_owner_update_registration_queue_epochs_invalid_registration_queue_epochs
 }
 
 #[test]
-fn test_owner_update_idle_classification_epochs() {
+fn test_owner_update_probation_rounds() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "subnet-name".into();
         let deposit_amount: u128 = 10000000000000000000000;
@@ -2986,59 +1185,46 @@ fn test_owner_update_idle_classification_epochs() {
 
         // Set initial owner
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
-        let idle_epochs = IdleClassificationEpochs::<Test>::get(subnet_id);
+        let probation_rounds = ProbationRounds::<Test>::get(subnet_id);
 
-        let new_idle_epochs = idle_epochs + 1;
-        assert_ok!(Network::owner_update_idle_classification_epochs(
+        let new_probation_rounds = probation_rounds + 1;
+        assert_ok!(Network::owner_update_probation_rounds(
             RuntimeOrigin::signed(original_owner.clone()),
             subnet_id,
-            new_idle_epochs
+            new_probation_rounds
         ));
 
         assert_eq!(
-            IdleClassificationEpochs::<Test>::get(subnet_id),
-            idle_epochs
+            ProbationRounds::<Test>::get(subnet_id),
+            new_probation_rounds
         );
-        assert_eq!(
-            Network::get_idle_classification_epochs_for_epoch(subnet_id, current_subnet_epoch),
-            idle_epochs
-        );
-        assert_eq!(
-            Network::get_idle_classification_epochs_for_epoch(subnet_id, current_subnet_epoch + 1),
-            new_idle_epochs
-        );
-
-        let pending = PendingIdleClassificationEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_idle_epochs);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, original_owner.clone());
 
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::IdleClassificationEpochsUpdateScheduled {
+            Event::ProbationRoundsUpdated {
                 subnet_id: subnet_id,
                 owner: original_owner.clone(),
-                value: new_idle_epochs,
-                effective_subnet_epoch: current_subnet_epoch + 1
+                value: new_probation_rounds,
             }
         );
 
-        let replacement_idle_epochs = MaxIdleClassificationEpochs::<Test>::get();
-        assert_ok!(Network::owner_update_idle_classification_epochs(
+        let replacement_probation_rounds = MaxProbationRounds::<Test>::get();
+        assert_ok!(Network::owner_update_probation_rounds(
             RuntimeOrigin::signed(original_owner),
             subnet_id,
-            replacement_idle_epochs
+            replacement_probation_rounds
         ));
-        let pending = PendingIdleClassificationEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, replacement_idle_epochs);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
+
+        assert_eq!(
+            ProbationRounds::<Test>::get(subnet_id),
+            replacement_probation_rounds
+        );
     });
 }
 
 #[test]
-fn test_owner_update_idle_classification_epochs_invalid_idle_classification_epochs() {
+fn test_owner_update_probation_rounds_invalid_probation_rounds() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "subnet-name".into();
         let deposit_amount: u128 = 10000000000000000000000;
@@ -3053,135 +1239,26 @@ fn test_owner_update_idle_classification_epochs_invalid_idle_classification_epoc
         // Set initial owner
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
 
-        let epochs = MinIdleClassificationEpochs::<Test>::get() - 1;
+        let epochs = MinProbationRounds::<Test>::get() - 1;
 
         assert_err!(
-            Network::owner_update_idle_classification_epochs(
+            Network::owner_update_probation_rounds(
                 RuntimeOrigin::signed(original_owner.clone()),
                 subnet_id,
                 epochs
             ),
-            Error::<Test>::InvalidIdleClassificationEpochs
+            Error::<Test>::InvalidProbationRounds
         );
 
-        let epochs = MaxIdleClassificationEpochs::<Test>::get() + 1;
+        let epochs = MaxProbationRounds::<Test>::get() + 1;
 
         assert_err!(
-            Network::owner_update_idle_classification_epochs(
+            Network::owner_update_probation_rounds(
                 RuntimeOrigin::signed(original_owner.clone()),
                 subnet_id,
                 epochs
             ),
-            Error::<Test>::InvalidIdleClassificationEpochs
-        );
-    });
-}
-
-#[test]
-fn test_owner_update_included_classification_epochs() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-        let original_owner = account(1);
-
-        // Set initial owner
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-
-        let included_epochs = IncludedClassificationEpochs::<Test>::get(subnet_id);
-
-        let new_included_epochs = included_epochs + 1;
-        assert_ok!(Network::owner_update_included_classification_epochs(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-            new_included_epochs
-        ));
-
-        assert_eq!(
-            IncludedClassificationEpochs::<Test>::get(subnet_id),
-            included_epochs
-        );
-        assert_eq!(
-            Network::get_included_classification_epochs_for_epoch(subnet_id, current_subnet_epoch),
-            included_epochs
-        );
-        assert_eq!(
-            Network::get_included_classification_epochs_for_epoch(
-                subnet_id,
-                current_subnet_epoch + 1
-            ),
-            new_included_epochs
-        );
-
-        let pending = PendingIncludedClassificationEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_included_epochs);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, original_owner.clone());
-
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::IncludedClassificationEpochsUpdateScheduled {
-                subnet_id: subnet_id,
-                owner: original_owner.clone(),
-                value: new_included_epochs,
-                effective_subnet_epoch: current_subnet_epoch + 1
-            }
-        );
-
-        let replacement_included_epochs = MaxIncludedClassificationEpochs::<Test>::get();
-        assert_ok!(Network::owner_update_included_classification_epochs(
-            RuntimeOrigin::signed(original_owner),
-            subnet_id,
-            replacement_included_epochs
-        ));
-        let pending = PendingIncludedClassificationEpochs::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, replacement_included_epochs);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-    });
-}
-
-#[test]
-fn test_owner_update_included_classification_epochs_invalid_included_classification_epochs() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let amount: u128 = 1000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-        let original_owner = account(1);
-
-        // Set initial owner
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        let epochs = MinIncludedClassificationEpochs::<Test>::get() - 1;
-
-        assert_err!(
-            Network::owner_update_included_classification_epochs(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id,
-                epochs
-            ),
-            Error::<Test>::InvalidIncludedClassificationEpochs
-        );
-
-        let epochs = MaxIncludedClassificationEpochs::<Test>::get() + 1;
-
-        assert_err!(
-            Network::owner_update_included_classification_epochs(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id,
-                epochs
-            ),
-            Error::<Test>::InvalidIncludedClassificationEpochs
+            Error::<Test>::InvalidProbationRounds
         );
     });
 }
@@ -3206,7 +1283,6 @@ fn test_owner_add_or_update_initial_validators() {
             consensus_mechanism: Default::default(),
             state: SubnetState::Registered,
             consensus_eligible_from_subnet_epoch: None,
-            pause: None,
         };
 
         // Store subnet data
@@ -3291,7 +1367,6 @@ fn test_owner_add_initial_validators_invalid_registration_slots() {
             consensus_mechanism: Default::default(),
             state: SubnetState::Registered,
             consensus_eligible_from_subnet_epoch: None,
-            pause: None,
         };
 
         SubnetsData::<Test>::insert(subnet_id, &subnet_data);
@@ -3330,10 +1405,9 @@ fn test_owner_add_initial_validators_rejects_oversized_input_before_mutation() {
                 consensus_mechanism: Default::default(),
                 state: SubnetState::Registered,
                 consensus_eligible_from_subnet_epoch: None,
-                pause: None,
             },
         );
-        SubnetOwner::<Test>::insert(subnet_id, owner);
+        SubnetOwner::<Test>::insert(subnet_id, &owner);
         let original = BTreeMap::from([(1, 1)]);
         NodeRegistrationInitialValidatorIds::<Test>::insert(subnet_id, &original);
         let oversized: BTreeMap<u32, u32> = (1..=NetworkMaxRegisteredNodesUpperBound::get()
@@ -3373,10 +1447,9 @@ fn test_owner_initial_validator_rotation_cannot_grow_tracking_union() {
                 consensus_mechanism: Default::default(),
                 state: SubnetState::Registered,
                 consensus_eligible_from_subnet_epoch: None,
-                pause: None,
             },
         );
-        SubnetOwner::<Test>::insert(subnet_id, owner);
+        SubnetOwner::<Test>::insert(subnet_id, &owner);
 
         let tracked: BTreeMap<u32, u32> = (1..=NetworkMaxRegisteredNodesUpperBound::get())
             .map(|validator_id| (validator_id, 1))
@@ -3421,10 +1494,9 @@ fn test_owner_remove_initial_validators_rejects_oversized_input() {
                 consensus_mechanism: Default::default(),
                 state: SubnetState::Registered,
                 consensus_eligible_from_subnet_epoch: None,
-                pause: None,
             },
         );
-        SubnetOwner::<Test>::insert(subnet_id, owner);
+        SubnetOwner::<Test>::insert(subnet_id, &owner);
         let original: BTreeMap<u32, u32> = (1..=NetworkMaxRegisteredNodesUpperBound::get())
             .map(|validator_id| (validator_id, 1))
             .collect();
@@ -3468,7 +1540,6 @@ fn test_owner_remove_initial_validators() {
             consensus_mechanism: Default::default(),
             state: SubnetState::Registered,
             consensus_eligible_from_subnet_epoch: None,
-            pause: None,
         };
 
         // Store subnet data
@@ -3526,7 +1597,6 @@ fn test_owner_remove_initial_validators_cleans_empty_storage() {
             consensus_mechanism: Default::default(),
             state: SubnetState::Registered,
             consensus_eligible_from_subnet_epoch: None,
-            pause: None,
         };
 
         SubnetsData::<Test>::insert(subnet_id, &subnet_data);
@@ -3592,67 +1662,6 @@ fn test_owner_remove_subnet_node() {
         let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
     });
 }
-
-// #[test]
-// fn test_owner_update_subnet_node_consecutive_included_epochs() {
-//     new_test_ext().execute_with(|| {
-//         let subnet_name: Vec<u8> = "subnet-name".into();
-//         let deposit_amount: u128 = 10000000000000000000000;
-//         let amount: u128 = 1000000000000000000000;
-//         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-//         build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-//         let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-//         let original_owner = account(1);
-
-//         // Set initial owner
-//         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-//         let epoch = Network::get_current_epoch_as_u32();
-
-//         let min = MinSubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id);
-//         let max = MaxSubnetNodeConsecutiveIncludedEpochs::<Test>::get();
-
-//         let new_min = min + 1;
-//         let new_max = max - 1;
-
-//         assert_ok!(Network::owner_update_subnet_node_consecutive_included_epochs(
-//             RuntimeOrigin::signed(original_owner.clone()),
-//             subnet_id,
-//             new_min
-//         ));
-
-//         let value = SubnetNodeConsecutiveIncludedEpochs::<Test>::get(subnet_id);
-//         assert_eq!(value, new_min);
-
-//         assert_eq!(
-//             *network_events().last().unwrap(),
-//             Event::SubnetNodeConsecutiveIncludedEpochsUpdate {
-//                 subnet_id: subnet_id,
-//                 owner: original_owner.clone(),
-//                 value: min_stake
-//             }
-//         );
-
-//         assert_err!(
-//             Network::owner_update_subnet_node_consecutive_included_epochs(
-//                 RuntimeOrigin::signed(original_owner.clone()),
-//                 subnet_id,
-//                 min-1
-//             ),
-//             Error::<Teset>::InvalidSubnetNodeConsecutiveIncludedEpochs
-//         );
-
-//         assert_err!(
-//             Network::owner_update_subnet_node_consecutive_included_epochs(
-//                 RuntimeOrigin::signed(original_owner.clone()),
-//                 subnet_id,
-//                 max+1
-//             ),
-//             Error::<Teset>::InvalidSubnetNodeConsecutiveIncludedEpochs
-//         );
-//     });
-// }
 
 // #[test]
 // fn test_owner_update_min_stake() {
@@ -3926,7 +1935,7 @@ fn test_owner_update_delegate_stake_percentage() {
         let dstake_perc = SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id);
 
         let new_dstake_perc = dstake_perc + 1;
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
+
         assert_ok!(Network::owner_update_delegate_stake_percentage(
             RuntimeOrigin::signed(original_owner.clone()),
             subnet_id,
@@ -3935,23 +1944,15 @@ fn test_owner_update_delegate_stake_percentage() {
 
         assert_eq!(
             SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
-            dstake_perc
+            new_dstake_perc
         );
-        let pending = PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_dstake_perc);
-        assert_eq!(
-            pending.effective_subnet_epoch,
-            current_subnet_epoch.saturating_add(1)
-        );
-        assert_eq!(pending.owner, original_owner.clone());
 
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::SubnetDelegateStakeRewardsPercentageUpdateScheduled {
+            Event::SubnetDelegateStakeRewardsPercentageUpdated {
                 subnet_id: subnet_id,
                 owner: original_owner.clone(),
                 value: new_dstake_perc,
-                effective_subnet_epoch: current_subnet_epoch.saturating_add(1)
             }
         );
     });
@@ -3973,9 +1974,9 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
         let update_period = SubnetDelegateStakeRewardsUpdatePeriod::<Test>::get();
         System::set_block_number(last_update + update_period + 1);
 
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let active_rate = SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id);
         let new_rate = active_rate + 1;
+        let current_policy = Network::consensus_policy_snapshot(subnet_id);
 
         assert_ok!(Network::owner_update_delegate_stake_percentage(
             RuntimeOrigin::signed(original_owner.clone()),
@@ -3983,11 +1984,12 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
             new_rate
         ));
 
-        let (current_epoch_rewards, _) = Network::calculate_rewards_for_epoch(
-            subnet_id,
+        let events_after_update = network_events();
+
+        let (current_epoch_rewards, _) = Network::calculate_rewards_with_policy(
             1_000_000_000_000_000_000,
             Network::percentage_factor_as_u128(),
-            current_subnet_epoch.saturating_add(1),
+            &current_policy,
         );
         assert_eq!(
             current_epoch_rewards.delegate_stake_rewards,
@@ -3995,15 +1997,18 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
         );
         assert_eq!(
             SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
-            active_rate
+            new_rate
         );
-        assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_some());
 
-        let (next_epoch_rewards, _) = Network::calculate_rewards_for_epoch(
-            subnet_id,
+        let next_policy = Network::consensus_policy_snapshot(subnet_id);
+        assert_eq!(
+            next_policy.subnet_delegate_stake_rewards_percentage,
+            new_rate
+        );
+        let (next_epoch_rewards, _) = Network::calculate_rewards_with_policy(
             1_000_000_000_000_000_000,
             Network::percentage_factor_as_u128(),
-            current_subnet_epoch.saturating_add(2),
+            &next_policy,
         );
         assert_eq!(
             next_epoch_rewards.delegate_stake_rewards,
@@ -4011,22 +2016,16 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
         );
         assert_eq!(
             SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
-            new_rate
+            new_rate,
+            "reward calculation does not modify configured policy"
         );
-        assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_none());
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SubnetDelegateStakeRewardsPercentageUpdate {
-                subnet_id,
-                owner: original_owner,
-                value: new_rate,
-            }
-        );
+
+        assert_eq!(network_events(), events_after_update);
     });
 }
 
 #[test]
-fn test_remove_subnet_clears_pending_delegate_stake_percentage_update() {
+fn test_remove_subnet_clears_delegate_stake_percentage_configuration() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "subnet-name".into();
         let deposit_amount: u128 = 10000000000000000000000;
@@ -4047,10 +2046,15 @@ fn test_remove_subnet_clears_pending_delegate_stake_percentage_update() {
             subnet_id,
             new_rate
         ));
-        assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_some());
+        assert!(SubnetDelegateStakeRewardsPercentage::<Test>::contains_key(
+            subnet_id
+        ));
 
         Network::do_remove_subnet(subnet_id, SubnetRemovalReason::Owner);
-        assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_none());
+        super::test_utils::drain_removed_subnets();
+        assert!(!SubnetDelegateStakeRewardsPercentage::<Test>::contains_key(
+            subnet_id
+        ));
     });
 }
 
@@ -4129,7 +2133,10 @@ fn test_owner_update_delegate_stake_percentage_period_uses_saturating_add() {
             ),
             Error::<Test>::DelegateStakePercentageUpdateTooSoon
         );
-        assert!(PendingSubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id).is_none());
+        assert_eq!(
+            SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id),
+            new_dstake_perc - 1
+        );
     });
 }
 
@@ -4200,7 +2207,6 @@ fn test_owner_update_delegate_stake_percentage_update_too_large() {
         );
 
         // insert to max
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::remove(subnet_id);
         SubnetDelegateStakeRewardsPercentage::<Test>::insert(
             subnet_id,
             MaxDelegateStakePercentage::<Test>::get(),
@@ -4214,7 +2220,6 @@ fn test_owner_update_delegate_stake_percentage_update_too_large() {
             Error::<Test>::InvalidDelegateStakePercentage
         );
 
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::remove(subnet_id);
         SubnetDelegateStakeRewardsPercentage::<Test>::insert(
             subnet_id,
             MinDelegateStakePercentage::<Test>::get(),
@@ -4540,6 +2545,68 @@ fn test_non_owner_cannot_transfer() {
 }
 
 #[test]
+fn test_accept_subnet_ownership_clears_bootnode_access() {
+    new_test_ext().execute_with(|| {
+        increase_epochs(1);
+        let subnet_id = 1;
+        let name: Vec<u8> = "subnet-name".into();
+        SubnetsData::<Test>::insert(
+            subnet_id,
+            SubnetData {
+                id: subnet_id,
+                friendly_id: subnet_id,
+                name: name.clone(),
+                repo: name.clone(),
+                description: name.clone(),
+                misc: name.clone(),
+                consensus_mechanism: Default::default(),
+                state: SubnetState::Registered,
+                consensus_eligible_from_subnet_epoch: None,
+            },
+        );
+        let old_owner = account(60);
+        let agent = account(70);
+        let new_owner = account(80);
+        SubnetOwner::<Test>::insert(subnet_id, &old_owner);
+        assert_ok!(Network::owner_add_bootnode_access(
+            RuntimeOrigin::signed(old_owner.clone()),
+            subnet_id,
+            agent.clone()
+        ));
+        assert_ok!(Network::transfer_subnet_ownership(
+            RuntimeOrigin::signed(old_owner.clone()),
+            subnet_id,
+            new_owner.clone()
+        ));
+        assert_ok!(Network::accept_subnet_ownership(
+            RuntimeOrigin::signed(new_owner.clone()),
+            subnet_id
+        ));
+
+        assert!(SubnetBootnodeAccess::<Test>::get(subnet_id).is_empty());
+        let add_map = BTreeMap::from([(
+            peer(1),
+            get_multiaddr(Some(subnet_id), Some(1), None).unwrap(),
+        )]);
+        assert_err!(
+            Network::update_bootnodes(
+                RuntimeOrigin::signed(agent.clone()),
+                subnet_id,
+                add_map.clone(),
+                BTreeSet::new(),
+            ),
+            Error::<Test>::InvalidAccess
+        );
+        assert_ok!(Network::update_bootnodes(
+            RuntimeOrigin::signed(new_owner.clone()),
+            subnet_id,
+            add_map,
+            BTreeSet::new(),
+        ));
+    });
+}
+
+#[test]
 fn test_owner_add_bootnode_access() {
     new_test_ext().execute_with(|| {
         increase_epochs(1);
@@ -4556,7 +2623,6 @@ fn test_owner_add_bootnode_access() {
             consensus_mechanism: Default::default(),
             state: SubnetState::Registered,
             consensus_eligible_from_subnet_epoch: None,
-            pause: None,
         };
 
         // Store subnet data
@@ -4715,7 +2781,6 @@ fn test_owner_remove_bootnode_access() {
             consensus_mechanism: Default::default(),
             state: SubnetState::Registered,
             consensus_eligible_from_subnet_epoch: None,
-            pause: None,
         };
 
         // Store subnet data
@@ -4762,17 +2827,7 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
         SubnetOwner::<Test>::insert(subnet_id, &actual_owner);
 
         assert_err!(
-            Network::owner_pause_subnet(RuntimeOrigin::signed(fake_owner), subnet_id),
-            Error::<Test>::NotSubnetOwner
-        );
-
-        assert_err!(
-            Network::owner_unpause_subnet(RuntimeOrigin::signed(fake_owner), subnet_id),
-            Error::<Test>::NotSubnetOwner
-        );
-
-        assert_err!(
-            Network::owner_deactivate_subnet(RuntimeOrigin::signed(fake_owner), subnet_id),
+            Network::owner_deactivate_subnet(RuntimeOrigin::signed(fake_owner.clone()), subnet_id),
             Error::<Test>::NotSubnetOwner
         );
 
@@ -4780,7 +2835,7 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
 
         assert_err!(
             Network::owner_update_name(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 new_subnet_name.clone()
             ),
@@ -4791,7 +2846,7 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
 
         assert_err!(
             Network::owner_update_repo(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 new_subnet_name.clone()
             ),
@@ -4802,7 +2857,7 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
 
         assert_err!(
             Network::owner_update_description(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 new_subnet_description
             ),
@@ -4813,7 +2868,7 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
 
         assert_err!(
             Network::owner_update_misc(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 new_subnet_misc
             ),
@@ -4821,13 +2876,17 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
         );
 
         assert_err!(
-            Network::owner_update_churn_limit(RuntimeOrigin::signed(fake_owner), subnet_id, 1),
+            Network::owner_update_churn_limit(
+                RuntimeOrigin::signed(fake_owner.clone()),
+                subnet_id,
+                1
+            ),
             Error::<Test>::NotSubnetOwner
         );
 
         assert_err!(
             Network::owner_update_registration_queue_epochs(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 1
             ),
@@ -4835,17 +2894,8 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
         );
 
         assert_err!(
-            Network::owner_update_idle_classification_epochs(
-                RuntimeOrigin::signed(fake_owner),
-                subnet_id,
-                1
-            ),
-            Error::<Test>::NotSubnetOwner
-        );
-
-        assert_err!(
-            Network::owner_update_included_classification_epochs(
-                RuntimeOrigin::signed(fake_owner),
+            Network::owner_update_probation_rounds(
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 1
             ),
@@ -4855,7 +2905,7 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
         let new_coldkeys = BTreeMap::from([(1, 1)]);
         assert_err!(
             Network::owner_add_or_update_initial_validators(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 new_coldkeys.clone()
             ),
@@ -4865,7 +2915,7 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
         let remove_coldkeys = BTreeSet::from([1]);
         assert_err!(
             Network::owner_remove_initial_validators(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 remove_coldkeys.clone()
             ),
@@ -4873,12 +2923,17 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
         );
 
         assert_err!(
-            Network::owner_update_min_max_stake(RuntimeOrigin::signed(fake_owner), subnet_id, 1, 2),
+            Network::owner_update_min_max_stake(
+                RuntimeOrigin::signed(fake_owner.clone()),
+                subnet_id,
+                1,
+                2
+            ),
             Error::<Test>::NotSubnetOwner
         );
         assert_err!(
             Network::owner_update_delegate_stake_percentage(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 1
             ),
@@ -4886,7 +2941,7 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
         );
         assert_err!(
             Network::owner_update_max_registered_nodes(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 1
             ),
@@ -4895,7 +2950,7 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
 
         assert_err!(
             Network::owner_add_bootnode_access(
-                RuntimeOrigin::signed(fake_owner),
+                RuntimeOrigin::signed(fake_owner.clone()),
                 subnet_id,
                 account(1)
             ),
@@ -4908,75 +2963,6 @@ fn test_not_subnet_owner_and_invalid_subnet_id() {
                 account(1)
             ),
             Error::<Test>::NotSubnetOwner
-        );
-    });
-}
-
-#[test]
-fn test_owner_revert_emergency_validator_set() {
-    new_test_ext().execute_with(|| {
-        increase_epochs(1);
-        let subnet_name: Vec<u8> = "subnet-name".into();
-        let deposit_amount: u128 = 10000000000000000000000;
-        let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-
-        build_activated_subnet(subnet_name.clone(), 0, 4, deposit_amount, stake_amount);
-        let subnet_id = SubnetName::<Test>::get(subnet_name.clone()).unwrap();
-
-        let original_owner = account(1);
-        SubnetOwner::<Test>::insert(subnet_id, &original_owner);
-
-        // Set emergency validator set
-        let subnet_node_ids = vec![1, 2];
-        let validator_data = EmergencySubnetValidatorData {
-            subnet_node_ids,
-            target_emergency_validators_epochs: 0,
-            max_emergency_validators_epoch: 0,
-            total_epochs: 0,
-            ..Default::default()
-        };
-
-        EmergencySubnetNodeElectionData::<Test>::insert(subnet_id, validator_data);
-
-        // Verify it exists
-        assert!(EmergencySubnetNodeElectionData::<Test>::contains_key(
-            subnet_id
-        ));
-
-        // Revert emergency validator set while active
-        assert_err!(
-            Network::owner_revert_emergency_validator_set(
-                RuntimeOrigin::signed(original_owner.clone()),
-                subnet_id
-            ),
-            Error::<Test>::SubnetMustBePaused
-        );
-
-        // ---
-
-        run_to_first_pause_eligible_subnet_slot(subnet_id);
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id,
-        ));
-
-        // Revert emergency validator set
-        assert_ok!(Network::owner_revert_emergency_validator_set(
-            RuntimeOrigin::signed(original_owner.clone()),
-            subnet_id
-        ));
-
-        // Verify it's removed
-        assert!(!EmergencySubnetNodeElectionData::<Test>::contains_key(
-            subnet_id
-        ));
-
-        assert_eq!(
-            *network_events().last().unwrap(),
-            Event::SubnetForkRevert {
-                subnet_id: subnet_id,
-                owner: original_owner.clone()
-            }
         );
     });
 }
@@ -4995,8 +2981,6 @@ fn test_owner_update_min_subnet_node_reputation() {
         let original_owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
 
-        let old_value = MinSubnetNodeReputation::<Test>::get(subnet_id);
-        let current_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let new_value = test_percent(1, 2);
 
         assert_ok!(Network::owner_update_min_subnet_node_reputation(
@@ -5005,29 +2989,14 @@ fn test_owner_update_min_subnet_node_reputation() {
             new_value
         ));
 
-        let result_value = MinSubnetNodeReputation::<Test>::get(subnet_id);
-        assert_eq!(result_value, old_value);
-        assert_eq!(
-            Network::get_min_subnet_node_reputation_for_epoch(subnet_id, current_subnet_epoch),
-            old_value
-        );
-        assert_eq!(
-            Network::get_min_subnet_node_reputation_for_epoch(subnet_id, current_subnet_epoch + 1),
-            new_value
-        );
-
-        let pending = PendingMinSubnetNodeReputation::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
-        assert_eq!(pending.owner, original_owner.clone());
+        assert_eq!(MinSubnetNodeReputation::<Test>::get(subnet_id), new_value);
 
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::MinSubnetNodeReputationUpdateScheduled {
+            Event::MinSubnetNodeReputationUpdated {
                 subnet_id: subnet_id,
                 owner: original_owner.clone(),
                 value: new_value,
-                effective_subnet_epoch: current_subnet_epoch + 1
             }
         );
 
@@ -5037,14 +3006,16 @@ fn test_owner_update_min_subnet_node_reputation() {
             subnet_id,
             replacement_value
         ));
-        let pending = PendingMinSubnetNodeReputation::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, replacement_value);
-        assert_eq!(pending.effective_subnet_epoch, current_subnet_epoch + 1);
+
+        assert_eq!(
+            MinSubnetNodeReputation::<Test>::get(subnet_id),
+            replacement_value
+        );
     });
 }
 
 #[test]
-fn test_owner_update_reputation_factors_schedules_single_factor() {
+fn test_owner_update_reputation_factors_writes_single_factor() {
     new_test_ext().execute_with(|| {
         increase_epochs(1);
         let subnet_name: Vec<u8> = "subnet-name".into();
@@ -5057,7 +3028,6 @@ fn test_owner_update_reputation_factors_schedules_single_factor() {
         let original_owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
 
-        let current_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let new_value = MinNodeReputationFactor::<Test>::get();
 
         assert_ok!(Network::owner_update_reputation_factors(
@@ -5069,32 +3039,19 @@ fn test_owner_update_reputation_factors_schedules_single_factor() {
             }
         ));
 
-        let schedule = SubnetReputationFactorSchedules::<Test>::get(subnet_id);
-        let pending = schedule.pending.unwrap();
-
-        assert_ne!(schedule.current.absent_decrease, new_value);
-        assert_eq!(pending.factors.absent_decrease, new_value);
+        let factors = SubnetReputationFactorsConfig::<Test>::get(subnet_id);
+        assert_eq!(factors.absent_decrease, new_value);
         assert_eq!(
-            pending.factors.included_increase,
-            schedule.current.included_increase
-        );
-        assert_eq!(pending.effective_subnet_epoch, current_epoch + 1);
-        assert_eq!(
-            Network::get_reputation_factors_for_epoch(subnet_id, current_epoch).absent_decrease,
-            schedule.current.absent_decrease
-        );
-        assert_eq!(
-            Network::get_reputation_factors_for_epoch(subnet_id, current_epoch + 1).absent_decrease,
-            new_value
+            factors.included_increase,
+            crate::SubnetReputationFactors::default().included_increase
         );
 
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::SubnetReputationFactorsUpdateScheduled {
+            Event::SubnetReputationFactorsUpdated {
                 subnet_id: subnet_id,
                 owner: original_owner.clone(),
-                factors: pending.factors,
-                effective_subnet_epoch: current_epoch + 1
+                factors,
             }
         );
     });
@@ -5116,7 +3073,6 @@ fn test_owner_update_consensus_validator_node_count_decay() {
 
         let percentage_factor = Network::percentage_factor_as_u128();
         let new_value = test_percent(1, 2);
-        let scheduled_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
         assert_eq!(
             ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id),
@@ -5131,37 +3087,19 @@ fn test_owner_update_consensus_validator_node_count_decay() {
 
         assert_eq!(
             ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id),
-            percentage_factor
-        );
-        assert_eq!(
-            Network::get_consensus_validator_node_count_decay_for_epoch(
-                subnet_id,
-                scheduled_subnet_epoch,
-            ),
-            percentage_factor
-        );
-        assert_eq!(
-            Network::get_consensus_validator_node_count_decay_for_epoch(
-                subnet_id,
-                scheduled_subnet_epoch + 1,
-            ),
             new_value
         );
-        let pending = PendingConsensusValidatorNodeCountDecay::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, scheduled_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner.clone());
+
         assert_eq!(
             LastConsensusValidatorNodeCountDecayUpdate::<Test>::get(subnet_id),
             Some(Network::get_current_epoch_as_u32())
         );
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::ConsensusValidatorNodeCountDecayUpdateScheduled {
+            Event::ConsensusValidatorNodeCountDecayUpdated {
                 subnet_id,
                 owner: owner.clone(),
                 value: new_value,
-                effective_subnet_epoch: scheduled_subnet_epoch + 1,
             }
         );
 
@@ -5199,45 +3137,14 @@ fn test_owner_update_consensus_validator_node_count_decay() {
 
         increase_epochs(ConsensusValidatorNodeCountDecayUpdateInterval::<Test>::get());
 
-        assert_err!(
-            Network::owner_update_consensus_validator_node_count_decay(
-                RuntimeOrigin::signed(owner.clone()),
-                subnet_id,
-                0
-            ),
-            Error::<Test>::OwnerParameterUpdatePendingActivation
-        );
-
-        increase_epochs(1);
-
         assert_ok!(Network::owner_update_consensus_validator_node_count_decay(
             RuntimeOrigin::signed(owner.clone()),
             subnet_id,
             0
         ));
-        assert_eq!(
-            ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id),
-            new_value
-        );
-        let replacement_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let pending = PendingConsensusValidatorNodeCountDecay::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, 0);
-        assert_eq!(pending.effective_subnet_epoch, replacement_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner);
-        assert_eq!(
-            Network::get_consensus_validator_node_count_decay_for_epoch(
-                subnet_id,
-                replacement_subnet_epoch,
-            ),
-            new_value
-        );
-        assert_eq!(
-            Network::get_consensus_validator_node_count_decay_for_epoch(
-                subnet_id,
-                replacement_subnet_epoch + 1,
-            ),
-            0
-        );
+        assert_eq!(ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id), 0);
+
+        assert_eq!(ConsensusValidatorNodeCountDecay::<Test>::get(subnet_id), 0);
     });
 }
 
@@ -5296,7 +3203,6 @@ fn test_owner_update_consensus_validator_stake_weight_power() {
 
         let percentage_factor = Network::percentage_factor_as_u128();
         let new_value = test_percent(1, 2);
-        let scheduled_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
@@ -5321,37 +3227,19 @@ fn test_owner_update_consensus_validator_stake_weight_power() {
 
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
-            percentage_factor
-        );
-        assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                scheduled_subnet_epoch,
-            ),
-            percentage_factor
-        );
-        assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                scheduled_subnet_epoch + 1,
-            ),
             new_value
         );
-        let pending = PendingConsensusValidatorStakeWeightPower::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, new_value);
-        assert_eq!(pending.effective_subnet_epoch, scheduled_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner.clone());
+
         assert_eq!(
             LastConsensusValidatorStakeWeightPowerUpdate::<Test>::get(subnet_id),
             Some(Network::get_current_epoch_as_u32())
         );
         assert_eq!(
             *network_events().last().unwrap(),
-            Event::ConsensusValidatorStakeWeightPowerUpdateScheduled {
+            Event::ConsensusValidatorStakeWeightPowerUpdated {
                 subnet_id,
                 owner: owner.clone(),
                 value: new_value,
-                effective_subnet_epoch: scheduled_subnet_epoch + 1,
             }
         );
 
@@ -5365,16 +3253,6 @@ fn test_owner_update_consensus_validator_stake_weight_power() {
         );
 
         increase_epochs(ConsensusValidatorStakeWeightPowerUpdateInterval::<Test>::get());
-        assert_err!(
-            Network::owner_update_consensus_validator_stake_weight_power(
-                RuntimeOrigin::signed(owner.clone()),
-                subnet_id,
-                0
-            ),
-            Error::<Test>::OwnerParameterUpdatePendingActivation
-        );
-
-        increase_epochs(1);
         assert_ok!(
             Network::owner_update_consensus_validator_stake_weight_power(
                 RuntimeOrigin::signed(owner.clone()),
@@ -5384,25 +3262,11 @@ fn test_owner_update_consensus_validator_stake_weight_power() {
         );
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
-            new_value
+            0
         );
-        let replacement_subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        let pending = PendingConsensusValidatorStakeWeightPower::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, 0);
-        assert_eq!(pending.effective_subnet_epoch, replacement_subnet_epoch + 1);
-        assert_eq!(pending.owner, owner);
+
         assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                replacement_subnet_epoch,
-            ),
-            new_value
-        );
-        assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                replacement_subnet_epoch + 1,
-            ),
+            ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
             0
         );
     });
@@ -5468,22 +3332,13 @@ fn test_owner_update_consensus_validator_stake_weight_power_bounds_and_authoriza
         );
         assert_eq!(
             ConsensusValidatorStakeWeightPower::<Test>::get(subnet_id),
-            Network::percentage_factor_as_u128()
-        );
-        let pending = PendingConsensusValidatorStakeWeightPower::<Test>::get(subnet_id).unwrap();
-        assert_eq!(pending.value, max);
-        assert_eq!(
-            Network::get_consensus_validator_stake_weight_power_for_epoch(
-                subnet_id,
-                pending.effective_subnet_epoch,
-            ),
             max
         );
     });
 }
 
 #[test]
-fn test_owner_update_reputation_factors_schedules_multiple_factors() {
+fn test_owner_update_reputation_factors_writes_multiple_factors() {
     new_test_ext().execute_with(|| {
         increase_epochs(1);
         let subnet_name: Vec<u8> = "subnet-name".into();
@@ -5509,20 +3364,18 @@ fn test_owner_update_reputation_factors_schedules_multiple_factors() {
             }
         ));
 
-        let schedule = SubnetReputationFactorSchedules::<Test>::get(subnet_id);
-        let pending = schedule.pending.unwrap();
-
-        assert_eq!(pending.factors.included_increase, min_value);
-        assert_eq!(pending.factors.validator_non_consensus_decrease, max_value);
+        let factors = SubnetReputationFactorsConfig::<Test>::get(subnet_id);
+        assert_eq!(factors.included_increase, min_value);
+        assert_eq!(factors.validator_non_consensus_decrease, max_value);
         assert_eq!(
-            pending.factors.absent_decrease,
-            schedule.current.absent_decrease
+            factors.absent_decrease,
+            crate::SubnetReputationFactors::default().absent_decrease
         );
     });
 }
 
 #[test]
-fn test_owner_update_reputation_factors_merges_and_normalizes_pending_schedule() {
+fn test_owner_update_reputation_factors_merges_partial_configuration_updates() {
     new_test_ext().execute_with(|| {
         increase_epochs(1);
         let subnet_name: Vec<u8> = "subnet-name".into();
@@ -5535,7 +3388,6 @@ fn test_owner_update_reputation_factors_merges_and_normalizes_pending_schedule()
         let original_owner = account(1);
         SubnetOwner::<Test>::insert(subnet_id, &original_owner);
 
-        let current_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
         let min_value = MinNodeReputationFactor::<Test>::get();
         let max_value = crate::MaxNodeReputationFactor::<Test>::get();
 
@@ -5557,16 +3409,9 @@ fn test_owner_update_reputation_factors_merges_and_normalizes_pending_schedule()
             }
         ));
 
-        let schedule = SubnetReputationFactorSchedules::<Test>::get(subnet_id);
-        let pending = schedule.pending.unwrap();
-        assert_eq!(pending.factors.absent_decrease, min_value);
-        assert_eq!(pending.factors.included_increase, max_value);
-
-        SubnetReputationFactorSchedules::<Test>::mutate(subnet_id, |schedule| {
-            if let Some(pending) = schedule.pending.as_mut() {
-                pending.effective_subnet_epoch = current_epoch;
-            }
-        });
+        let schedule = SubnetReputationFactorsConfig::<Test>::get(subnet_id);
+        assert_eq!(schedule.absent_decrease, min_value);
+        assert_eq!(schedule.included_increase, max_value);
 
         assert_ok!(Network::owner_update_reputation_factors(
             RuntimeOrigin::signed(original_owner.clone()),
@@ -5577,11 +3422,10 @@ fn test_owner_update_reputation_factors_merges_and_normalizes_pending_schedule()
             }
         ));
 
-        let schedule = SubnetReputationFactorSchedules::<Test>::get(subnet_id);
-        let pending = schedule.pending.unwrap();
-        assert_eq!(schedule.current.absent_decrease, min_value);
-        assert_eq!(schedule.current.included_increase, max_value);
-        assert_eq!(pending.factors.non_attestor_decrease, max_value);
+        let schedule = SubnetReputationFactorsConfig::<Test>::get(subnet_id);
+        assert_eq!(schedule.absent_decrease, min_value);
+        assert_eq!(schedule.included_increase, max_value);
+        assert_eq!(schedule.non_attestor_decrease, max_value);
     });
 }
 

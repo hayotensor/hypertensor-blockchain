@@ -7,7 +7,7 @@ use crate::{
     OverwatchCommit, OverwatchCommits, OverwatchEpochLengthMultiplier, OverwatchEpochStartBlock,
     OverwatchNodeStakeBalance, OverwatchReveal, OverwatchReveals, OverwatchSubnetWeights,
     OverwatchValidatorWhitelist, PrevSubnetActivationEpoch, SlotAssignment,
-    SubnetConsensusSubmission, SubnetElectedValidator, SubnetName, SubnetOwner, SubnetPauseData,
+    SubnetConsensusSubmission, SubnetElectedValidator, SubnetName, SubnetOwner,
     SubnetRemovalCheckInterval, SubnetReputation, SubnetState, SubnetsData, TotalActiveSubnets,
     TotalSubnetDelegateStakeBalance, TotalSubnetElectableNodes, TotalSubnets,
     NETWORK_EPOCH_PRELIMINARIES_SLOT, NETWORK_OVERWATCH_SETTLEMENT_SLOT,
@@ -45,8 +45,8 @@ fn is_even(num: u32) -> bool {
     return false;
 }
 
-// Simulated commit that bounces between 1e18 and 0.5e18
-fn get_commit(num: u32) -> (u128, Vec<u8>, sp_core::H256) {
+// Simulated assessment that bounces between 1e18 and 0.5e18
+fn get_assessment(num: u32) -> (u128, Vec<u8>) {
     // default onode weights
     let weights: Vec<u128> = vec![Network::percentage_factor_as_u128(), test_percent(1, 2)];
 
@@ -57,9 +57,7 @@ fn get_commit(num: u32) -> (u128, Vec<u8>, sp_core::H256) {
         weight = weights[1];
     }
     let salt: Vec<u8> = b"secret-salt".to_vec();
-    let commit_hash = make_commit(weight, salt.clone());
-
-    (weight, salt, commit_hash)
+    (weight, salt)
 }
 
 #[test]
@@ -125,11 +123,15 @@ fn test_on_initialize() {
             })
             .collect();
 
+        for subnet_id in subnet_ids.iter().copied() {
+            seed_equal_validator_delegate_stake_for_subnet(subnet_id);
+        }
+
         let overwatch_count = max_overwatch_nodes.min(min_subnet_nodes).max(1);
         let mut overwatch_node_ids = Vec::new();
         for validator_id in 1..=overwatch_count {
             OverwatchValidatorWhitelist::<Test>::insert(validator_id, ());
-            let overwatch_node_id = insert_overwatch_node_v2(validator_id);
+            let overwatch_node_id = insert_overwatch_node(validator_id, None);
             set_overwatch_node_stake(overwatch_node_id, 100);
             assert_ne!(OverwatchNodeStakeBalance::<Test>::get(overwatch_node_id), 0);
             overwatch_node_ids.push(overwatch_node_id);
@@ -149,6 +151,7 @@ fn test_on_initialize() {
             first_overwatch_epoch.saturating_add(overwatch_epochs_to_simulate);
         CurrentOverwatchEpoch::<Test>::put(first_overwatch_epoch);
         OverwatchEpochStartBlock::<Test>::put(start_block);
+        snapshot_overwatch_epoch();
 
         let mut epoch_preliminaries_ran = 0;
         let mut overwatch_rewards_ran = 0;
@@ -196,45 +199,32 @@ fn test_on_initialize() {
                 };
 
             if runs_epoch_preliminaries {
-                // A top-up changes the live-subnet average. Recompute until every subnet satisfies
-                // the inclusive boundary before the hook snapshots the common requirement.
-                for pass in 0u32..16 {
-                    let mut all_funded = true;
-                    for subnet_id in subnet_ids.iter().copied() {
-                        let total_delegate_stake_balance =
-                            TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id);
-                        let min_subnet_delegate_stake =
-                            Network::get_min_subnet_delegate_stake_balance(subnet_id);
-                        if total_delegate_stake_balance < min_subnet_delegate_stake {
-                            all_funded = false;
-                            let amount = min_subnet_delegate_stake
-                                .saturating_sub(total_delegate_stake_balance)
-                                .max(MinDelegateStakeDeposit::<Test>::get());
-                            let delegate =
-                                account(10_000 + pass.saturating_mul(max_subnets) + subnet_id);
-                            let _ =
-                                Balances::deposit_creating(&delegate, amount.saturating_add(500));
-                            assert_ok!(Network::add_subnet_delegate_stake(
-                                RuntimeOrigin::signed(delegate),
-                                subnet_id,
-                                amount,
-                                1,
-                            ));
-                        }
-                    }
-                    if all_funded {
-                        break;
+                let minimum = crate::MinSubnetDelegateStakeBalance::<Test>::get();
+                for subnet_id in subnet_ids.iter().copied() {
+                    let balance = TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id);
+                    if balance < minimum {
+                        let amount = minimum
+                            .saturating_sub(balance)
+                            .max(MinDelegateStakeDeposit::<Test>::get());
+                        let delegate = account(10_000 + subnet_id);
+                        let _ = Balances::deposit_creating(&delegate, amount.saturating_add(500));
+                        assert_ok!(Network::add_subnet_delegate_stake(
+                            RuntimeOrigin::signed(delegate),
+                            subnet_id,
+                            amount,
+                            1,
+                        ));
                     }
                 }
 
                 for subnet_id in subnet_ids.iter().copied() {
                     assert!(
                         TotalSubnetDelegateStakeBalance::<Test>::get(subnet_id)
-                            >= Network::get_min_subnet_delegate_stake_balance(subnet_id)
+                            >= crate::MinSubnetDelegateStakeBalance::<Test>::get()
                     );
                     let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
                     if get_elected_subnet_node_id(subnet_id, subnet_epoch).is_some() {
-                        run_subnet_consensus_step_v2(subnet_id, None, None);
+                        run_subnet_consensus_step(subnet_id, None, None);
                     }
                 }
             }
@@ -269,26 +259,23 @@ fn test_on_initialize() {
                 else {
                     return None;
                 };
-                let (rewards_data, _) = Network::calculate_rewards(
-                    subnet_id,
-                    subnet_emission_weights.subnets_emissions,
-                    subnet_weight,
-                );
-                if rewards_data.subnet_node_rewards == 0 {
-                    return None;
-                }
                 let prev_subnet_epoch = subnet_epoch.saturating_sub(1);
                 if SubnetConsensusSubmission::<Test>::get(subnet_id, prev_subnet_epoch).is_none() {
                     return None;
                 }
-                let (consensus_submission_data, _) = Network::precheck_subnet_consensus_submission(
-                    subnet_id,
-                    prev_subnet_epoch,
-                    current_epoch,
-                );
+                let (consensus_submission_data, _) =
+                    Network::precheck_subnet_consensus_submission(subnet_id, prev_subnet_epoch);
                 let Some(consensus_submission_data) = consensus_submission_data else {
                     return None;
                 };
+                let (rewards_data, _) = Network::calculate_rewards_with_policy(
+                    subnet_emission_weights.subnets_emissions,
+                    subnet_weight,
+                    &consensus_submission_data.policy,
+                );
+                if rewards_data.subnet_node_rewards == 0 {
+                    return None;
+                }
                 if consensus_submission_data.attestation_ratio
                     < <Test as crate::Config>::MinAttestationPercentage::get()
                 {
@@ -361,19 +348,26 @@ fn test_on_initialize() {
                 if Network::in_overwatch_commit_period()
                     && last_committed_overwatch_epoch != current_overwatch_epoch
                 {
-                    let commit_payload: Vec<_> = subnet_ids
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, subnet_id)| {
-                            let (_, _, commit_hash) = get_commit(idx as u32);
-                            OverwatchCommit {
-                                subnet_id: *subnet_id,
-                                weight: commit_hash,
-                            }
-                        })
-                        .collect();
-
                     for overwatch_node_id in overwatch_node_ids.iter().copied() {
+                        let commit_payload: Vec<_> = subnet_ids
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, subnet_id)| {
+                                let (weight, salt) = get_assessment(idx as u32);
+                                let commit_hash = make_commit(
+                                    overwatch_node_id,
+                                    *subnet_id,
+                                    current_overwatch_epoch,
+                                    weight,
+                                    salt,
+                                );
+                                OverwatchCommit {
+                                    subnet_id: *subnet_id,
+                                    weight: commit_hash,
+                                }
+                            })
+                            .collect();
+
                         let hotkey =
                             Network::get_overwatch_node_associated_hotkey(overwatch_node_id)
                                 .unwrap();
@@ -384,7 +378,14 @@ fn test_on_initialize() {
                         ));
 
                         for (idx, subnet_id) in subnet_ids.iter().enumerate() {
-                            let (_, _, commit_hash) = get_commit(idx as u32);
+                            let (weight, salt) = get_assessment(idx as u32);
+                            let commit_hash = make_commit(
+                                overwatch_node_id,
+                                *subnet_id,
+                                current_overwatch_epoch,
+                                weight,
+                                salt,
+                            );
                             assert_eq!(
                                 OverwatchCommits::<Test>::get(
                                     current_overwatch_epoch,
@@ -407,7 +408,7 @@ fn test_on_initialize() {
                         .iter()
                         .enumerate()
                         .map(|(idx, subnet_id)| {
-                            let (weight, salt, _) = get_commit(idx as u32);
+                            let (weight, salt) = get_assessment(idx as u32);
                             OverwatchReveal {
                                 subnet_id: *subnet_id,
                                 weight,
@@ -427,7 +428,7 @@ fn test_on_initialize() {
                         ));
 
                         for (idx, subnet_id) in subnet_ids.iter().enumerate() {
-                            let (weight, _, _) = get_commit(idx as u32);
+                            let (weight, _) = get_assessment(idx as u32);
                             assert_eq!(
                                 OverwatchReveals::<Test>::get(
                                     current_overwatch_epoch,
@@ -528,14 +529,14 @@ fn test_on_initialize_bootstraps_election_before_emission_weight() {
 }
 
 #[test]
-fn test_on_initialize_paused_skips_scheduled_work_and_early_blocks_are_safe() {
+fn test_on_initialize_network_pause_skips_scheduled_work_and_early_blocks_are_safe() {
     new_test_ext().execute_with(|| {
         for block in NETWORK_EPOCH_PRELIMINARIES_SLOT..=NETWORK_SUBNET_EMISSION_SLOT {
             System::set_block_number(block);
             Network::on_initialize(block);
         }
 
-        let subnet_name: Vec<u8> = "hook-paused-subnet".into();
+        let subnet_name: Vec<u8> = "hook-network-pause".into();
         let deposit_amount: u128 = 10000000000000000000000;
         let stake_amount: u128 = get_min_stake_balance();
 
@@ -563,212 +564,5 @@ fn test_on_initialize_paused_skips_scheduled_work_and_early_blocks_are_safe() {
         assert!(FinalSubnetEmissionWeights::<Test>::get(current_epoch)
             .subnet_weights
             .is_empty());
-    });
-}
-
-#[test]
-fn test_paused_subnet_settles_allocated_history_without_new_election() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "paused-history-subnet".into();
-        let deposit_amount = 10_000_000_000_000_000_000_000u128;
-        let stake_amount = get_min_stake_balance();
-
-        build_activated_subnet(
-            subnet_name.clone(),
-            0,
-            MinSubnetNodes::<Test>::get(),
-            deposit_amount,
-            stake_amount,
-        );
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        let election_epoch = SubnetsData::<Test>::get(subnet_id)
-            .unwrap()
-            .consensus_eligible_from_subnet_epoch
-            .unwrap();
-
-        set_block_to_subnet_slot_epoch(election_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-        assert!(SubnetElectedValidator::<Test>::contains_key(
-            subnet_id,
-            election_epoch
-        ));
-
-        let settlement_epoch = election_epoch.saturating_add(1);
-        set_epoch(settlement_epoch, NETWORK_SUBNET_EMISSION_SLOT);
-        Network::on_initialize(System::block_number());
-        assert!(FinalSubnetEmissionWeights::<Test>::get(settlement_epoch)
-            .subnet_weights
-            .contains_key(&subnet_id));
-
-        SubnetsData::<Test>::mutate(subnet_id, |maybe_subnet| {
-            let subnet = maybe_subnet.as_mut().unwrap();
-            subnet.state = SubnetState::Paused;
-            subnet.consensus_eligible_from_subnet_epoch = None;
-            subnet.pause = Some(SubnetPauseData {
-                started_global_epoch: settlement_epoch,
-                started_subnet_epoch: election_epoch,
-            });
-        });
-        let reputation_before = SubnetReputation::<Test>::get(subnet_id);
-        assert!(!SubnetConsensusSubmission::<Test>::contains_key(
-            subnet_id,
-            election_epoch
-        ));
-
-        set_block_to_subnet_slot_epoch(settlement_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-
-        // The exact allocated election is still evaluated, while operational work remains
-        // stopped and no validator is elected for the paused epoch.
-        assert!(SubnetReputation::<Test>::get(subnet_id) < reputation_before);
-        assert!(!SubnetElectedValidator::<Test>::contains_key(
-            subnet_id,
-            settlement_epoch
-        ));
-    });
-}
-
-#[test]
-fn test_pause_after_election_preserves_allocation_and_settlement() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "pause-before-allocation-subnet".into();
-        let deposit_amount = 10_000_000_000_000_000_000_000u128;
-        let stake_amount = get_min_stake_balance();
-        let owner = account(1);
-
-        build_activated_subnet(
-            subnet_name.clone(),
-            0,
-            MinSubnetNodes::<Test>::get(),
-            deposit_amount,
-            stake_amount,
-        );
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        SubnetOwner::<Test>::insert(subnet_id, &owner);
-        let first_election_epoch = SubnetsData::<Test>::get(subnet_id)
-            .unwrap()
-            .consensus_eligible_from_subnet_epoch
-            .unwrap();
-
-        // Complete the first live round so the default one-round pause cooldown expires at the
-        // following subnet slot, which also elects the historical round tested below.
-        set_block_to_subnet_slot_epoch(first_election_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-
-        let historical_election_epoch = first_election_epoch.saturating_add(1);
-        set_epoch(historical_election_epoch, NETWORK_SUBNET_EMISSION_SLOT);
-        Network::on_initialize(System::block_number());
-        set_block_to_subnet_slot_epoch(historical_election_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-        assert!(SubnetElectedValidator::<Test>::contains_key(
-            subnet_id,
-            historical_election_epoch
-        ));
-
-        // Pause after the election but before the next global slot-two allocation. The lifecycle
-        // transition must stop new rounds without erasing this exact historical election.
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(owner),
-            subnet_id,
-        ));
-
-        let settlement_epoch = historical_election_epoch.saturating_add(1);
-        set_epoch(settlement_epoch, NETWORK_SUBNET_EMISSION_SLOT);
-        Network::on_initialize(System::block_number());
-        assert!(FinalSubnetEmissionWeights::<Test>::get(settlement_epoch)
-            .subnet_weights
-            .contains_key(&subnet_id));
-
-        let reputation_before = SubnetReputation::<Test>::get(subnet_id);
-        set_block_to_subnet_slot_epoch(settlement_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-
-        // No proposal was submitted, proving the allocated historical round was evaluated. The
-        // subnet remains paused, so the same hook must not start a replacement round.
-        assert!(SubnetReputation::<Test>::get(subnet_id) < reputation_before);
-        assert!(!SubnetElectedValidator::<Test>::contains_key(
-            subnet_id,
-            settlement_epoch
-        ));
-    });
-}
-
-#[test]
-fn test_paused_subnet_can_submit_and_attest_historical_round_then_settle_successfully() {
-    new_test_ext().execute_with(|| {
-        let subnet_name: Vec<u8> = "paused-successful-history-subnet".into();
-        let deposit_amount = 10_000_000_000_000_000_000_000u128;
-        let stake_amount = get_min_stake_balance();
-
-        build_activated_subnet(
-            subnet_name.clone(),
-            0,
-            MinSubnetNodes::<Test>::get(),
-            deposit_amount,
-            stake_amount,
-        );
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        let owner = SubnetOwner::<Test>::get(subnet_id).unwrap();
-        let first_election_epoch = SubnetsData::<Test>::get(subnet_id)
-            .unwrap()
-            .consensus_eligible_from_subnet_epoch
-            .unwrap();
-
-        // Complete one healthy round so the default one-round cooldown expires at the next
-        // subnet slot. That slot settles this round and elects the historical round that will
-        // remain open across the pause.
-        set_block_to_subnet_slot_epoch(first_election_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-        run_subnet_consensus_step_v2(subnet_id, None, None);
-
-        let historical_election_epoch = first_election_epoch.saturating_add(1);
-        set_epoch(historical_election_epoch, NETWORK_SUBNET_EMISSION_SLOT);
-        Network::on_initialize(System::block_number());
-        set_block_to_subnet_slot_epoch(historical_election_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-
-        let elected_node_id = get_elected_subnet_node_id(subnet_id, historical_election_epoch)
-            .expect("historical round should elect before the owner pauses");
-        assert_ok!(Network::owner_pause_subnet(
-            RuntimeOrigin::signed(owner),
-            subnet_id,
-        ));
-
-        // Submission and attestation belong to the already-elected round and therefore remain
-        // available while paused. Lower the subnet reputation so successful settlement has an
-        // observable positive effect in addition to the validator's stake reward.
-        let reputation_before = Network::percentage_factor_as_u128() / 2;
-        SubnetReputation::<Test>::insert(subnet_id, reputation_before);
-        run_subnet_consensus_step_v2(subnet_id, None, None);
-        let submission =
-            SubnetConsensusSubmission::<Test>::get(subnet_id, historical_election_epoch)
-                .expect("paused historical round should accept a submission");
-        assert_eq!(
-            submission.attests.len(),
-            submission.validator_ids.len(),
-            "every historical validator should attest while the subnet is paused"
-        );
-        let elected_stake_before = NodeSubnetStake::<Test>::get(elected_node_id, subnet_id);
-
-        let settlement_epoch = historical_election_epoch.saturating_add(1);
-        set_epoch(settlement_epoch, NETWORK_SUBNET_EMISSION_SLOT);
-        Network::on_initialize(System::block_number());
-        assert!(FinalSubnetEmissionWeights::<Test>::get(settlement_epoch)
-            .subnet_weights
-            .contains_key(&subnet_id));
-
-        set_block_to_subnet_slot_epoch(settlement_epoch, subnet_id);
-        Network::on_initialize(System::block_number());
-
-        assert!(SubnetReputation::<Test>::get(subnet_id) > reputation_before);
-        assert!(NodeSubnetStake::<Test>::get(elected_node_id, subnet_id) > elected_stake_before);
-        assert!(!SubnetElectedValidator::<Test>::contains_key(
-            subnet_id,
-            settlement_epoch
-        ));
-        assert_eq!(
-            SubnetsData::<Test>::get(subnet_id).unwrap().state,
-            SubnetState::Paused
-        );
     });
 }

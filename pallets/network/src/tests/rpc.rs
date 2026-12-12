@@ -2,22 +2,16 @@ use super::mock::*;
 use crate::tests::test_utils::*;
 use crate::{
     ConsensusMechanism, ConsensusValidatorNodeCountDecay, ConsensusValidatorStakeWeightPower,
-    EmergencySubnetNodeElectionData, EmergencySubnetValidatorData, IdleClassificationEpochs,
-    IncludedClassificationEpochs, LastConsensusValidatorNodeCountDecayUpdate,
-    LastConsensusValidatorStakeWeightPowerUpdate, LastSubnetDelegateStakeRewardsUpdate,
-    MaxSubnetNodes, MaxSubnets, MinSubnetMinStake, MinSubnetNodeReputation,
-    OverwatchNodeValidatorId, PeerInfo, PendingConsensusValidatorNodeCountDecay,
-    PendingConsensusValidatorStakeWeightPower, PendingIdleClassificationEpochs,
-    PendingIncludedClassificationEpochs, PendingMinSubnetNodeReputation, PendingOwnerU128Update,
-    PendingOwnerU32Update, PendingQueueImmunityEpochs, PendingSubnetDelegateStakeRewardsPercentage,
-    PendingSubnetDelegateStakeRewardsPercentageUpdate,
-    PendingSubnetNodeMinWeightDecreaseReputationThreshold, PendingSubnetNodeQueueEpochs,
-    QueueImmunityEpochs, RegisteredSubnetNodesData, SlotAssignment,
+    LastConsensusValidatorNodeCountDecayUpdate, LastConsensusValidatorStakeWeightPowerUpdate,
+    LastSubnetDelegateStakeRewardsUpdate, MaxSubnetNodes, MaxSubnets, MinSubnetMinStake,
+    MinSubnetNodeReputation, OverwatchNodeValidatorId, PeerInfo, PendingSubnetNodeQueueEpochs,
+    PendingU32Update, ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData, SlotAssignment,
     SubnetDelegateStakeRewardsPercentage, SubnetElectedValidator, SubnetName,
     SubnetNodeElectionSlots, SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeQueueEpochs,
-    SubnetNodeValidatorId, SubnetNodesData, SubnetOwner, SubnetPauseData, SubnetSlot, SubnetState,
-    SubnetsData, TotalActiveSubnets, ValidatorNodeDelegateStakeWeights,
+    SubnetNodeValidatorId, SubnetNodesData, SubnetOwner, SubnetSlot, SubnetState, SubnetsData,
+    TotalActiveSubnets, ValidatorNodeDelegateStakeWeights,
 };
+use crate::{NodeMetadata, SubnetNodeMetadata};
 use frame_support::assert_ok;
 use network_rpc_types::{NetworkQueryError, PageRequest};
 use sp_std::collections::btree_map::BTreeMap;
@@ -63,31 +57,30 @@ fn test_get_subnet_info() {
         let effective_subnet_epoch = current_subnet_epoch.saturating_add(1);
 
         let queue_immunity_epochs = 11;
-        let pending_queue_immunity_epochs = 12;
+
         let subnet_node_queue_epochs = 13;
         let pending_subnet_node_queue_epochs = 14;
-        let idle_classification_epochs = 21;
-        let pending_idle_classification_epochs = 22;
-        let included_classification_epochs = 31;
-        let pending_included_classification_epochs = 32;
+
+        let probation_rounds = 31;
+
         let delegate_stake_percentage = 41;
-        let pending_delegate_stake_percentage = 42;
+
         let consensus_validator_node_count_decay = 51;
-        let pending_consensus_validator_node_count_decay = 52;
+
         let consensus_validator_stake_weight_power = 61;
-        let pending_consensus_validator_stake_weight_power = 62;
+
         let min_weight_decrease_reputation_threshold = 71;
-        let pending_min_weight_decrease_reputation_threshold = 72;
+
         let min_subnet_node_reputation = 81;
-        let pending_min_subnet_node_reputation = 82;
+
         let last_delegate_stake_rewards_update = 101;
         let last_consensus_validator_node_count_decay_update = 102;
         let last_consensus_validator_stake_weight_power_update = 103;
 
         QueueImmunityEpochs::<Test>::insert(subnet_id, queue_immunity_epochs);
         SubnetNodeQueueEpochs::<Test>::insert(subnet_id, subnet_node_queue_epochs);
-        IdleClassificationEpochs::<Test>::insert(subnet_id, idle_classification_epochs);
-        IncludedClassificationEpochs::<Test>::insert(subnet_id, included_classification_epochs);
+
+        ProbationRounds::<Test>::insert(subnet_id, probation_rounds);
         SubnetDelegateStakeRewardsPercentage::<Test>::insert(subnet_id, delegate_stake_percentage);
         ConsensusValidatorNodeCountDecay::<Test>::insert(
             subnet_id,
@@ -115,73 +108,13 @@ fn test_get_subnet_info() {
             last_consensus_validator_stake_weight_power_update,
         );
 
-        let pending_queue = PendingOwnerU32Update::<Test> {
-            value: pending_queue_immunity_epochs,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_idle = PendingOwnerU32Update::<Test> {
-            value: pending_idle_classification_epochs,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_subnet_node_queue = PendingOwnerU32Update::<Test> {
+        let pending_subnet_node_queue = PendingU32Update::<Test> {
             value: pending_subnet_node_queue_epochs,
             effective_subnet_epoch,
             owner: owner.clone(),
         };
-        let pending_included = PendingOwnerU32Update::<Test> {
-            value: pending_included_classification_epochs,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_delegate = PendingSubnetDelegateStakeRewardsPercentageUpdate::<Test> {
-            value: pending_delegate_stake_percentage,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_node_count_decay = PendingOwnerU128Update::<Test> {
-            value: pending_consensus_validator_node_count_decay,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_stake_weight_power = PendingOwnerU128Update::<Test> {
-            value: pending_consensus_validator_stake_weight_power,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_min_weight_threshold = PendingOwnerU128Update::<Test> {
-            value: pending_min_weight_decrease_reputation_threshold,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
-        let pending_min_reputation = PendingOwnerU128Update::<Test> {
-            value: pending_min_subnet_node_reputation,
-            effective_subnet_epoch,
-            owner: owner.clone(),
-        };
 
-        PendingQueueImmunityEpochs::<Test>::insert(subnet_id, pending_queue.clone());
         PendingSubnetNodeQueueEpochs::<Test>::insert(subnet_id, pending_subnet_node_queue.clone());
-        PendingIdleClassificationEpochs::<Test>::insert(subnet_id, pending_idle.clone());
-        PendingIncludedClassificationEpochs::<Test>::insert(subnet_id, pending_included.clone());
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::insert(
-            subnet_id,
-            pending_delegate.clone(),
-        );
-        PendingConsensusValidatorNodeCountDecay::<Test>::insert(
-            subnet_id,
-            pending_node_count_decay.clone(),
-        );
-        PendingConsensusValidatorStakeWeightPower::<Test>::insert(
-            subnet_id,
-            pending_stake_weight_power.clone(),
-        );
-        PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::insert(
-            subnet_id,
-            pending_min_weight_threshold.clone(),
-        );
-        PendingMinSubnetNodeReputation::<Test>::insert(subnet_id, pending_min_reputation.clone());
 
         let subnet_info = Network::get_subnet_info(subnet_id);
 
@@ -196,30 +129,18 @@ fn test_get_subnet_info() {
                 .unwrap()
                 .consensus_eligible_from_subnet_epoch
         );
-        assert!(info.pause_started_global_epoch.is_none());
-        assert!(info.pause_started_subnet_epoch.is_none());
         assert_eq!(info.queue_immunity_epochs, queue_immunity_epochs);
-        assert_eq!(info.pending_queue_immunity_epochs, Some(pending_queue));
+
         assert_eq!(info.subnet_node_queue_epochs, subnet_node_queue_epochs);
         assert_eq!(
             info.pending_subnet_node_queue_epochs,
             Some(pending_subnet_node_queue)
         );
-        assert_eq!(info.idle_classification_epochs, idle_classification_epochs);
-        assert_eq!(info.pending_idle_classification_epochs, Some(pending_idle));
-        assert_eq!(
-            info.included_classification_epochs,
-            included_classification_epochs
-        );
-        assert_eq!(
-            info.pending_included_classification_epochs,
-            Some(pending_included)
-        );
+
+        assert_eq!(info.probation_rounds, probation_rounds);
+
         assert_eq!(info.delegate_stake_percentage, delegate_stake_percentage);
-        assert_eq!(
-            info.pending_delegate_stake_percentage,
-            Some(pending_delegate)
-        );
+
         assert_eq!(
             info.last_delegate_stake_rewards_update,
             last_delegate_stake_rewards_update
@@ -228,10 +149,7 @@ fn test_get_subnet_info() {
             info.consensus_validator_node_count_decay,
             consensus_validator_node_count_decay
         );
-        assert_eq!(
-            info.pending_consensus_validator_node_count_decay,
-            Some(pending_node_count_decay)
-        );
+
         assert_eq!(
             info.last_consensus_validator_node_count_decay_update,
             Some(last_consensus_validator_node_count_decay_update)
@@ -240,10 +158,7 @@ fn test_get_subnet_info() {
             info.consensus_validator_stake_weight_power,
             consensus_validator_stake_weight_power
         );
-        assert_eq!(
-            info.pending_consensus_validator_stake_weight_power,
-            Some(pending_stake_weight_power)
-        );
+
         assert_eq!(
             info.last_consensus_validator_stake_weight_power_update,
             Some(last_consensus_validator_stake_weight_power_update)
@@ -252,120 +167,35 @@ fn test_get_subnet_info() {
             info.subnet_node_min_weight_decrease_reputation_threshold,
             min_weight_decrease_reputation_threshold
         );
-        assert_eq!(
-            info.pending_subnet_node_min_weight_decrease_reputation_threshold,
-            Some(pending_min_weight_threshold)
-        );
-        assert_eq!(info.min_subnet_node_reputation, min_subnet_node_reputation);
-        assert_eq!(
-            info.pending_min_subnet_node_reputation,
-            Some(pending_min_reputation)
-        );
 
-        PendingQueueImmunityEpochs::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
+        assert_eq!(info.min_subnet_node_reputation, min_subnet_node_reputation);
+
         PendingSubnetNodeQueueEpochs::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingIdleClassificationEpochs::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingIncludedClassificationEpochs::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingSubnetDelegateStakeRewardsPercentage::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingConsensusValidatorNodeCountDecay::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingConsensusValidatorStakeWeightPower::<Test>::mutate(subnet_id, |pending| {
-            pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-        });
-        PendingSubnetNodeMinWeightDecreaseReputationThreshold::<Test>::mutate(
-            subnet_id,
-            |pending| {
-                pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
-            },
-        );
-        PendingMinSubnetNodeReputation::<Test>::mutate(subnet_id, |pending| {
             pending.as_mut().unwrap().effective_subnet_epoch = current_subnet_epoch;
         });
 
         let info = Network::get_subnet_info(subnet_id).unwrap();
-        assert_eq!(info.queue_immunity_epochs, pending_queue_immunity_epochs);
-        assert!(info.pending_queue_immunity_epochs.is_none());
+
         assert_eq!(
             info.subnet_node_queue_epochs,
             pending_subnet_node_queue_epochs
         );
         assert!(info.pending_subnet_node_queue_epochs.is_none());
-        assert_eq!(
-            info.idle_classification_epochs,
-            pending_idle_classification_epochs
-        );
-        assert!(info.pending_idle_classification_epochs.is_none());
-        assert_eq!(
-            info.included_classification_epochs,
-            pending_included_classification_epochs
-        );
-        assert!(info.pending_included_classification_epochs.is_none());
-        assert_eq!(
-            info.delegate_stake_percentage,
-            pending_delegate_stake_percentage
-        );
-        assert!(info.pending_delegate_stake_percentage.is_none());
-        assert_eq!(
-            info.consensus_validator_node_count_decay,
-            pending_consensus_validator_node_count_decay
-        );
-        assert!(info.pending_consensus_validator_node_count_decay.is_none());
-        assert_eq!(
-            info.consensus_validator_stake_weight_power,
-            pending_consensus_validator_stake_weight_power
-        );
-        assert!(info
-            .pending_consensus_validator_stake_weight_power
-            .is_none());
+
         assert_eq!(
             info.subnet_node_min_weight_decrease_reputation_threshold,
-            pending_min_weight_decrease_reputation_threshold
+            min_weight_decrease_reputation_threshold
         );
-        assert!(info
-            .pending_subnet_node_min_weight_decrease_reputation_threshold
-            .is_none());
-        assert_eq!(
-            info.min_subnet_node_reputation,
-            pending_min_subnet_node_reputation
-        );
-        assert!(info.pending_min_subnet_node_reputation.is_none());
-        SubnetsData::<Test>::mutate(subnet_id, |subnet| {
-            let subnet = subnet.as_mut().unwrap();
-            subnet.state = SubnetState::Paused;
-            subnet.consensus_eligible_from_subnet_epoch = None;
-            subnet.pause = Some(SubnetPauseData {
-                started_global_epoch: 111,
-                started_subnet_epoch: 109,
-            });
-        });
-        let paused_info = Network::get_subnet_info(subnet_id).unwrap();
-        assert!(paused_info.consensus_eligible_from_subnet_epoch.is_none());
-        assert_eq!(paused_info.pause_started_global_epoch, Some(111));
-        assert_eq!(paused_info.pause_started_subnet_epoch, Some(109));
 
         SubnetsData::<Test>::mutate(subnet_id, |subnet| {
             let subnet = subnet.as_mut().unwrap();
             subnet.state = SubnetState::Registered;
             subnet.consensus_eligible_from_subnet_epoch = None;
-            subnet.pause = None;
         });
         let registered_info = Network::get_subnet_info(subnet_id).unwrap();
         assert!(registered_info
             .consensus_eligible_from_subnet_epoch
             .is_none());
-        assert!(registered_info.pause_started_global_epoch.is_none());
-        assert!(registered_info.pause_started_subnet_epoch.is_none());
 
         assert!(Network::get_subnet_info(u32::MAX).is_none());
     })
@@ -466,7 +296,7 @@ fn test_get_subnet_node_info() {
 }
 
 #[test]
-fn test_get_elected_validator_info_v2() {
+fn test_get_elected_validator_info() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "test-subnet".into();
         let deposit_amount: u128 = 10000000000000000000000;
@@ -483,7 +313,7 @@ fn test_get_elected_validator_info_v2() {
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
 
         // Elect a validator
-        Network::elect_validator(subnet_id, subnet_epoch, block_number);
+        Network::elect_validator(subnet_id, subnet_epoch);
 
         let validator_info = Network::get_elected_validator_info(subnet_id, subnet_epoch);
 
@@ -520,17 +350,17 @@ fn test_get_overwatch_nodes_page() {
 }
 
 #[test]
-fn typed_subnet_nodes_and_bootnodes_exclude_registered_queue_entries() {
+fn typed_subnet_nodes_and_bootnodes_exclude_queued_entries() {
     new_test_ext().execute_with(|| {
         let subnet_name: Vec<u8> = "test-subnet".into();
         let deposit_amount: u128 = 10000000000000000000000;
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let active_node_count = 4;
+        let admitted_node_count = 4;
 
         build_activated_subnet(
             subnet_name.clone(),
             0,
-            active_node_count,
+            admitted_node_count,
             deposit_amount,
             stake_amount,
         );
@@ -540,14 +370,16 @@ fn typed_subnet_nodes_and_bootnodes_exclude_registered_queue_entries() {
         let queued_bootnode_peer_id = peer(99_999);
         let mut queued_node = SubnetNodesData::<Test>::get(subnet_id, 1);
         queued_node.id = queued_node_id;
-        queued_node.bootnode_peer_info = Some(PeerInfo::<Test> {
+        let mut metadata = SubnetNodeMetadata::<Test>::get(subnet_id, 1).unwrap();
+        metadata.bootnode_peer_info = Some(PeerInfo::<Test> {
             peer_id: queued_bootnode_peer_id.clone(),
             multiaddr: get_multiaddr(Some(subnet_id), Some(queued_node_id), Some(1)),
         });
-        RegisteredSubnetNodesData::<Test>::insert(subnet_id, queued_node_id, queued_node);
+        SubnetNodeMetadata::<Test>::insert(subnet_id, queued_node_id, metadata);
+        QueuedSubnetNodesData::<Test>::insert(subnet_id, queued_node_id, queued_node);
 
         let nodes = Network::rpc_get_subnet_nodes(subnet_id, PageRequest::default()).unwrap();
-        assert_eq!(nodes.items.len(), active_node_count as usize);
+        assert_eq!(nodes.items.len(), admitted_node_count as usize);
         assert!(nodes.next_cursor.is_none());
         assert!(nodes
             .items
@@ -555,20 +387,21 @@ fn typed_subnet_nodes_and_bootnodes_exclude_registered_queue_entries() {
             .all(|node| node.subnet_node_id != queued_node_id));
 
         let bootnodes = Network::rpc_get_bootnodes(subnet_id).unwrap();
-        let active_bootnode_peer_id = SubnetNodesData::<Test>::get(subnet_id, 1)
+        let active_bootnode_peer_id = SubnetNodeMetadata::<Test>::get(subnet_id, 1)
+            .unwrap_or_default()
             .bootnode_peer_info
             .unwrap()
             .peer_id;
 
         assert_eq!(bootnodes.official.len(), 1);
         assert_eq!(bootnodes.official[0].peer_id.0, peer(0).0);
-        assert_eq!(bootnodes.active_nodes.len(), active_node_count as usize);
+        assert_eq!(bootnodes.admitted_nodes.len(), admitted_node_count as usize);
         assert!(bootnodes
-            .active_nodes
+            .admitted_nodes
             .iter()
             .any(|node| node.peer_id.0 == active_bootnode_peer_id.0));
         assert!(bootnodes
-            .active_nodes
+            .admitted_nodes
             .iter()
             .all(|node| node.peer_id.0 != queued_bootnode_peer_id.0));
         assert!(Network::rpc_get_bootnodes(u32::MAX).is_none());
@@ -615,103 +448,6 @@ fn subnet_node_rpc_lookup_is_panic_free_for_missing_validator_links() {
 }
 
 #[test]
-fn effective_validator_rpc_ignores_pending_emergency_set() {
-    new_test_ext().execute_with(|| {
-        let subnet_name = b"rpc-validator-set".to_vec();
-        build_activated_subnet(
-            subnet_name.clone(),
-            0,
-            12,
-            10_000_000_000_000_000_000_000,
-            MinSubnetMinStake::<Test>::get(),
-        );
-        let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
-        assert_eq!(SubnetNodeElectionSlots::<Test>::get(subnet_id).len(), 12);
-
-        EmergencySubnetNodeElectionData::<Test>::insert(
-            subnet_id,
-            EmergencySubnetValidatorData {
-                subnet_node_ids: vec![1, 2, 3],
-                target_emergency_validators_epochs: 10,
-                max_emergency_validators_epoch: u32::MAX,
-                activated: false,
-                ..Default::default()
-            },
-        );
-        assert_eq!(Network::get_validators_and_attestors(subnet_id).len(), 12);
-        let pending_page = Network::rpc_get_subnet_validator_nodes(
-            subnet_id,
-            PageRequest {
-                cursor: None,
-                limit: 100,
-            },
-        )
-        .unwrap();
-        assert_eq!(pending_page.items.len(), 12);
-        let pending_status = Network::rpc_get_subnet_epoch_status(subnet_id).unwrap();
-        assert_eq!(
-            pending_status.validator_set_source,
-            network_rpc_types::ConsensusElectionSource::Regular
-        );
-        assert!(pending_status.pending_emergency_set);
-
-        EmergencySubnetNodeElectionData::<Test>::mutate(subnet_id, |data| {
-            data.as_mut().unwrap().activated = true;
-        });
-        let active = Network::get_validators_and_attestors(subnet_id);
-        assert_eq!(active.len(), 3);
-        assert_eq!(
-            active
-                .into_iter()
-                .map(|node| node.subnet_node_id)
-                .collect::<Vec<_>>(),
-            vec![1, 2, 3]
-        );
-        let active_page = Network::rpc_get_subnet_validator_nodes(
-            subnet_id,
-            PageRequest {
-                cursor: None,
-                limit: 100,
-            },
-        )
-        .unwrap();
-        assert_eq!(active_page.items.len(), 3);
-        let active_status = Network::rpc_get_subnet_epoch_status(subnet_id).unwrap();
-        assert_eq!(
-            active_status.validator_set_source,
-            network_rpc_types::ConsensusElectionSource::Emergency
-        );
-        assert!(!active_status.pending_emergency_set);
-
-        EmergencySubnetNodeElectionData::<Test>::mutate(subnet_id, |data| {
-            let data = data.as_mut().unwrap();
-            data.total_epochs = data.target_emergency_validators_epochs;
-        });
-        let expired_page = Network::rpc_get_subnet_validator_nodes(
-            subnet_id,
-            PageRequest {
-                cursor: None,
-                limit: 100,
-            },
-        )
-        .unwrap();
-        assert_eq!(expired_page.items.len(), 12);
-        assert!(EmergencySubnetNodeElectionData::<Test>::contains_key(
-            subnet_id
-        ));
-
-        let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        SubnetElectedValidator::<Test>::remove(subnet_id, subnet_epoch);
-        Network::elect_validator(subnet_id, subnet_epoch, System::block_number());
-        let round = SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch).unwrap();
-        assert!(round.emergency.is_none());
-        assert!(!EmergencySubnetNodeElectionData::<Test>::contains_key(
-            subnet_id
-        ));
-    });
-}
-
-#[test]
 fn consensus_round_rpc_uses_immutable_election_identity() {
     new_test_ext().execute_with(|| {
         let subnet_name = b"rpc-consensus-round".to_vec();
@@ -725,7 +461,7 @@ fn consensus_round_rpc_uses_immutable_election_identity() {
         let subnet_id = SubnetName::<Test>::get(subnet_name).unwrap();
         let block = System::block_number();
         let subnet_epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
-        Network::elect_validator(subnet_id, subnet_epoch, block);
+        Network::elect_validator(subnet_id, subnet_epoch);
         let stored = SubnetElectedValidator::<Test>::get(subnet_id, subnet_epoch).unwrap();
 
         SubnetNodeValidatorId::<Test>::remove(subnet_id, stored.validator_subnet_node_id);
@@ -742,9 +478,92 @@ fn consensus_round_rpc_uses_immutable_election_identity() {
             candidate.subnet_node_id == stored.validator_subnet_node_id
                 && candidate.validator_id == stored.validator_id
         }));
+    });
+}
+
+#[test]
+fn consensus_round_rpc_preserves_election_weights_and_rejects_corrupt_snapshots() {
+    new_test_ext().execute_with(|| {
+        let name = b"rpc-election-weights".to_vec();
+        build_activated_subnet(
+            name.clone(),
+            0,
+            4,
+            10_000_000_000_000_000_000_000,
+            MinSubnetMinStake::<Test>::get(),
+        );
+        let subnet_id = SubnetName::<Test>::get(name).unwrap();
+        seed_equal_validator_delegate_stake_for_subnet(subnet_id);
+        let epoch = Network::get_current_subnet_epoch_as_u32(subnet_id);
+        Network::elect_validator(subnet_id, epoch);
+        let round = SubnetElectedValidator::<Test>::get(subnet_id, epoch).unwrap();
+        let snapshot =
+            crate::SubnetConsensusAttestorWeights::<Test>::get(subnet_id, epoch).unwrap();
+        let elected_rpc = Network::rpc_get_consensus_round(subnet_id, epoch)
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            rpc.validator_delegate_balance_at_election.0,
-            stored.validator_delegate_stake_balance
+            elected_rpc.status,
+            network_rpc_types::ConsensusRoundStatus::Elected
+        );
+        assert!(elected_rpc.proposal.is_none());
+
+        crate::SubnetConsensusAttestorWeights::<Test>::remove(subnet_id, epoch);
+        assert_eq!(
+            Network::rpc_get_consensus_round(subnet_id, epoch),
+            Err(NetworkQueryError::InconsistentState)
+        );
+        let mut corrupt = snapshot.clone();
+        corrupt.total_weight += 1;
+        crate::SubnetConsensusAttestorWeights::<Test>::insert(subnet_id, epoch, corrupt);
+        assert_eq!(
+            Network::rpc_get_consensus_round(subnet_id, epoch),
+            Err(NetworkQueryError::InconsistentState)
+        );
+        crate::SubnetConsensusAttestorWeights::<Test>::insert(subnet_id, epoch, &snapshot);
+
+        // Query rendering must ignore current pool state, both before and after a proposal.
+        crate::ValidatorDelegateStakeBalance::<Test>::insert(round.validator_id, 100);
+        let hotkey =
+            Network::get_subnet_node_associated_hotkey(subnet_id, round.validator_subnet_node_id)
+                .unwrap();
+        assert_ok!(Network::propose_attestation(
+            RuntimeOrigin::signed(hotkey),
+            subnet_id,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+        ));
+        let proposed_rpc = Network::rpc_get_consensus_round(subnet_id, epoch)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            proposed_rpc.status,
+            network_rpc_types::ConsensusRoundStatus::Proposed
+        );
+        let attestors = &proposed_rpc.proposal.as_ref().unwrap().eligible_attestors;
+        assert_eq!(attestors.len(), 4);
+        assert!(attestors.iter().all(|attestor| attestor.weight.0 == 1));
+        crate::ValidatorDelegateStakeBalance::<Test>::insert(round.validator_id, 500);
+        assert_eq!(
+            Network::rpc_get_consensus_round(subnet_id, epoch)
+                .unwrap()
+                .unwrap(),
+            proposed_rpc
+        );
+        assert_eq!(
+            crate::SubnetConsensusAttestorWeights::<Test>::get(subnet_id, epoch),
+            Some(snapshot.clone())
+        );
+
+        let mut corrupt = snapshot;
+        corrupt.weights.remove(&round.validator_subnet_node_id);
+        crate::SubnetConsensusAttestorWeights::<Test>::insert(subnet_id, epoch, corrupt);
+        assert_eq!(
+            Network::rpc_get_consensus_round(subnet_id, epoch),
+            Err(NetworkQueryError::InconsistentState)
         );
     });
 }
@@ -890,5 +709,54 @@ fn effective_overwatch_rpc_views_preserve_zero_and_default_semantics() {
         assert!(invalid.raw_weight_exists);
         assert_eq!(invalid.raw_weight.0, 0);
         assert_eq!(invalid.resolved_weight.0, default_weight);
+    });
+}
+
+#[test]
+fn validator_rpc_and_election_use_all_healthy_consensus_candidates() {
+    new_test_ext().execute_with(|| {
+        let name = b"rpc-validator-candidates".to_vec();
+        build_activated_subnet(
+            name.clone(),
+            0,
+            12,
+            10_000_000_000_000_000_000_000,
+            MinSubnetMinStake::<Test>::get(),
+        );
+        let subnet = SubnetName::<Test>::get(name).unwrap();
+        let all_candidates = (1..=12).collect::<Vec<_>>();
+        assert_eq!(SubnetNodeElectionSlots::<Test>::get(subnet), all_candidates);
+        assert_eq!(Network::get_validators_and_attestors(subnet).len(), 12);
+
+        crate::PendingAdmittedNodeRemovals::<Test>::mutate(subnet, |pending| {
+            pending.try_insert(2).unwrap();
+        });
+        let healthy_candidates = all_candidates
+            .into_iter()
+            .filter(|node| *node != 2)
+            .collect::<Vec<_>>();
+        let page = Network::rpc_get_subnet_validator_nodes(
+            subnet,
+            PageRequest {
+                cursor: None,
+                limit: 100,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|node| node.subnet_node_id)
+                .collect::<Vec<_>>(),
+            healthy_candidates,
+        );
+        assert!(page.next_cursor.is_none());
+
+        let epoch = Network::get_current_subnet_epoch_as_u32(subnet);
+        SubnetElectedValidator::<Test>::remove(subnet, epoch);
+        Network::elect_validator(subnet, epoch);
+        let round = SubnetElectedValidator::<Test>::get(subnet, epoch).unwrap();
+        assert_eq!(round.eligible_subnet_node_ids, healthy_candidates);
+        assert!(healthy_candidates.contains(&round.validator_subnet_node_id));
     });
 }

@@ -21,16 +21,15 @@ fn rpc_subnet_state(value: SubnetState) -> rpc::SubnetState {
     match value {
         SubnetState::Registered => rpc::SubnetState::Registered,
         SubnetState::Active => rpc::SubnetState::Active,
-        SubnetState::Paused => rpc::SubnetState::Paused,
     }
 }
 
 fn rpc_node_class(value: SubnetNodeClass) -> rpc::SubnetNodeClass {
     match value {
-        SubnetNodeClass::Registered => rpc::SubnetNodeClass::Registered,
-        SubnetNodeClass::Idle => rpc::SubnetNodeClass::Idle,
-        SubnetNodeClass::Included => rpc::SubnetNodeClass::Included,
-        SubnetNodeClass::Validator => rpc::SubnetNodeClass::Validator,
+        SubnetNodeClass::Queued => rpc::SubnetNodeClass::Queued,
+
+        SubnetNodeClass::Probation => rpc::SubnetNodeClass::Probation,
+        SubnetNodeClass::Active => rpc::SubnetNodeClass::Active,
     }
 }
 
@@ -76,8 +75,8 @@ fn rpc_subnet_node_info<T: Config>(
         stake_balance: value.stake_balance.into(),
         subnet_node_reputation: value.subnet_node_reputation.map(Into::into),
         node_slot_index: value.node_slot_index,
-        consecutive_idle_epochs: value.consecutive_idle_epochs,
-        consecutive_included_epochs: value.consecutive_included_epochs,
+
+        probation_progress: value.probation_progress,
     })
 }
 
@@ -131,15 +130,7 @@ fn rpc_consensus_policy(value: ConsensusPolicySnapshot) -> rpc::ConsensusPolicyI
         attestor_min_reward_factor: value.attestor_min_reward_factor.into(),
         base_slash_percentage: value.base_slash_percentage.into(),
         max_slash_amount: value.max_slash_amount.into(),
-        validator_delegate_stake_slash_threshold: value
-            .validator_delegate_stake_slash_threshold
-            .into(),
-        base_validator_delegate_stake_slash_percentage: value
-            .base_validator_delegate_stake_slash_percentage
-            .into(),
-        max_validator_delegate_stake_slash_amount: value
-            .max_validator_delegate_stake_slash_amount
-            .into(),
+        strong_rejection_threshold: value.strong_rejection_threshold.into(),
         validator_absent_subnet_reputation_factor: value
             .validator_absent_subnet_reputation_factor
             .into(),
@@ -160,8 +151,8 @@ fn rpc_consensus_policy(value: ConsensusPolicySnapshot) -> rpc::ConsensusPolicyI
             .into(),
         consensus_validator_node_count_decay: value.consensus_validator_node_count_decay.into(),
         consensus_validator_stake_weight_power: value.consensus_validator_stake_weight_power.into(),
-        idle_classification_epochs: value.idle_classification_epochs,
-        included_classification_epochs: value.included_classification_epochs,
+
+        probation_rounds: value.probation_rounds,
         queue_immunity_epochs: value.queue_immunity_epochs,
         reputation_factors: rpc_reputation_factors(value.reputation_factors),
     }
@@ -193,20 +184,12 @@ impl<T: Config> Pallet<T> {
             consensus_mechanism: rpc_consensus_mechanism(value.consensus_mechanism),
             state: rpc_subnet_state(value.state),
             consensus_eligible_from_subnet_epoch: value.consensus_eligible_from_subnet_epoch,
-            pause_started_global_epoch: value.pause_started_global_epoch,
-            pause_started_subnet_epoch: value.pause_started_subnet_epoch,
             churn_limit: value.churn_limit,
             churn_limit_multiplier: value.churn_limit_multiplier,
             min_stake: value.min_stake.into(),
             max_stake: value.max_stake.into(),
             queue_immunity_epochs: value.queue_immunity_epochs,
-            pending_queue_immunity_epochs: value.pending_queue_immunity_epochs.map(|pending| {
-                rpc::PendingValueUpdate {
-                    value: pending.value,
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }
-            }),
+
             target_node_registrations_per_epoch: value.target_node_registrations_per_epoch,
             node_registrations_this_epoch: value.node_registrations_this_epoch,
             subnet_node_queue_epochs: value.subnet_node_queue_epochs,
@@ -217,51 +200,20 @@ impl<T: Config> Pallet<T> {
                     owner: pending.owner,
                 },
             ),
-            idle_classification_epochs: value.idle_classification_epochs,
-            pending_idle_classification_epochs: value.pending_idle_classification_epochs.map(
-                |pending| rpc::PendingValueUpdate {
-                    value: pending.value,
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                },
-            ),
-            included_classification_epochs: value.included_classification_epochs,
-            pending_included_classification_epochs: value
-                .pending_included_classification_epochs
-                .map(|pending| rpc::PendingValueUpdate {
-                    value: pending.value,
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }),
+
+            probation_rounds: value.probation_rounds,
+
             delegate_stake_percentage: value.delegate_stake_percentage.into(),
-            pending_delegate_stake_percentage: value.pending_delegate_stake_percentage.map(
-                |pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                },
-            ),
+
             last_delegate_stake_rewards_update: value.last_delegate_stake_rewards_update,
             consensus_validator_node_count_decay: value.consensus_validator_node_count_decay.into(),
-            pending_consensus_validator_node_count_decay: value
-                .pending_consensus_validator_node_count_decay
-                .map(|pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }),
+
             last_consensus_validator_node_count_decay_update: value
                 .last_consensus_validator_node_count_decay_update,
             consensus_validator_stake_weight_power: value
                 .consensus_validator_stake_weight_power
                 .into(),
-            pending_consensus_validator_stake_weight_power: value
-                .pending_consensus_validator_stake_weight_power
-                .map(|pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }),
+
             last_consensus_validator_stake_weight_power_update: value
                 .last_consensus_validator_stake_weight_power_update,
             node_burn_rate_alpha: value.node_burn_rate_alpha.into(),
@@ -274,29 +226,12 @@ impl<T: Config> Pallet<T> {
             subnet_node_min_weight_decrease_reputation_threshold: value
                 .subnet_node_min_weight_decrease_reputation_threshold
                 .into(),
-            pending_subnet_node_min_weight_decrease_reputation_threshold: value
-                .pending_subnet_node_min_weight_decrease_reputation_threshold
-                .map(|pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                }),
+
             reputation: value.reputation.into(),
             min_subnet_node_reputation: value.min_subnet_node_reputation.into(),
-            pending_min_subnet_node_reputation: value.pending_min_subnet_node_reputation.map(
-                |pending| rpc::PendingValueUpdate {
-                    value: pending.value.into(),
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    owner: pending.owner,
-                },
-            ),
+
             reputation_factors,
-            pending_reputation_factors: value.pending_reputation_factors.map(|pending| {
-                rpc::PendingSubnetReputationFactors {
-                    effective_subnet_epoch: pending.effective_subnet_epoch,
-                    factors: rpc_reputation_factors(pending.factors),
-                }
-            }),
+
             bootnode_access: value.bootnode_access.into_iter().collect(),
             bootnodes: value
                 .bootnodes
@@ -307,7 +242,7 @@ impl<T: Config> Pallet<T> {
                 })
                 .collect(),
             total_nodes: value.total_nodes,
-            total_active_nodes: value.total_active_nodes,
+            total_admitted_nodes: value.total_admitted_nodes,
             total_electable_nodes: value.total_electable_nodes,
             current_min_delegate_stake: value.current_min_delegate_stake.into(),
             total_subnet_stake: value.total_subnet_stake.into(),
@@ -364,9 +299,10 @@ impl<T: Config> Pallet<T> {
                     multiaddr: Some(rpc_bytes(multiaddr.into_inner())),
                 })
                 .collect(),
-            active_nodes: SubnetNodesData::<T>::iter_prefix(subnet_id)
-                .filter_map(|(_, node)| {
-                    let peer_info = node.bootnode_peer_info?;
+            admitted_nodes: SubnetNodesData::<T>::iter_prefix(subnet_id)
+                .filter_map(|(node_id, _)| {
+                    let peer_info =
+                        SubnetNodeMetadata::<T>::get(subnet_id, node_id)?.bootnode_peer_info?;
                     let multiaddr = peer_info.multiaddr?;
                     Some(rpc::BootnodeInfo {
                         peer_id: rpc_bytes(peer_info.peer_id.0),
@@ -398,12 +334,9 @@ impl<T: Config> Pallet<T> {
                     account_id: delegate.account_id,
                     rate: delegate.rate.into(),
                 }),
-            identity: validator.identity.map(rpc_identity::<T>),
+            identity: ValidatorMetadata::<T>::get(validator_id).map(rpc_identity::<T>),
             delegate_pool_shares: ValidatorDelegateStakeShares::<T>::get(validator_id).into(),
             delegate_pool_balance: ValidatorDelegateStakeBalance::<T>::get(validator_id).into(),
-            delegate_pool_slash_lock_until: ValidatorDelegateStakeSlashLockUntil::<T>::get(
-                validator_id,
-            ),
             last_node_allocation_update: LastValidatorNodeDelegateStakeWeightUpdate::<T>::get(
                 validator_id,
             ),
@@ -526,6 +459,10 @@ impl<T: Config> Pallet<T> {
         let Some(round) = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch) else {
             return Ok(None);
         };
+        let weight_snapshot = SubnetConsensusAttestorWeights::<T>::get(subnet_id, subnet_epoch)
+            .ok_or(rpc::NetworkQueryError::InconsistentState)?;
+        Self::validate_consensus_attestor_weight_snapshot(&round, &weight_snapshot)
+            .map_err(|_| rpc::NetworkQueryError::InconsistentState)?;
         let election_candidates = round
             .eligible_subnet_node_ids
             .iter()
@@ -545,9 +482,6 @@ impl<T: Config> Pallet<T> {
         let proposal_args = SubnetConsensusProposalArgs::<T>::get(subnet_id, subnet_epoch);
         let proposal = SubnetConsensusSubmission::<T>::get(subnet_id, subnet_epoch)
             .map(|submission| {
-                let weight_snapshot =
-                    SubnetConsensusAttestorWeights::<T>::get(subnet_id, subnet_epoch)
-                        .ok_or(rpc::NetworkQueryError::InconsistentState)?;
                 let eligible_attestors = submission
                     .validator_ids
                     .iter()
@@ -583,23 +517,13 @@ impl<T: Config> Pallet<T> {
                         })
                     })
                     .collect::<Result<Vec<_>, rpc::NetworkQueryError>>()?;
-                let emergency = submission
-                    .emergency
-                    .map(|emergency| rpc::EmergencyConsensusInfo {
-                        subnet_node_ids: emergency.subnet_node_ids,
-                        reputation_factors: rpc_reputation_factors(emergency.reputation_factors),
-                        min_subnet_node_reputation: emergency.min_subnet_node_reputation.into(),
-                        min_weight_decrease_reputation_threshold: emergency
-                            .min_weight_decrease_reputation_threshold
-                            .into(),
-                    });
 
                 Ok(rpc::ConsensusProposalInfo {
                     block: submission.block,
                     validator_epoch_progress: submission.validator_epoch_progress.into(),
                     validator_reward_factor: submission.validator_reward_factor.into(),
                     eligible_attestors,
-                    active_subnet_node_ids: submission
+                    admitted_subnet_node_ids: submission
                         .subnet_nodes
                         .into_iter()
                         .map(|node| node.id)
@@ -617,7 +541,6 @@ impl<T: Config> Pallet<T> {
                     args: proposal_args
                         .clone()
                         .map(|args| rpc_bytes(args.into_inner())),
-                    emergency,
                 })
             })
             .transpose()?;
@@ -630,14 +553,8 @@ impl<T: Config> Pallet<T> {
             } else {
                 rpc::ConsensusRoundStatus::Elected
             },
-            election_source: if round.emergency.is_some() {
-                rpc::ConsensusElectionSource::Emergency
-            } else {
-                rpc::ConsensusElectionSource::Regular
-            },
             elected_subnet_node_id: round.validator_subnet_node_id,
             elected_validator_id: round.validator_id,
-            validator_delegate_balance_at_election: round.validator_delegate_stake_balance.into(),
             election_candidates,
             policy: rpc_consensus_policy(round.policy),
             proposal,
@@ -680,19 +597,18 @@ impl<T: Config> Pallet<T> {
                 .zip(subnet.consensus_eligible_from_subnet_epoch)
                 .map(|(current, eligible_from)| current >= eligible_from)
                 .unwrap_or(false);
-        let elected_validator_subnet_node_id = current_epoch.and_then(|epoch| {
+        // A short global pause may resume in the same local epoch. Its historical election and
+        // proposal remain queryable, but must no longer advertise actionable consensus work.
+        let actionable_epoch = current_epoch.filter(|epoch| {
+            !NetworkPaused::<T>::get()
+                && !Self::consensus_round_precedes_network_resume(subnet_id, *epoch)
+        });
+        let elected_validator_subnet_node_id = actionable_epoch.and_then(|epoch| {
             SubnetElectedValidator::<T>::get(subnet_id, epoch)
                 .map(|round| round.validator_subnet_node_id)
         });
-        let proposal_submitted = current_epoch
+        let proposal_submitted = actionable_epoch
             .map(|epoch| SubnetConsensusSubmission::<T>::contains_key(subnet_id, epoch))
-            .unwrap_or(false);
-        let emergency_data = EmergencySubnetNodeElectionData::<T>::get(subnet_id);
-        let emergency_active = current_epoch
-            .zip(emergency_data.as_ref())
-            .map(|(epoch, data)| {
-                data.activated && !Self::is_emergency_validator_set_expired(data, subnet_id, epoch)
-            })
             .unwrap_or(false);
 
         Ok(rpc::SubnetEpochStatus {
@@ -700,15 +616,10 @@ impl<T: Config> Pallet<T> {
             state: rpc_subnet_state(subnet.state),
             timing,
             consensus_eligible,
-            within_proposal_attestation_window: Self::can_propose_or_attest_attestation(subnet_id),
+            within_proposal_attestation_window: actionable_epoch.is_some()
+                && Self::can_propose_or_attest_attestation(subnet_id),
             elected_validator_subnet_node_id,
             proposal_submitted,
-            validator_set_source: if emergency_active {
-                rpc::ConsensusElectionSource::Emergency
-            } else {
-                rpc::ConsensusElectionSource::Regular
-            },
-            pending_emergency_set: emergency_data.map(|data| !data.activated).unwrap_or(false),
         })
     }
 

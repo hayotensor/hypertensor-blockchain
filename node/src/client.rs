@@ -3,8 +3,6 @@ use scale_codec::Codec;
 use sc_executor::WasmExecutor;
 use sp_runtime::traits::{Block as BlockT, MaybeDisplay};
 
-use crate::eth::EthCompatRuntimeApiCollection;
-
 /// Full backend.
 pub type FullBackend<B> = sc_service::TFullBackend<B>;
 /// Full client.
@@ -38,14 +36,12 @@ where
 /// A set of APIs that template runtime must implement.
 pub trait RuntimeApiCollection<
     Block: BlockT,
-    AuraId: Codec,
     AccountId: Codec,
     Nonce: Codec,
     Balance: Codec + MaybeDisplay,
 >:
     BaseRuntimeApiCollection<Block>
-    + EthCompatRuntimeApiCollection<Block>
-    + sp_consensus_aura::AuraApi<Block, AuraId>
+    + sp_consensus_babe::BabeApi<Block>
     + sp_consensus_grandpa::GrandpaApi<Block>
     + frame_system_rpc_runtime_api::AccountNonceApi<Block, AccountId, Nonce>
     + pallet_transaction_payment_rpc_runtime_api::TransactionPaymentApi<Block, Balance>
@@ -53,17 +49,15 @@ pub trait RuntimeApiCollection<
 {
 }
 
-impl<Block, AuraId, AccountId, Nonce, Balance, Api>
-    RuntimeApiCollection<Block, AuraId, AccountId, Nonce, Balance> for Api
+impl<Block, AccountId, Nonce, Balance, Api> RuntimeApiCollection<Block, AccountId, Nonce, Balance>
+    for Api
 where
     Block: BlockT,
-    AuraId: Codec,
     AccountId: Codec,
     Nonce: Codec,
     Balance: Codec + MaybeDisplay,
     Api: BaseRuntimeApiCollection<Block>
-        + EthCompatRuntimeApiCollection<Block>
-        + sp_consensus_aura::AuraApi<Block, AuraId>
+        + sp_consensus_babe::BabeApi<Block>
         + sp_consensus_grandpa::GrandpaApi<Block>
         + frame_system_rpc_runtime_api::AccountNonceApi<Block, AccountId, Nonce>
         + pallet_transaction_payment_rpc_runtime_api::TransactionPaymentApi<Block, Balance>

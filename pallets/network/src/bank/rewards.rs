@@ -14,12 +14,7 @@
 // limitations under the License.
 
 use super::*;
-use frame_support::{
-    pallet_prelude::DispatchError,
-    storage::{with_transaction, TransactionOutcome},
-    weights::Weight,
-    BoundedBTreeSet, BoundedVec,
-};
+use frame_support::{pallet_prelude::DispatchError, weights::Weight, BoundedBTreeSet, BoundedVec};
 use sp_runtime::ArithmeticError;
 
 impl<T: Config> Pallet<T> {
@@ -27,11 +22,12 @@ impl<T: Config> Pallet<T> {
         TotalValidatorNodes::<T>::get(validator_id).clamp(1, T::MaxValidatorNodesUpperBound::get())
     }
 
-    /// Add an active node to the in-memory quarantine set used by one settlement.
+    /// Add an admitted node to the in-memory quarantine set used by one settlement.
     ///
-    /// The set has the same bound as the active-node population. Every physical node removal must
-    /// clear its marker, so inserting a live node cannot exceed this bound.
-    fn stage_pending_active_node_removal(
+    /// The set has the same bound as the admitted-node population. If inconsistent state fills
+    /// either collection, skip this removal without changing either collection or blocking settlement.
+    fn stage_pending_admitted_node_removal(
+        subnet_id: u32,
         pending: &mut BoundedBTreeSet<u32, T::MaxSubnetNodesUpperBound>,
         newly_pending: &mut BoundedVec<u32, T::MaxSubnetNodesUpperBound>,
         subnet_node_id: u32,
@@ -40,16 +36,28 @@ impl<T: Config> Pallet<T> {
             return false;
         }
 
-        pending
-            .try_insert(subnet_node_id)
-            .expect("pending active-node removals are bounded by the active-node population");
-        newly_pending
-            .try_push(subnet_node_id)
-            .expect("new active-node removals are bounded by the active-node population");
+        if pending.try_insert(subnet_node_id).is_err() {
+            log::error!(
+                target: "runtime::network",
+                "Skipped admitted-node removal for subnet {subnet_id}, node {subnet_node_id}: pending removal set is full",
+            );
+            return false;
+        }
+        if newly_pending.try_push(subnet_node_id).is_err() {
+            // The marker was absent on entry. Undo this insertion so the failed attempt leaves
+            // both the quarantine set and its batched event list unchanged.
+            pending.remove(&subnet_node_id);
+            log::error!(
+                target: "runtime::network",
+                "Skipped admitted-node removal for subnet {subnet_id}, node {subnet_node_id}: pending removal event list is full",
+            );
+            return false;
+        }
         true
     }
 
-    fn stage_pending_registered_node_removal(
+    fn stage_pending_queued_node_removal(
+        subnet_id: u32,
         pending: &mut BoundedBTreeSet<u32, T::MaxRegisteredNodesUpperBound>,
         newly_pending: &mut BoundedVec<u32, T::MaxRegisteredNodesUpperBound>,
         subnet_node_id: u32,
@@ -58,34 +66,44 @@ impl<T: Config> Pallet<T> {
             return false;
         }
 
-        pending
-            .try_insert(subnet_node_id)
-            .expect("pending registered-node removals are bounded by the registered population");
-        newly_pending
-            .try_push(subnet_node_id)
-            .expect("new registered-node removals are bounded by the registered population");
+        if pending.try_insert(subnet_node_id).is_err() {
+            log::error!(
+                target: "runtime::network",
+                "Skipped queued-node removal for subnet {subnet_id}, node {subnet_node_id}: pending removal set is full",
+            );
+            return false;
+        }
+        if newly_pending.try_push(subnet_node_id).is_err() {
+            pending.remove(&subnet_node_id);
+            log::error!(
+                target: "runtime::network",
+                "Skipped queued-node removal for subnet {subnet_id}, node {subnet_node_id}: pending removal event list is full",
+            );
+            return false;
+        }
         true
     }
 
-    /// Persist a single active-node quarantine marker and return its diagnostic storage weight.
+    /// Persist a single admitted-node quarantine marker and return its diagnostic storage weight.
     /// This is used outside reward settlement where no settlement-local set is available.
-    pub(crate) fn persist_pending_active_node_removal(
+    pub(crate) fn persist_pending_admitted_node_removal(
         subnet_id: u32,
         subnet_node_id: u32,
     ) -> (Weight, bool) {
         let db_weight = T::DbWeight::get();
         let mut weight =
-            T::WeightInfo::pending_active_removal_scan(T::MaxSubnetNodesUpperBound::get());
-        let mut pending = PendingActiveNodeRemovals::<T>::get(subnet_id);
+            T::WeightInfo::pending_admitted_removal_scan(T::MaxSubnetNodesUpperBound::get());
+        let mut pending = PendingAdmittedNodeRemovals::<T>::get(subnet_id);
         let mut newly_pending = BoundedVec::default();
 
-        let inserted = Self::stage_pending_active_node_removal(
+        let inserted = Self::stage_pending_admitted_node_removal(
+            subnet_id,
             &mut pending,
             &mut newly_pending,
             subnet_node_id,
         );
         if inserted {
-            PendingActiveNodeRemovals::<T>::insert(subnet_id, pending);
+            PendingAdmittedNodeRemovals::<T>::insert(subnet_id, pending);
             weight = weight.saturating_add(db_weight.writes(1));
         }
 
@@ -94,28 +112,30 @@ impl<T: Config> Pallet<T> {
 
     fn deposit_pending_node_removals(
         subnet_id: u32,
-        active_subnet_node_ids: BoundedVec<u32, T::MaxSubnetNodesUpperBound>,
-        registered_subnet_node_ids: BoundedVec<u32, T::MaxRegisteredNodesUpperBound>,
+        admitted_subnet_node_ids: BoundedVec<u32, T::MaxSubnetNodesUpperBound>,
+        queued_subnet_node_ids: BoundedVec<u32, T::MaxRegisteredNodesUpperBound>,
     ) {
-        if active_subnet_node_ids.is_empty() && registered_subnet_node_ids.is_empty() {
+        if admitted_subnet_node_ids.is_empty() && queued_subnet_node_ids.is_empty() {
             return;
         }
 
         Self::deposit_event(Event::SubnetNodesPendingRemoval {
             subnet_id,
-            active_subnet_node_ids,
-            registered_subnet_node_ids,
+            admitted_subnet_node_ids,
+            queued_subnet_node_ids,
         });
     }
 
-    /// Settle rewards and reputation for one completed subnet consensus round.
+    /// Settle rewards and reputation for the explicitly identified consensus round.
+    /// The slot caller supplies the immediately preceding subnet epoch.
+    /// Already-settled rounds return without applying further changes.
     ///
     /// Processing is logically ordered as follows:
     /// 1. Load the round rules and existing pending removals.
-    ///    Use the policy frozen for this round and load the active nodes already awaiting removal.
+    ///    Use the policy frozen for this round and load the admitted nodes already awaiting removal.
     /// 2. Evaluate consensus and node eligibility.
     ///    Apply rejection penalties or accepted-round reputation and queue changes, marking any
-    ///    newly ineligible active or registered nodes as pending removal.
+    ///    newly ineligible admitted or queued nodes as pending removal.
     /// 3. Distribute eligible node rewards for an accepted round.
     ///    Use the round's original score total and withhold all node-related rewards from pending
     ///    nodes and a pending proposer without redistributing their shares.
@@ -125,24 +145,6 @@ impl<T: Config> Pallet<T> {
     ///    Store all newly pending node IDs and emit one batched event before returning.
     ///
     /// Physical node deletion is intentionally deferred to separately metered cleanup paths.
-    pub(crate) fn distribute_rewards(
-        weight_meter: &mut WeightMeter,
-        subnet_id: u32,
-        current_subnet_epoch: u32,
-        consensus_submission_data: ConsensusSubmissionData<T>,
-        rewards_data: RewardsData,
-    ) {
-        Self::distribute_rewards_for_round(
-            weight_meter,
-            subnet_id,
-            current_subnet_epoch,
-            current_subnet_epoch.saturating_sub(1),
-            consensus_submission_data,
-            rewards_data,
-        );
-    }
-
-    /// Round-explicit settlement path used when a previously skipped epoch is retried.
     pub(crate) fn distribute_rewards_for_round(
         weight_meter: &mut WeightMeter,
         subnet_id: u32,
@@ -150,11 +152,47 @@ impl<T: Config> Pallet<T> {
         settled_subnet_epoch: u32,
         consensus_submission_data: ConsensusSubmissionData<T>,
         rewards_data: RewardsData,
+    ) -> Weight {
+        if weight_meter
+            .try_consume(T::WeightInfo::subnet_existence_check())
+            .is_err()
+            || !Self::subnet_exists(subnet_id)
+        {
+            return Weight::zero();
+        }
+        let mut deferred_operations = Vec::new();
+        Self::distribute_rewards_with_deferred_operations(
+            weight_meter,
+            &mut deferred_operations,
+            subnet_id,
+            current_subnet_epoch,
+            settled_subnet_epoch,
+            consensus_submission_data,
+            rewards_data,
+        );
+        // Every early return from settlement reaches this append. Accepted rounds can defer
+        // at most one reward per historical node plus owner, proposer and subnet-pool rewards.
+        // Rejected rounds retain their independent single-slash reservation and enqueue path.
+        let enqueue_weight =
+            Self::consensus_operations_enqueue_weight(deferred_operations.len() as u32);
+        weight_meter.consume(enqueue_weight);
+        Self::enqueue_consensus_rewards(subnet_id, &deferred_operations);
+        enqueue_weight
+    }
+
+    fn distribute_rewards_with_deferred_operations(
+        weight_meter: &mut WeightMeter,
+        deferred_operations: &mut Vec<ConsensusOperation<T::AccountId>>,
+        subnet_id: u32,
+        current_subnet_epoch: u32,
+        settled_subnet_epoch: u32,
+        consensus_submission_data: ConsensusSubmissionData<T>,
+        mut rewards_data: RewardsData,
     ) {
         let db_weight = T::DbWeight::get();
         weight_meter.consume(db_weight.reads(1));
         if Self::is_consensus_round_settled(subnet_id, settled_subnet_epoch) {
-            // Settlement (including any slash and liability release) is exact-once. This also
+            // Settlement (including any slash) is exact-once. This also
             // prevents a retained submission from minting the same reward budget twice.
             return;
         }
@@ -162,26 +200,19 @@ impl<T: Config> Pallet<T> {
         // Quarantine is cheap and bounded independently from physical node deletion. Load it once,
         // deduplicate every newly ineligible node locally, and persist it before any settlement
         // exit. Physical cleanup is deliberately outside reward distribution.
-        let mut pending_active_removals = PendingActiveNodeRemovals::<T>::get(subnet_id);
-        let mut pending_active_removals_dirty = false;
-        let mut newly_pending_active_removals = BoundedVec::default();
-        let mut newly_pending_registered_removals = BoundedVec::default();
+        let mut pending_admitted_removals = PendingAdmittedNodeRemovals::<T>::get(subnet_id);
+        let mut pending_admitted_removals_dirty = false;
+        let mut newly_pending_admitted_removals = BoundedVec::default();
+        let mut newly_pending_queued_removals = BoundedVec::default();
         weight_meter.consume(db_weight.reads(1));
 
         let percentage_factor = Self::percentage_factor_as_u128();
         let policy = consensus_submission_data.policy;
         let has_identity_super_majority = consensus_submission_data.identity_attestation_ratio
             >= policy.super_majority_attestation_ratio;
-        let emergency_snapshot = consensus_submission_data.emergency.clone();
-        let min_subnet_node_reputation = emergency_snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.min_subnet_node_reputation)
-            .unwrap_or_else(|| policy.min_subnet_node_reputation);
+        let min_subnet_node_reputation = policy.min_subnet_node_reputation;
         let subnet_reputation = SubnetReputation::<T>::get(subnet_id);
         weight_meter.consume(db_weight.reads(1));
-
-        let forked_subnet_node_ids: Option<BTreeSet<u32>> =
-            Self::maybe_get_forked_subnet_node_ids(weight_meter, subnet_id, &emergency_snapshot);
 
         let min_identity_attestation_percentage = policy.validator_identity_attestation_percentage;
         let effective_identity_attestation_threshold =
@@ -203,6 +234,16 @@ impl<T: Config> Pallet<T> {
 
         // --- If under either minimum attestation ratio, penalize validator, skip rewards
         if stake_quorum_failed || identity_quorum_failed {
+            // A full capacitor must not block settlement.
+            let next_capacitor = if rewards_data.overall_subnet_reward > 0 {
+                weight_meter.consume(db_weight.reads(1));
+                Some(
+                    SubnetRewardCapacitor::<T>::get(subnet_id)
+                        .saturating_add(rewards_data.overall_subnet_reward),
+                )
+            } else {
+                None
+            };
             let stake_shortfall = if stake_quorum_failed {
                 percentage_factor.saturating_sub(
                     Self::percent_div(
@@ -239,53 +280,81 @@ impl<T: Config> Pallet<T> {
                     )
                 };
 
-            let slash_succeeded = Self::handle_non_consensus(
+            Self::handle_non_consensus(
                 subnet_id,
                 consensus_submission_data,
                 penalty_attestation_ratio,
                 penalty_attestation_threshold,
                 min_subnet_node_reputation,
-                emergency_snapshot
-                    .as_ref()
-                    .map(|snapshot| snapshot.reputation_factors)
-                    .unwrap_or_else(|| policy.reputation_factors),
+                policy.reputation_factors,
                 policy.not_in_consensus_subnet_reputation_factor,
                 policy.base_slash_percentage,
                 policy.max_slash_amount,
                 percentage_factor,
-                &mut pending_active_removals,
-                &mut pending_active_removals_dirty,
-                &mut newly_pending_active_removals,
+                &mut pending_admitted_removals,
+                &mut pending_admitted_removals_dirty,
+                &mut newly_pending_admitted_removals,
                 weight_meter,
             );
-            if !slash_succeeded {
-                // The combined node/pool slash rolled back. Keep the exact round pending and do
-                // not retain reputation, reward, quarantine, or liability-release side effects.
-                return;
+            if let Some(balance) = next_capacitor {
+                SubnetRewardCapacitor::<T>::insert(subnet_id, balance);
+                weight_meter.consume(db_weight.writes(1));
             }
-            weight_meter.consume(Self::finalize_consensus_round_slash_liability(
+            weight_meter.consume(Self::finalize_consensus_round(
                 subnet_id,
                 settled_subnet_epoch,
             ));
 
-            if pending_active_removals_dirty {
-                PendingActiveNodeRemovals::<T>::insert(subnet_id, pending_active_removals);
+            if pending_admitted_removals_dirty {
+                PendingAdmittedNodeRemovals::<T>::insert(subnet_id, pending_admitted_removals);
                 weight_meter.consume(db_weight.writes(1));
             }
             Self::deposit_pending_node_removals(
                 subnet_id,
-                newly_pending_active_removals,
-                newly_pending_registered_removals,
+                newly_pending_admitted_removals,
+                newly_pending_queued_removals,
             );
             return;
         }
 
-        // Both quorum gates passed, so this round has no economic slash to apply. Release its
-        // snapshotted liabilities before any later reward-specific early return.
-        weight_meter.consume(Self::finalize_consensus_round_slash_liability(
+        // Release against the normal allocation, never against the stored balance. Zero-score
+        // rounds cannot distribute node rewards, so retain their capacitor for a later round.
+        let mut remaining_capacitor = None;
+        if consensus_submission_data.weight_sum > 0 && rewards_data.overall_subnet_reward > 0 {
+            weight_meter.consume(db_weight.reads(1));
+            let capacitor = SubnetRewardCapacitor::<T>::get(subnet_id);
+            if capacitor > 0 {
+                weight_meter.consume(db_weight.reads(1));
+                let release_percentage = SubnetRewardCapacitorReleasePercentage::<T>::get();
+                let supplement = capacitor
+                    .min(Self::percent_mul(
+                        rewards_data.overall_subnet_reward,
+                        release_percentage,
+                    ))
+                    .min(u128::MAX - rewards_data.overall_subnet_reward);
+                if supplement > 0 {
+                    let combined_reward = rewards_data.overall_subnet_reward + supplement;
+                    let (combined_rewards, _) = Self::calculate_rewards_with_policy(
+                        combined_reward,
+                        percentage_factor,
+                        &policy,
+                    );
+                    rewards_data = combined_rewards;
+                    remaining_capacitor = Some(capacitor - supplement);
+                }
+            }
+        }
+
+        // Both quorum gates passed, so this round has no economic slash to apply. Mark its
+        // outcome complete before any later reward-specific early return.
+        weight_meter.consume(Self::finalize_consensus_round(
             subnet_id,
             settled_subnet_epoch,
         ));
+        if let Some(balance) = remaining_capacitor {
+            SubnetRewardCapacitor::<T>::insert(subnet_id, balance);
+            weight_meter.consume(db_weight.writes(1));
+        }
 
         let consensus_validator_id = SubnetNodeValidatorId::<T>::get(
             subnet_id,
@@ -299,35 +368,33 @@ impl<T: Config> Pallet<T> {
         }
 
         let validator_subnet_node_id = consensus_submission_data.validator_subnet_node_id;
-        if !pending_active_removals.contains(&validator_subnet_node_id) {
-            let validator_node_reputation =
-                SubnetNodeReputation::<T>::get(subnet_id, validator_subnet_node_id);
-            weight_meter.consume(db_weight.reads(1));
-            if validator_node_reputation
-                .is_some_and(|reputation| reputation < min_subnet_node_reputation)
-            {
-                pending_active_removals_dirty |= Self::stage_pending_active_node_removal(
-                    &mut pending_active_removals,
-                    &mut newly_pending_active_removals,
-                    validator_subnet_node_id,
-                );
-            }
-        }
+        let validator_node_reputation =
+            if !pending_admitted_removals.contains(&validator_subnet_node_id) {
+                let validator_node_reputation =
+                    SubnetNodeReputation::<T>::get(subnet_id, validator_subnet_node_id);
+                weight_meter.consume(db_weight.reads(1));
+                if validator_node_reputation
+                    .is_some_and(|reputation| reputation < min_subnet_node_reputation)
+                {
+                    pending_admitted_removals_dirty |= Self::stage_pending_admitted_node_removal(
+                        subnet_id,
+                        &mut pending_admitted_removals,
+                        &mut newly_pending_admitted_removals,
+                        validator_subnet_node_id,
+                    );
+                }
+                validator_node_reputation
+            } else {
+                None
+            };
 
         //
         // --- We are now in consensus (both the stake and distinct-identity quorums passed)
         //
 
-        let idle_epochs = policy.idle_classification_epochs;
-        let included_epochs = policy.included_classification_epochs;
-        let weight_threshold = emergency_snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.min_weight_decrease_reputation_threshold)
-            .unwrap_or_else(|| policy.min_weight_decrease_reputation_threshold);
-        let reputation_factors = emergency_snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.reputation_factors)
-            .unwrap_or_else(|| policy.reputation_factors);
+        let probation_rounds = policy.probation_rounds;
+        let weight_threshold = policy.min_weight_decrease_reputation_threshold;
+        let reputation_factors = policy.reputation_factors;
         let absent_factor = reputation_factors.absent_decrease;
         let included_factor = reputation_factors.included_increase;
         let min_weight_factor = reputation_factors.below_min_weight_decrease;
@@ -335,7 +402,7 @@ impl<T: Config> Pallet<T> {
 
         // Super majority, update queue to prioritize node ID that subnet form a consensus to cut the line
         // and or update queue to remove a node ID the subnet forms a consensus to be removed (if passed immunity period)
-        newly_pending_registered_removals = Self::handle_node_queue_consensus(
+        newly_pending_queued_removals = Self::handle_node_queue_consensus(
             weight_meter,
             subnet_id,
             &consensus_submission_data,
@@ -360,55 +427,54 @@ impl<T: Config> Pallet<T> {
         // An accepted zero-score round has no rewardable subnet contribution. A healthy proposer
         // still receives its base reward; a quarantined proposer receives nothing.
         if consensus_submission_data.weight_sum == 0 {
-            if pending_active_removals_dirty {
-                PendingActiveNodeRemovals::<T>::insert(subnet_id, &pending_active_removals);
+            if pending_admitted_removals_dirty {
+                PendingAdmittedNodeRemovals::<T>::insert(subnet_id, &pending_admitted_removals);
                 weight_meter.consume(db_weight.writes(1));
             }
             Self::deposit_pending_node_removals(
                 subnet_id,
-                newly_pending_active_removals,
-                newly_pending_registered_removals,
+                newly_pending_admitted_removals,
+                newly_pending_queued_removals,
             );
 
             if consensus_validator_id.is_some() {
-                if pending_active_removals.contains(&validator_subnet_node_id) {
+                if pending_admitted_removals.contains(&validator_subnet_node_id) {
                     // Account for the `SubnetNodeValidatorId` selector that would otherwise be
                     // charged by `handle_validator_reward`.
                     weight_meter.consume(db_weight.reads(1));
                 } else {
-                    if Self::handle_validator_reward(
+                    if let Err(error) = Self::handle_validator_reward(
                         weight_meter,
+                        deferred_operations,
                         subnet_id,
                         validator_subnet_node_id,
                         &consensus_submission_data,
                         policy.min_attestation_percentage,
                         policy.base_validator_reward,
-                    )
-                    .is_err()
-                    {
-                        return;
+                    ) {
+                        // A failed stake credit leaves its counters unchanged. Continue with
+                        // the independent owner and subnet delegate rewards.
+                        log::error!(
+                            target: "runtime::network",
+                            "Queued failed validator reward during zero-score settlement for subnet {subnet_id}, node {validator_subnet_node_id}, epoch {settled_subnet_epoch}: {error:?}",
+                        );
                     }
                 }
             }
 
             // Zero node score does not invalidate rewards unrelated to a node or proposer.
-            if Self::handle_subnet_owner_reward(
+            Self::settle_subnet_owner_reward(
                 weight_meter,
+                deferred_operations,
                 subnet_id,
                 rewards_data.subnet_owner_reward,
-            )
-            .is_err()
-            {
-                return;
-            }
-            let credited_delegate_stake_reward = match Self::handle_subnet_delegate_stake_reward(
+            );
+            let credited_delegate_stake_reward = Self::handle_subnet_delegate_stake_reward(
                 weight_meter,
+                deferred_operations,
                 subnet_id,
                 rewards_data.delegate_stake_rewards,
-            ) {
-                Some(reward) => reward,
-                None => return,
-            };
+            );
             Self::deposit_event(Event::SubnetRewards {
                 subnet_id,
                 node_rewards: Vec::new(),
@@ -420,15 +486,12 @@ impl<T: Config> Pallet<T> {
         }
 
         // --- Reward owner
-        if Self::handle_subnet_owner_reward(
+        Self::settle_subnet_owner_reward(
             weight_meter,
+            deferred_operations,
             subnet_id,
             rewards_data.subnet_owner_reward,
-        )
-        .is_err()
-        {
-            return;
-        }
+        );
 
         // CPU cost for this bounded loop is covered by the generated `emission_step(h)` model;
         // only branch-specific storage work is tracked by this internal admission meter.
@@ -452,59 +515,44 @@ impl<T: Config> Pallet<T> {
                 .map(|data| (data.subnet_node_id, data))
                 .collect();
 
-        // Iterate each node, emit rewards, graduate, or penalize
+        // Iterate each node, emit rewards, promote, or penalize
         for subnet_node in &consensus_submission_data.subnet_nodes {
             // Quarantine is effective immediately, even when physical cleanup did not fit in an
-            // earlier subnet slot. Do not update, graduate, or reward this node or its delegates.
-            if pending_active_removals.contains(&subnet_node.id) {
+            // earlier subnet slot. Do not update, promote, or reward this node or its delegates.
+            if pending_admitted_removals.contains(&subnet_node.id) {
                 continue;
             }
 
             // We need to check if the node exists, since we need to get `SubnetNodeReputation`, we will use
-            // that to check the node is still active and has not been removed.
+            // that to check the node is still admitted and has not been removed.
             // Note: `SubnetNodeReputation` is removed when a node is removed
             //
             // We check this to enable the node receives rewards, if eligible, but skip all removal and
             // reputation logic.
-            let (mut reputation, node_exists): (u128, bool) =
-                match SubnetNodeReputation::<T>::try_get(subnet_id, subnet_node.id) {
-                    Ok(r) => (r, true),
-                    Err(_) => (0, false),
-                };
-
-            // SubnetNodeReputation
-            weight_meter.consume(db_weight.reads(1));
+            let starting_reputation = if subnet_node.id == validator_subnet_node_id {
+                validator_node_reputation
+            } else {
+                weight_meter.consume(db_weight.reads(1));
+                SubnetNodeReputation::<T>::get(subnet_id, subnet_node.id)
+            };
+            let node_exists = starting_reputation.is_some();
+            let mut reputation = starting_reputation.unwrap_or_default();
 
             if node_exists && reputation < min_subnet_node_reputation {
-                pending_active_removals_dirty |= Self::stage_pending_active_node_removal(
-                    &mut pending_active_removals,
-                    &mut newly_pending_active_removals,
-                    subnet_node.id,
-                );
-
-                continue;
-            }
-
-            // If node is Idle class and subnet is not temporarily forked via temp validator set,
-            // upgrade to Included class
-            if node_exists
-                && subnet_node.classification.node_class == SubnetNodeClass::Idle
-                && forked_subnet_node_ids.is_none()
-            {
-                Self::handle_idle_node(
-                    weight_meter,
+                pending_admitted_removals_dirty |= Self::stage_pending_admitted_node_removal(
                     subnet_id,
+                    &mut pending_admitted_removals,
+                    &mut newly_pending_admitted_removals,
                     subnet_node.id,
-                    idle_epochs,
-                    current_subnet_epoch,
                 );
 
                 continue;
             }
 
-            //
-            // All nodes are at least SubnetNodeClass::Included from here
-            //
+            // Queued nodes are never score-eligible, even in a malformed historical snapshot.
+            if subnet_node.classification.node_class == SubnetNodeClass::Queued {
+                continue;
+            }
 
             let subnet_node_data_find = consensus_data_by_node.get(&subnet_node.id).copied();
 
@@ -512,78 +560,74 @@ impl<T: Config> Pallet<T> {
             let subnet_node_data = if let Some(data) = subnet_node_data_find {
                 // --- Is in consensus data, increase reputation if not at max
                 if node_exists && has_identity_super_majority && reputation != percentage_factor {
-                    // If the validator-class node appears in accepted data, increase that node's
-                    // reputation.
-                    reputation = Self::increase_and_return_node_reputation(
-                        subnet_id,
-                        subnet_node.id,
-                        reputation,
-                        included_factor,
-                        None,
-                    );
-
-                    // `increase_and_return_node_reputation`: SubnetNodeReputation (w)
-                    weight_meter.consume(db_weight.writes(1));
+                    // Accepted inclusion can recover both Probation and Active reputation.
+                    reputation = Self::increase_rep(reputation, included_factor, None);
                 }
                 data
             } else {
                 if node_exists && has_identity_super_majority {
                     // A distinct-identity supermajority endorsed this node's omission.
-                    reputation = Self::decrease_and_return_node_reputation(
-                        subnet_id,
-                        subnet_node.id,
-                        reputation,
-                        absent_factor,
-                        None,
-                    );
-                    // `decrease_and_return_node_reputation`: SubnetNodeReputation (w)
-                    weight_meter.consume(db_weight.writes(1));
+                    reputation = Self::decrease_rep(reputation, absent_factor, None);
 
-                    // Break count of consecutive epochs of being included in in-consensus data
-                    if subnet_node.classification.node_class == SubnetNodeClass::Included {
-                        SubnetNodeConsecutiveIncludedEpochs::<T>::insert(
-                            subnet_id,
-                            subnet_node.id,
-                            0,
-                        );
-                        // SubnetNodeConsecutiveIncludedEpochs
-                        weight_meter.consume(db_weight.writes(1));
+                    // Strongly endorsed omissions reset probation progress.
+                    if subnet_node.classification.node_class == SubnetNodeClass::Probation {
+                        let progress =
+                            SubnetNodeProbationProgress::<T>::get(subnet_id, subnet_node.id);
+                        weight_meter.consume(db_weight.reads(1));
+                        if progress != 0 {
+                            SubnetNodeProbationProgress::<T>::remove(subnet_id, subnet_node.id);
+                            weight_meter.consume(db_weight.writes(1));
+                        }
                     }
                 }
 
                 if node_exists && reputation < min_subnet_node_reputation {
-                    pending_active_removals_dirty |= Self::stage_pending_active_node_removal(
-                        &mut pending_active_removals,
-                        &mut newly_pending_active_removals,
+                    pending_admitted_removals_dirty |= Self::stage_pending_admitted_node_removal(
+                        subnet_id,
+                        &mut pending_admitted_removals,
+                        &mut newly_pending_admitted_removals,
                         subnet_node.id,
                     );
+                }
+
+                if let Some(previous) = starting_reputation {
+                    weight_meter.consume(Self::persist_node_reputation_change(
+                        subnet_id,
+                        subnet_node.id,
+                        previous,
+                        reputation,
+                    ));
                 }
 
                 // Not in consensus data, skip to next node
                 continue;
             };
 
-            // If node is Included class and subnet is not temporarily forked, upgrade to Validator class
-            //
-            // This is ran after we check if the node is included in the consensus data to ensure the node
-            // gets its reputation decreased if it was not included in the consensus data
-            if node_exists
-                && subnet_node.classification.node_class == SubnetNodeClass::Included
-                && forked_subnet_node_ids.is_none()
-            {
-                if has_identity_super_majority {
-                    Self::handle_included_node(
+            // Historical Probation never earns node-related rewards, even after promotion,
+            // or removal. Only surviving nodes can make progress.
+            if subnet_node.classification.node_class == SubnetNodeClass::Probation {
+                if let Some(previous) = starting_reputation {
+                    weight_meter.consume(Self::persist_node_reputation_change(
+                        subnet_id,
+                        subnet_node.id,
+                        previous,
+                        reputation,
+                    ));
+                }
+
+                if node_exists && has_identity_super_majority {
+                    Self::handle_probation_node(
                         weight_meter,
                         subnet_id,
                         subnet_node.id,
                         reputation,
                         percentage_factor,
-                        included_epochs,
+                        probation_rounds,
                         current_subnet_epoch,
+                        &pending_admitted_removals,
                     );
                 }
 
-                // SubnetNodeClass::Included does not get rewards yet, they must pass the gauntlet
                 continue;
             }
 
@@ -606,76 +650,43 @@ impl<T: Config> Pallet<T> {
             // This is an optional feature for subnets and requires identity-supermajority
             // endorsement of the accepted score vector.
             if node_exists && has_identity_super_majority && node_weight < weight_threshold {
-                reputation = Self::decrease_and_return_node_reputation(
-                    subnet_id,
-                    subnet_node.id,
-                    reputation,
-                    min_weight_factor,
-                    None,
-                );
-                // `decrease_and_return_node_reputation`: SubnetNodeReputation (w)
-                weight_meter.consume(db_weight.writes(1));
+                reputation = Self::decrease_rep(reputation, min_weight_factor, None);
             }
 
             //
-            // All nodes are at least SubnetNodeClass::Validator from here and in consensus data
+            // All remaining nodes were Active in the proposal snapshot and are in consensus data
             //
 
-            // Get the nodes reward factor
-            let reward_factor = if let Some(forked_node_ids) = &forked_subnet_node_ids {
-                if forked_node_ids.get(&subnet_node.id).is_some() {
-                    // If one of the temporary fork nodes
-                    match consensus_submission_data.attests.get(&subnet_node.id) {
-                        Some(data) => data.reward_factor,
-                        None => {
-                            // When a supermajority of distinct eligible validator identities
-                            // participated, treat this emergency validator node as offline for
-                            // failing to attest. The `non_attestor_factor` is intended to be the
-                            // lowest decreasing factor of all node reputation factors.
-                            if node_exists && has_identity_super_majority {
-                                reputation = Self::decrease_and_return_node_reputation(
-                                    subnet_id,
-                                    subnet_node.id,
-                                    reputation,
-                                    non_attestor_factor,
-                                    None,
-                                );
-                                // `decrease_and_return_node_reputation`: SubnetNodeReputation (w)
-                                weight_meter.consume(db_weight.writes(1));
-                            }
-                            percentage_factor
-                        }
-                    }
+            // Eligible non-attestors retain score-based rewards at the round's timing floor.
+            // This fallback is independent of the identity gate for reputation penalties.
+            let reward_factor =
+                if let Some(data) = consensus_submission_data.attests.get(&subnet_node.id) {
+                    data.reward_factor
                 } else {
-                    percentage_factor
-                }
-            } else if let Some(data) = consensus_submission_data.attests.get(&subnet_node.id) {
-                // Subnet is not forked and node attested
-                data.reward_factor
-            } else {
-                // A distinct-identity supermajority makes node-level non-participation
-                // attributable. Decrease this non-attesting node's reputation while preserving its
-                // existing reward factor.
-                if node_exists && has_identity_super_majority {
-                    reputation = Self::decrease_and_return_node_reputation(
-                        subnet_id,
-                        subnet_node.id,
-                        reputation,
-                        non_attestor_factor,
-                        None,
-                    );
-                    // `decrease_and_return_node_reputation`: SubnetNodeReputation (w)
+                    // A distinct-identity supermajority makes node-level non-participation
+                    // attributable for reputation purposes. The reward fallback applies even below
+                    // that gate and uses the elected policy rather than the current setting.
+                    if node_exists && has_identity_super_majority {
+                        reputation = Self::decrease_rep(reputation, non_attestor_factor, None);
+                    }
 
-                    weight_meter.consume(db_weight.writes(1));
-                }
+                    policy.attestor_min_reward_factor
+                };
 
-                percentage_factor
-            };
+            if let Some(previous) = starting_reputation {
+                weight_meter.consume(Self::persist_node_reputation_change(
+                    subnet_id,
+                    subnet_node.id,
+                    previous,
+                    reputation,
+                ));
+            }
 
             if node_exists && reputation < min_subnet_node_reputation {
-                pending_active_removals_dirty |= Self::stage_pending_active_node_removal(
-                    &mut pending_active_removals,
-                    &mut newly_pending_active_removals,
+                pending_admitted_removals_dirty |= Self::stage_pending_admitted_node_removal(
+                    subnet_id,
+                    &mut pending_admitted_removals,
+                    &mut newly_pending_admitted_removals,
                     subnet_node.id,
                 );
 
@@ -703,69 +714,39 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
 
-            // Apply every balance belonging to this node inside one storage transaction. If any
-            // checked aggregate cannot accept its allocation, none of the node, validator-pool,
-            // or delegate-account rewards are retained and no event reports a partial credit.
-            let reward_result: Result<
-                (u128, Option<(u32, u128)>, Option<(T::AccountId, u128)>),
-                DispatchError,
-            > = with_transaction(|| {
-                let mut credited_node_reward = account_reward;
-                let mut validator_delegate_allocation = None;
-                let mut delegate_account_allocation = None;
-
-                if let Ok(validator_data) = ValidatorsData::<T>::try_get(subnet_node.validator_id) {
-                    if validator_data.delegate_reward_rate != 0 {
-                        match Self::handle_validator_delegate_stake(
-                            weight_meter,
-                            subnet_node.validator_id,
-                            validator_data.delegate_reward_rate,
-                            credited_node_reward,
-                        ) {
-                            Ok(Some((updated_account_reward, node_delegate_reward))) => {
-                                credited_node_reward = updated_account_reward;
-                                validator_delegate_allocation =
-                                    Some((subnet_node.validator_id, node_delegate_reward));
-                            }
-                            Ok(None) => {}
-                            Err(error) => return TransactionOutcome::Rollback(Err(error)),
-                        }
-                    }
-
-                    if let Some(delegate_account) = validator_data.delegate_account {
-                        match Self::handle_delegate_account(
-                            credited_node_reward,
-                            &delegate_account.account_id,
-                            delegate_account.rate,
-                        ) {
-                            Ok((updated_account_reward, delegate_account_deposit)) => {
-                                credited_node_reward = updated_account_reward;
-                                delegate_account_allocation =
-                                    Some((delegate_account.account_id, delegate_account_deposit));
-                            }
-                            Err(error) => return TransactionOutcome::Rollback(Err(error)),
-                        }
-                    }
-                }
-
-                match Self::increase_node_stake(subnet_node.id, subnet_id, credited_node_reward) {
-                    Ok(()) => TransactionOutcome::Commit(Ok((
-                        credited_node_reward,
-                        validator_delegate_allocation,
-                        delegate_account_allocation,
-                    ))),
-                    Err(error) => TransactionOutcome::Rollback(Err(error)),
-                }
-            });
-
-            let Ok((account_reward, validator_allocation, delegate_account_allocation)) =
-                reward_result
+            // Freeze every destination before attempting the atomic reward group. A retry must
+            // not consult a changed beneficiary, reward rate, or a replacement delegate pool.
+            weight_meter.consume(T::WeightInfo::consensus_node_reward_snapshot());
+            let operation = Self::prepare_consensus_node_reward(
+                subnet_id,
+                subnet_node.id,
+                subnet_node.validator_id,
+                account_reward,
+            );
+            // Resolve reporting amounts before crediting. Invalid allocation data follows the
+            // same durable retry path as a failed credit, without aborting the remaining round.
+            let allocations = if let ConsensusOperation::NodeReward {
+                amount,
+                validator_pool,
+                delegate_account,
+                ..
+            } = &operation
+            {
+                Self::consensus_node_reward_allocations(*amount, validator_pool, delegate_account).ok()
+            } else {
+                None
+            };
+            let Some((account_reward, validator_allocation, delegate_account_allocation)) = allocations
             else {
+                deferred_operations.push(operation);
                 continue;
             };
-            // NodeSubnetStake | TotalSubnetStake | TotalStake
-            weight_meter.consume(db_weight.reads_writes(3, 3));
-
+            // Bound all three credit destinations, including reads before a rollback.
+            weight_meter.consume(db_weight.reads_writes(10, 7));
+            if Self::try_apply_consensus_operation(&operation).is_err() {
+                deferred_operations.push(operation);
+                continue;
+            }
             if let Some(allocation) = validator_allocation {
                 validator_delegate_stake_rewards.push(allocation);
             }
@@ -776,48 +757,49 @@ impl<T: Config> Pallet<T> {
         }
 
         // Persist every newly quarantined node before any rewards outside the node loop are paid.
-        if pending_active_removals_dirty {
-            PendingActiveNodeRemovals::<T>::insert(subnet_id, &pending_active_removals);
+        if pending_admitted_removals_dirty {
+            PendingAdmittedNodeRemovals::<T>::insert(subnet_id, &pending_admitted_removals);
             weight_meter.consume(db_weight.writes(1));
         }
         Self::deposit_pending_node_removals(
             subnet_id,
-            newly_pending_active_removals,
-            newly_pending_registered_removals,
+            newly_pending_admitted_removals,
+            newly_pending_queued_removals,
         );
 
         // The validator base reward is intentionally deferred until all proposer reputation
         // changes have been evaluated, so crossing the threshold in this settlement withholds it.
         if consensus_validator_id.is_some() {
-            if pending_active_removals.contains(&validator_subnet_node_id) {
+            if pending_admitted_removals.contains(&validator_subnet_node_id) {
                 // Account for the `SubnetNodeValidatorId` selector that would otherwise be charged
                 // by `handle_validator_reward`.
                 weight_meter.consume(db_weight.reads(1));
             } else {
-                if Self::handle_validator_reward(
+                if let Err(error) = Self::handle_validator_reward(
                     weight_meter,
+                    deferred_operations,
                     subnet_id,
                     validator_subnet_node_id,
                     &consensus_submission_data,
                     policy.min_attestation_percentage,
                     policy.base_validator_reward,
-                )
-                .is_err()
-                {
-                    return;
+                ) {
+                    // Keep settling the independent subnet delegate reward if this credit fails.
+                    log::error!(
+                        target: "runtime::network",
+                        "Queued failed validator reward during nonzero-score settlement for subnet {subnet_id}, node {validator_subnet_node_id}, epoch {settled_subnet_epoch}: {error:?}",
+                    );
                 }
             }
         }
 
         // --- Increase the delegate stake pool balance
-        let credited_delegate_stake_reward = match Self::handle_subnet_delegate_stake_reward(
+        let credited_delegate_stake_reward = Self::handle_subnet_delegate_stake_reward(
             weight_meter,
+            deferred_operations,
             subnet_id,
             rewards_data.delegate_stake_rewards,
-        ) {
-            Some(reward) => reward,
-            None => return,
-        };
+        );
 
         Self::deposit_event(Event::SubnetRewards {
             subnet_id,
@@ -840,18 +822,16 @@ impl<T: Config> Pallet<T> {
         base_slash_percentage: u128,
         max_slash_amount: u128,
         percentage_factor: u128,
-        pending_active_removals: &mut BoundedBTreeSet<u32, T::MaxSubnetNodesUpperBound>,
-        pending_active_removals_dirty: &mut bool,
-        newly_pending_active_removals: &mut BoundedVec<u32, T::MaxSubnetNodesUpperBound>,
+        pending_admitted_removals: &mut BoundedBTreeSet<u32, T::MaxSubnetNodesUpperBound>,
+        pending_admitted_removals_dirty: &mut bool,
+        newly_pending_admitted_removals: &mut BoundedVec<u32, T::MaxSubnetNodesUpperBound>,
         weight_meter: &mut WeightMeter,
-    ) -> bool {
+    ) {
         let db_weight = T::DbWeight::get();
         let validator_subnet_node_id = consensus_submission_data.validator_subnet_node_id;
-        let stake_attestation_ratio = consensus_submission_data.attestation_ratio;
         let identity_attestation_ratio = consensus_submission_data.identity_attestation_ratio;
-        let strong_rejection_threshold = consensus_submission_data
-            .policy
-            .validator_delegate_stake_slash_threshold;
+        let strong_rejection_threshold =
+            consensus_submission_data.policy.strong_rejection_threshold;
         let strong_rejection_identity_shortfall = if strong_rejection_threshold > 0
             && identity_attestation_ratio < strong_rejection_threshold
         {
@@ -864,38 +844,64 @@ impl<T: Config> Pallet<T> {
         } else {
             None
         };
-        // --- Slash validator
-        // Slashes stake balance
-        // Proposer-node reputation uses only the distinct-identity strong-rejection shortfall.
-        // Node removal is deliberately deferred until after the attestor-role decrease below so
-        // the proposer can receive both sequential reputation penalties before removal.
-        let (slash_validator_weight, slash_succeeded) = Self::slash_validator_for_round_with_policy(
-            subnet_id,
-            validator_subnet_node_id,
-            penalty_attestation_ratio,
-            penalty_attestation_threshold,
-            0,
-            reputation_factors.validator_non_consensus_decrease,
-            strong_rejection_identity_shortfall,
-            base_slash_percentage,
-            max_slash_amount,
-            consensus_submission_data.validator_node_stake_balance,
-            stake_attestation_ratio,
-            consensus_submission_data.validator_delegate_stake_balance,
-            consensus_submission_data
-                .policy
-                .validator_delegate_stake_slash_threshold,
-            consensus_submission_data
-                .policy
-                .base_validator_delegate_stake_slash_percentage,
-            consensus_submission_data
-                .policy
-                .max_validator_delegate_stake_slash_amount,
-        );
-        weight_meter.consume(slash_validator_weight);
-        if !slash_succeeded {
-            return false;
+        // A failed slash is queued independently; reputation and round finalization continue.
+        if penalty_attestation_ratio < penalty_attestation_threshold {
+            let (_, slash_weight) = Self::apply_subnet_node_slash(
+                subnet_id,
+                validator_subnet_node_id,
+                penalty_attestation_ratio,
+                penalty_attestation_threshold,
+                base_slash_percentage,
+                max_slash_amount,
+                consensus_submission_data.validator_node_stake_balance,
+            );
+            weight_meter.consume(slash_weight);
         }
+
+        // The proposer may owe both role penalties. Keep their sequential rounding, but load
+        // and persist this node only once, including when its automatic attestation is absent.
+        weight_meter.consume(db_weight.reads(1));
+        let proposer_start = SubnetNodeReputation::<T>::get(subnet_id, validator_subnet_node_id);
+        let attestor_shortfall = strong_rejection_identity_shortfall.filter(|shortfall| {
+            Self::percent_mul(
+                reputation_factors.non_consensus_attestor_decrease,
+                *shortfall,
+            ) > 0
+        });
+        let proposer_reputation = proposer_start.map(|previous| {
+            let mut reputation = previous;
+            if let Some(shortfall) = strong_rejection_identity_shortfall.filter(|shortfall| {
+                Self::percent_mul(
+                    reputation_factors.validator_non_consensus_decrease,
+                    *shortfall,
+                ) > 0
+            }) {
+                reputation = Self::decrease_rep(
+                    reputation,
+                    reputation_factors.validator_non_consensus_decrease,
+                    Some(shortfall),
+                );
+            }
+            if consensus_submission_data
+                .attests
+                .contains_key(&validator_subnet_node_id)
+            {
+                if let Some(shortfall) = attestor_shortfall {
+                    reputation = Self::decrease_rep(
+                        reputation,
+                        reputation_factors.non_consensus_attestor_decrease,
+                        Some(shortfall),
+                    );
+                }
+            }
+            weight_meter.consume(Self::persist_node_reputation_change(
+                subnet_id,
+                validator_subnet_node_id,
+                previous,
+                reputation,
+            ));
+            reputation
+        });
 
         // Submitted proposals can decrease subnet reputation only when a distinct-identity
         // strong rejection exists. Stake-only rejection retains its economic consequences but
@@ -915,66 +921,54 @@ impl<T: Config> Pallet<T> {
             weight_meter.consume(db_weight.reads_writes(2, 1));
         }
 
-        // Every node that attested to this rejected proposal, including the proposer through its
-        // automatic attestation, is accountable only when support by distinct validator identities
-        // is below the round's snapshotted strong-rejection threshold. Stake support continues to
-        // govern the proposer's economic penalties above, but does not gate or scale this decrease.
-        if let Some(identity_shortfall) = strong_rejection_identity_shortfall {
-            if Self::percent_mul(
-                reputation_factors.non_consensus_attestor_decrease,
-                identity_shortfall,
-            ) > 0
-            {
-                // --- Decrease reputation of attestors to a strongly rejected proposal
-                for (subnet_node_id, _attest_data) in consensus_submission_data.attests {
+        // Process the remaining supporters once. Stage the proposer at its original position
+        // in the attestor ordering, using its final local value rather than reading it again.
+        if let Some(identity_shortfall) = attestor_shortfall {
+            for (subnet_node_id, _) in consensus_submission_data.attests {
+                let reputation = if subnet_node_id == validator_subnet_node_id {
+                    proposer_reputation
+                } else {
                     weight_meter.consume(db_weight.reads(1));
-                    if let Some(rep) = SubnetNodeReputation::<T>::get(subnet_id, subnet_node_id) {
-                        // The reputation entry also establishes that the node is still active. A
-                        // node may have removed itself between attestation and settlement.
-                        let new_reputation = Self::decrease_and_return_node_reputation(
-                            subnet_id,
-                            subnet_node_id,
-                            rep,
+                    SubnetNodeReputation::<T>::get(subnet_id, subnet_node_id).map(|previous| {
+                        let current = Self::decrease_rep(
+                            previous,
                             reputation_factors.non_consensus_attestor_decrease,
                             Some(identity_shortfall),
                         );
-
-                        // try_mutate_exists, plus the NodeReputationUpdate event's System event
-                        // storage accesses. The explicit `get` read is metered above even when the
-                        // reputation entry no longer exists.
-                        weight_meter.consume(db_weight.reads_writes(5, 3));
-
-                        if new_reputation < min_subnet_node_reputation {
-                            *pending_active_removals_dirty |=
-                                Self::stage_pending_active_node_removal(
-                                    pending_active_removals,
-                                    newly_pending_active_removals,
-                                    subnet_node_id,
-                                );
-                        }
-                    }
+                        weight_meter.consume(Self::persist_node_reputation_change(
+                            subnet_id,
+                            subnet_node_id,
+                            previous,
+                            current,
+                        ));
+                        current
+                    })
+                };
+                if reputation.is_some_and(|value| value < min_subnet_node_reputation) {
+                    *pending_admitted_removals_dirty |= Self::stage_pending_admitted_node_removal(
+                        subnet_id,
+                        pending_admitted_removals,
+                        newly_pending_admitted_removals,
+                        subnet_node_id,
+                    );
                 }
             }
         }
 
-        // The proposer is normally in `attests` through automatic attestation and was therefore
-        // removed above only after both decreases. This final check preserves proposer removal at
-        // or above the strong-rejection boundary and safely covers a malformed/missing entry.
-        weight_meter.consume(db_weight.reads(1));
-        if SubnetNodeReputation::<T>::get(subnet_id, validator_subnet_node_id)
-            .is_some_and(|reputation| reputation < min_subnet_node_reputation)
-        {
-            *pending_active_removals_dirty |= Self::stage_pending_active_node_removal(
-                pending_active_removals,
-                newly_pending_active_removals,
+        // Also covers a missing proposer attestation or a reputation-neutral rejection.
+        if proposer_reputation.is_some_and(|value| value < min_subnet_node_reputation) {
+            *pending_admitted_removals_dirty |= Self::stage_pending_admitted_node_removal(
+                subnet_id,
+                pending_admitted_removals,
+                newly_pending_admitted_removals,
                 validator_subnet_node_id,
             );
         }
-        true
     }
 
     pub(crate) fn handle_validator_reward(
         weight_meter: &mut WeightMeter,
+        deferred_operations: &mut Vec<ConsensusOperation<T::AccountId>>,
         subnet_id: u32,
         subnet_node_id: u32,
         consensus_submission_data: &ConsensusSubmissionData<T>,
@@ -995,23 +989,47 @@ impl<T: Config> Pallet<T> {
         weight_meter.consume(db_weight.reads(1));
 
         // Give validator rewards to their stake
-        Self::increase_node_stake(subnet_node_id, subnet_id, validator_reward)
+        match Self::increase_node_stake(subnet_node_id, subnet_id, validator_reward) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                deferred_operations.push(ConsensusOperation::ValidatorReward {
+                    subnet_id,
+                    subnet_node_id,
+                    amount: validator_reward,
+                });
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn handle_subnet_owner_reward(
         weight_meter: &mut WeightMeter,
-        subnet_id: u32,
+        recipient: &T::AccountId,
         amount: u128,
     ) -> DispatchResult {
-        // SubnetOwner
-        weight_meter.consume(T::DbWeight::get().reads(1));
-        if let Ok(owner) = SubnetOwner::<T>::try_get(subnet_id) {
-            let balance =
-                Self::u128_to_balance(amount).ok_or(Error::<T>::CouldNotConvertToBalance)?;
-            weight_meter.consume(T::WeightInfo::add_balance_to_coldkey_account());
-            Self::add_balance_to_coldkey_account(&owner, balance)?;
+        let balance = Self::u128_to_balance(amount).ok_or(Error::<T>::CouldNotConvertToBalance)?;
+        weight_meter.consume(T::WeightInfo::add_balance_to_coldkey_account());
+        Self::add_balance_to_coldkey_account(recipient, balance)
+    }
+
+    /// Keep an unsuccessful owner payment independent of consensus and its capacitor. The
+    /// recipient is resolved once, so a later ownership change cannot redirect a pending reward.
+    pub(crate) fn settle_subnet_owner_reward(
+        weight_meter: &mut WeightMeter,
+        deferred_operations: &mut Vec<ConsensusOperation<T::AccountId>>,
+        subnet_id: u32,
+        amount: u128,
+    ) {
+        if amount == 0 {
+            return;
         }
-        Ok(())
+        weight_meter.consume(T::DbWeight::get().reads(1));
+        let Some(recipient) = SubnetOwner::<T>::get(subnet_id) else {
+            return;
+        };
+        if Self::handle_subnet_owner_reward(weight_meter, &recipient, amount).is_err() {
+            deferred_operations.push(ConsensusOperation::OwnerReward { recipient, amount });
+        }
     }
 
     /// Handles node queue operations based on stake-weighted consensus data.
@@ -1023,11 +1041,13 @@ impl<T: Config> Pallet<T> {
     /// * `weight_meter` - Weight meter for tracking weight consumption
     /// * `subnet_id` - The ID of the subnet
     /// * `consensus_submission_data` - Consensus submission data containing queue operations
-    /// * `super_majority_threshold` - The stake-weighted supermajority threshold for queue actions
+    /// * `super_majority_threshold` - The supermajority threshold for queue actions, applied to
+    ///   both the stake-weighted and the distinct-identity attestation ratios
     /// # Behavior
     ///
     /// The function performs the following steps:
-    /// 1. Checks if the consensus submission has a stake-weighted supermajority
+    /// 1. Checks if the consensus submission has both a stake-weighted and a distinct-identity
+    ///    supermajority
     /// 2. Retrieves the node queue for the subnet
     /// 3. Handles prioritize node operation if specified
     /// 4. Handles remove node operation if specified
@@ -1046,8 +1066,14 @@ impl<T: Config> Pallet<T> {
         consensus_submission_data: &ConsensusSubmissionData<T>,
         super_majority_threshold: u128,
     ) -> BoundedVec<u32, T::MaxRegisteredNodesUpperBound> {
-        let mut newly_pending_registered_removals = BoundedVec::default();
-        if consensus_submission_data.attestation_ratio >= super_majority_threshold {
+        let mut newly_pending_queued_removals = BoundedVec::default();
+        // Reordering or evicting another validator's queued registration is a node-lifecycle
+        // change, so it needs the distinct-identity supermajority as well as the stake one
+        // (matching reputation/probation transitions). A stake-dominant identity minority must
+        // not be able to censor the queue.
+        if consensus_submission_data.attestation_ratio >= super_majority_threshold
+            && consensus_submission_data.identity_attestation_ratio >= super_majority_threshold
+        {
             let db_weight = T::DbWeight::get();
 
             let mut queue = SubnetNodeQueue::<T>::get(subnet_id);
@@ -1077,7 +1103,7 @@ impl<T: Config> Pallet<T> {
                 }
             }
 
-            // Logically remove the node from the activation queue and quarantine its physical data.
+            // Logically remove the node from the registration queue and quarantine its physical data.
             // Cleanup is attempted after election, outside reward settlement, and retried in future
             // assigned subnet slots when the remaining meter is insufficient.
             if let Some(remove_queue_node_id) = consensus_submission_data.remove_queue_node_id {
@@ -1085,138 +1111,72 @@ impl<T: Config> Pallet<T> {
                     .iter()
                     .position(|node| node.id == remove_queue_node_id)
                 {
-                    let mut pending = PendingRegisteredNodeRemovals::<T>::get(subnet_id);
+                    let mut pending = PendingQueuedNodeRemovals::<T>::get(subnet_id);
                     weight_meter.consume(db_weight.reads(1));
 
-                    if Self::stage_pending_registered_node_removal(
+                    if Self::stage_pending_queued_node_removal(
+                        subnet_id,
                         &mut pending,
-                        &mut newly_pending_registered_removals,
+                        &mut newly_pending_queued_removals,
                         remove_queue_node_id,
                     ) {
-                        PendingRegisteredNodeRemovals::<T>::insert(subnet_id, pending);
+                        PendingQueuedNodeRemovals::<T>::insert(subnet_id, &pending);
                         weight_meter.consume(db_weight.writes(1));
                     }
 
-                    queue.remove(index);
-                    SubnetNodeQueue::<T>::insert(subnet_id, &queue);
-                    weight_meter.consume(db_weight.writes(1));
+                    // Capacity failures leave this registration queued. An existing quarantine
+                    // marker still permits its logical removal without staging a duplicate marker.
+                    if pending.contains(&remove_queue_node_id) {
+                        queue.remove(index);
+                        SubnetNodeQueue::<T>::insert(subnet_id, &queue);
+                        weight_meter.consume(db_weight.writes(1));
 
-                    Self::deposit_event(Event::QueuedNodeRemoved {
-                        subnet_id,
-                        subnet_node_id: remove_queue_node_id,
-                    });
+                        Self::deposit_event(Event::QueuedNodeRemoved {
+                            subnet_id,
+                            subnet_node_id: remove_queue_node_id,
+                        });
+                    }
                 }
             }
         }
 
-        newly_pending_registered_removals
+        newly_pending_queued_removals
     }
 
-    pub(crate) fn handle_idle_node(
-        weight_meter: &mut WeightMeter,
-        subnet_id: u32,
-        subnet_node_id: u32,
-        idle_epochs: u32,
-        current_subnet_epoch: u32,
-    ) {
-        let db_weight = T::DbWeight::get();
-        let node_idle_epochs = SubnetNodeIdleConsecutiveEpochs::<T>::try_mutate(
-            subnet_id,
-            subnet_node_id,
-            |n: &mut u32| -> Result<u32, DispatchError> {
-                *n += 1;
-                Ok(*n)
-            },
-        );
-        weight_meter.consume(db_weight.reads_writes(1, 1));
-
-        // Idle classified nodes can't be included in consensus data and can't have a used reputation
-        // so we check the class immediately.
-        // --- Upgrade to Included if past the queue epochs
-        match node_idle_epochs {
-            Ok(node_idle_epochs) => {
-                if node_idle_epochs >= idle_epochs {
-                    if Self::graduate_class(subnet_id, subnet_node_id, current_subnet_epoch) {
-                        SubnetNodeIdleConsecutiveEpochs::<T>::remove(subnet_id, subnet_node_id);
-                        weight_meter.consume(db_weight.writes(1));
-                    }
-                }
-            }
-            Err(_) => return,
-        }
-    }
-
-    pub(crate) fn handle_included_node(
+    pub(crate) fn handle_probation_node(
         weight_meter: &mut WeightMeter,
         subnet_id: u32,
         subnet_node_id: u32,
         reputation: u128,
         percentage_factor: u128,
-        included_epochs: u32,
+        probation_rounds: u32,
         current_subnet_epoch: u32,
+        pending_removals: &BoundedBTreeSet<u32, T::MaxSubnetNodesUpperBound>,
     ) {
-        let db_weight = T::DbWeight::get();
-        let node_included_epochs = SubnetNodeConsecutiveIncludedEpochs::<T>::try_mutate(
-            subnet_id,
-            subnet_node_id,
-            |n: &mut u32| -> Result<u32, DispatchError> {
-                *n += 1;
-                Ok(*n)
-            },
-        );
-
-        // SubnetNodeConsecutiveIncludedEpochs
-        weight_meter.consume(db_weight.reads_writes(1, 1));
-
-        // --- Upgrade to Validator if at percentage_factor reputation and included in weights
-        match node_included_epochs {
-            Ok(node_included_epochs) => {
-                if reputation >= percentage_factor && node_included_epochs >= included_epochs {
-                    if Self::graduate_to_validator_class(
-                        subnet_id,
-                        subnet_node_id,
-                        current_subnet_epoch,
-                    ) {
-                        // --- Remove consecutive included epochs as this node will never need this
-                        // counter again
-                        SubnetNodeConsecutiveIncludedEpochs::<T>::remove(subnet_id, subnet_node_id);
-                        weight_meter.consume(db_weight.writes(1));
-                    }
-                }
-            }
-            Err(_) => return,
+        if pending_removals.contains(&subnet_node_id) {
+            return;
         }
-    }
-
-    pub(crate) fn maybe_get_forked_subnet_node_ids(
-        weight_meter: &mut WeightMeter,
-        subnet_id: u32,
-        emergency_snapshot: &Option<EmergencyConsensusSnapshot>,
-    ) -> Option<BTreeSet<u32>> {
-        let Some(snapshot) = emergency_snapshot else {
-            return None;
-        };
-
         let db_weight = T::DbWeight::get();
-        let mut should_finish = false;
-
+        let previous = SubnetNodeProbationProgress::<T>::get(subnet_id, subnet_node_id);
+        let progress = previous.saturating_add(1);
         weight_meter.consume(db_weight.reads(1));
-        EmergencySubnetNodeElectionData::<T>::mutate_exists(subnet_id, |maybe_data| {
-            if let Some(data) = maybe_data {
-                if data.activated && data.subnet_node_ids == snapshot.subnet_node_ids {
-                    weight_meter.consume(db_weight.writes(1));
-                    data.total_epochs = data.total_epochs.saturating_add(1);
-                    should_finish = data.total_epochs >= data.target_emergency_validators_epochs;
-                }
+
+        if reputation >= percentage_factor && progress >= probation_rounds {
+            // Promotion commits its counter cleanup together with node and election state.
+            weight_meter.consume(db_weight.reads_writes(5, 7));
+            if Self::promote_probation_node_to_active(
+                subnet_id,
+                subnet_node_id,
+                current_subnet_epoch,
+                pending_removals,
+            ) {
+                return;
             }
-        });
-
-        if should_finish {
-            Self::finish_emergency_validator_set(subnet_id);
-            weight_meter.consume(db_weight.writes(2));
         }
-
-        Some(snapshot.subnet_node_ids.iter().cloned().collect())
+        if progress != previous {
+            SubnetNodeProbationProgress::<T>::insert(subnet_id, subnet_node_id, progress);
+            weight_meter.consume(db_weight.writes(1));
+        }
     }
 
     pub(crate) fn handle_validator_delegate_stake(
@@ -1260,15 +1220,15 @@ impl<T: Config> Pallet<T> {
     ///
     /// A pool containing only the permanently locked minimum-liquidity shares has no economic
     /// owner. Crediting it would strand issuance and let a later depositor capture historical
-    /// rewards. `None` is reserved for an accounting failure so callers can abort settlement;
-    /// `Some(0)` means that no reward was issued to an inactive pool.
-    fn handle_subnet_delegate_stake_reward(
+    /// rewards. Returns the amount credited immediately; failed credits enter the global queue.
+    pub(crate) fn handle_subnet_delegate_stake_reward(
         weight_meter: &mut WeightMeter,
+        deferred_operations: &mut Vec<ConsensusOperation<T::AccountId>>,
         subnet_id: u32,
         delegate_stake_reward: u128,
-    ) -> Option<u128> {
+    ) -> u128 {
         if delegate_stake_reward == 0 {
-            return Some(0);
+            return 0;
         }
 
         let db_weight = T::DbWeight::get();
@@ -1276,33 +1236,23 @@ impl<T: Config> Pallet<T> {
         weight_meter.consume(db_weight.reads(1));
 
         if !Self::delegate_pool_has_circulating_shares(circulating_shares) {
-            return Some(0);
+            return 0;
         }
 
+        // The reward checkpoint reads the block, subnet existence and balance-time record,
+        // in addition to the four existing pool/total reads. Charge before a possible error.
+        // Writes update the pool balance, total delegation, and balance-time record.
+        weight_meter.consume(db_weight.reads_writes(7, 3));
+        weight_meter.consume(T::WeightInfo::checkpoint_subnet_delegate_stake_ema());
         if Self::do_increase_delegate_stake(subnet_id, delegate_stake_reward).is_err() {
-            return None;
+            weight_meter.consume(db_weight.reads(1));
+            deferred_operations.push(ConsensusOperation::SubnetDelegateReward {
+                subnet_id,
+                generation: SubnetDelegatePoolGeneration::<T>::get(subnet_id),
+                amount: delegate_stake_reward,
+            });
+            return 0;
         }
-        // reads:
-        // TotalSubnetDelegateStakeShares | TotalSubnetDelegateStakeBalance |
-        // TotalSubnetDelegateStakeCirculatingShares | TotalDelegateStake
-        //
-        // writes:
-        // TotalSubnetDelegateStakeBalance | TotalDelegateStake
-        weight_meter.consume(db_weight.reads_writes(4, 2));
-        Some(delegate_stake_reward)
-    }
-
-    pub(crate) fn handle_delegate_account(
-        account_reward: u128,
-        delegate_account_id: &T::AccountId,
-        rate: u128,
-    ) -> Result<(u128, u128), DispatchError> {
-        let delegate_account_deposit = Self::percent_mul(account_reward, rate);
-        let updated_account_reward = account_reward
-            .checked_sub(delegate_account_deposit)
-            .ok_or(ArithmeticError::Underflow)?;
-        Self::increase_delegate_account_balance(delegate_account_id, delegate_account_deposit)?;
-
-        Ok((updated_account_reward, delegate_account_deposit))
+        delegate_stake_reward
     }
 }

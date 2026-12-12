@@ -1,14 +1,13 @@
 use super::mock::*;
 use crate::tests::test_utils::{
-    insert_overwatch_node_v2, insert_subnet, manual_insert_validator, set_overwatch_node_stake,
+    insert_overwatch_node, insert_subnet, manual_insert_validator, set_overwatch_node_stake,
     submit_weight, test_percent,
 };
 use crate::{
     ActiveOverwatchEpochLengthMultiplier, CurrentOverwatchEpoch, LastFinalizedOverwatchEpoch,
-    LatestEffectiveOverwatchSignal, OverwatchEpochLengthMultiplier,
-    OverwatchEpochSettlementSnapshots, OverwatchEpochStartBlock, OverwatchNodeStakeBalance,
-    OverwatchNodeWeights, OverwatchStakeWeightFactor, OverwatchSubnetWeights,
-    PendingOverwatchSettlement, SubnetState,
+    LatestEffectiveOverwatchSignal, OverwatchEpochLengthMultiplier, OverwatchEpochSnapshots,
+    OverwatchEpochStartBlock, OverwatchNodeStakeBalance, OverwatchNodeWeights,
+    OverwatchStakeWeightFactor, OverwatchSubnetWeights, PendingOverwatchSettlement, SubnetState,
 };
 use frame_support::assert_ok;
 
@@ -47,15 +46,15 @@ fn configure_counterfactual_round() {
 fn seed_counterfactual_participants(include_maximum: bool) -> ParticipantIds {
     let maximum = include_maximum.then(|| {
         manual_insert_validator(1, 101, 201);
-        let node_id = insert_overwatch_node_v2(1);
+        let node_id = insert_overwatch_node(1, None);
         set_overwatch_node_stake(node_id, MAXIMUM_STAKE);
         node_id
     });
 
     manual_insert_validator(2, 102, 202);
     manual_insert_validator(3, 103, 203);
-    let first_survivor = insert_overwatch_node_v2(2);
-    let second_survivor = insert_overwatch_node_v2(3);
+    let first_survivor = insert_overwatch_node(2, None);
+    let second_survivor = insert_overwatch_node(3, None);
     set_overwatch_node_stake(first_survivor, FIRST_SURVIVOR_STAKE);
     set_overwatch_node_stake(second_survivor, SECOND_SURVIVOR_STAKE);
 
@@ -89,9 +88,7 @@ fn close_counterfactual_round(epoch: u32, expected_records: u32) {
         .expect("the counterfactual round must close successfully");
     assert_eq!(pending.epoch, epoch);
     assert_eq!(pending.reveal_records, expected_records);
-    assert!(OverwatchEpochSettlementSnapshots::<Test>::contains_key(
-        epoch
-    ));
+    assert!(OverwatchEpochSnapshots::<Test>::contains_key(epoch));
     assert_eq!(CurrentOverwatchEpoch::<Test>::get(), epoch + 1);
 }
 
@@ -124,6 +121,7 @@ fn run_finalized_removal_scenario(include_maximum: bool) -> FinalizedRemovalOutc
         configure_counterfactual_round();
         let epoch = CurrentOverwatchEpoch::<Test>::get();
         let participants = seed_counterfactual_participants(include_maximum);
+        super::test_utils::snapshot_overwatch_epoch();
         submit_counterfactual_weights(epoch, &participants);
         close_counterfactual_round(epoch, if include_maximum { 6 } else { 4 });
         Network::calculate_overwatch_rewards();
@@ -131,7 +129,7 @@ fn run_finalized_removal_scenario(include_maximum: bool) -> FinalizedRemovalOutc
         assert_eq!(LastFinalizedOverwatchEpoch::<Test>::get(), Some(epoch));
         let historical_before_removal = finalized_subnet_weights(epoch);
         if let Some(maximum) = participants.maximum {
-            assert_ok!(Network::perform_remove_overwatch_node(maximum));
+            assert_ok!(Network::perform_disqualify_overwatch_node(maximum));
             assert_eq!(
                 finalized_subnet_weights(epoch),
                 historical_before_removal,
@@ -151,15 +149,16 @@ fn run_pending_removal_scenario(include_maximum: bool) -> PendingRemovalOutcome 
         configure_counterfactual_round();
         let epoch = CurrentOverwatchEpoch::<Test>::get();
         let participants = seed_counterfactual_participants(include_maximum);
+        super::test_utils::snapshot_overwatch_epoch();
         submit_counterfactual_weights(epoch, &participants);
         close_counterfactual_round(epoch, if include_maximum { 6 } else { 4 });
 
         if let Some(maximum) = participants.maximum {
-            assert_ok!(Network::perform_remove_overwatch_node(maximum));
+            assert_ok!(Network::perform_disqualify_overwatch_node(maximum));
             let pending = PendingOverwatchSettlement::<Test>::get().unwrap();
             assert_eq!(pending.reveal_records, 4);
             assert_eq!(
-                OverwatchEpochSettlementSnapshots::<Test>::get(epoch)
+                OverwatchEpochSnapshots::<Test>::get(epoch)
                     .unwrap()
                     .nodes
                     .len(),

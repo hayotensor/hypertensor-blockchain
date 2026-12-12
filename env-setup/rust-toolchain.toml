@@ -1,14 +1,5 @@
 [toolchain]
-channel = "stable"
-components = [
-	"cargo",
-	"clippy",
-	"rust-analyzer",
-	"rust-src",
-	"rust-std",
-	"rustc",
-	"rustc-dev",
-	"rustfmt",
-]
-targets = ["wasm32-unknown-unknown"]
+channel = "1.93.0"
 profile = "minimal"
+components = ["rustfmt", "rust-src"]
+targets = ["wasm32v1-none"]
