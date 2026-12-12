@@ -19,7 +19,32 @@ impl<T: Config> Pallet<T> {
     pub fn get_subnet_info(subnet_id: u32) -> Option<SubnetInfo<T>> {
         let subnet_data = SubnetsData::<T>::try_get(subnet_id).ok()?;
         let current_subnet_epoch = Self::get_current_subnet_epoch_as_u32(subnet_id);
-        let reputation_factors = SubnetReputationFactorsConfig::<T>::get(subnet_id);
+        let reputation_factors = if subnet_data.consensus_mechanism == ConsensusMechanism::Matrix {
+            let factors = SubnetMatrixServiceReputationFactors::<T>::get(subnet_id);
+            SubnetReputationFactors {
+                absent_decrease: factors.absent_decrease,
+                included_increase: 0,
+                below_min_weight_decrease: factors.below_min_weight_decrease,
+                ..SubnetReputationFactors::default()
+            }
+        } else {
+            SubnetReputationFactorsConfig::<T>::get(subnet_id)
+        };
+
+        let (node_count_decay, stake_weight_power) = match subnet_data.consensus_mechanism {
+            ConsensusMechanism::Attestation => (
+                ConsensusValidatorNodeCountDecay::<T>::get(subnet_id),
+                ConsensusValidatorStakeWeightPower::<T>::get(subnet_id),
+            ),
+            ConsensusMechanism::Matrix => Self::matrix_voting_parameters(subnet_id)
+                .map(|voting| {
+                    (
+                        voting.validator_node_count_decay,
+                        voting.validator_stake_weight_power,
+                    )
+                })
+                .unwrap_or_default(),
+        };
 
         Some(SubnetInfo {
             id: subnet_data.id,
@@ -36,7 +61,9 @@ impl<T: Config> Pallet<T> {
             min_stake: SubnetMinStakeBalance::<T>::get(subnet_id),
             max_stake: SubnetMaxStakeBalance::<T>::get(subnet_id),
             queue_immunity_epochs: QueueImmunityEpochs::<T>::get(subnet_id),
-
+            matrix_node_immunity_epochs: (subnet_data.consensus_mechanism
+                == ConsensusMechanism::Matrix)
+                .then(|| SubnetMatrixNodeImmunityEpochs::<T>::get(subnet_id)),
             target_node_registrations_per_epoch: TargetNodeRegistrationsPerEpoch::<T>::get(
                 subnet_id,
             ),
@@ -48,23 +75,20 @@ impl<T: Config> Pallet<T> {
             pending_subnet_node_queue_epochs: PendingSubnetNodeQueueEpochs::<T>::get(subnet_id)
                 .filter(|pending| pending.effective_subnet_epoch > current_subnet_epoch),
 
-            probation_rounds: ProbationRounds::<T>::get(subnet_id),
-
+            probation_rounds: if subnet_data.consensus_mechanism == ConsensusMechanism::Matrix {
+                0
+            } else {
+                ProbationRounds::<T>::get(subnet_id)
+            },
             delegate_stake_percentage: SubnetDelegateStakeRewardsPercentage::<T>::get(subnet_id),
 
             last_delegate_stake_rewards_update: LastSubnetDelegateStakeRewardsUpdate::<T>::get(
                 subnet_id,
             ),
-            consensus_validator_node_count_decay: ConsensusValidatorNodeCountDecay::<T>::get(
-                subnet_id,
-            ),
-
+            consensus_validator_node_count_decay: node_count_decay,
             last_consensus_validator_node_count_decay_update:
                 LastConsensusValidatorNodeCountDecayUpdate::<T>::get(subnet_id),
-            consensus_validator_stake_weight_power: ConsensusValidatorStakeWeightPower::<T>::get(
-                subnet_id,
-            ),
-
+            consensus_validator_stake_weight_power: stake_weight_power,
             last_consensus_validator_stake_weight_power_update:
                 LastConsensusValidatorStakeWeightPowerUpdate::<T>::get(subnet_id),
             node_burn_rate_alpha: NodeBurnRateAlpha::<T>::get(subnet_id),

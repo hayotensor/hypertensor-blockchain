@@ -19,6 +19,60 @@
 use super::*;
 
 impl<T: Config> Pallet<T> {
+    pub(crate) fn do_owner_set_matrix_voting_parameters(
+        owner: T::AccountId,
+        subnet_id: u32,
+        parameters: MatrixVotingParameters,
+    ) -> DispatchResult {
+        ensure!(
+            Self::is_subnet_owner(&owner, subnet_id).unwrap_or(false),
+            Error::<T>::NotSubnetOwner
+        );
+        ensure!(
+            Self::is_matrix_subnet(subnet_id),
+            Error::<T>::InvalidConsensusMechanism
+        );
+        ensure!(parameters.is_valid(), Error::<T>::InvalidPercent);
+        ensure!(
+            MatrixVotingLimits::<T>::get().contains(&parameters),
+            Error::<T>::MatrixVotingParametersOutOfBounds
+        );
+        SubnetMatrixVotingParameters::<T>::insert(subnet_id, parameters);
+        Self::deposit_event(Event::MatrixVotingParametersUpdated {
+            subnet_id,
+            owner,
+            parameters,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn do_owner_set_matrix_reputation(
+        owner: T::AccountId,
+        subnet_id: u32,
+        reputation: MatrixReputation,
+    ) -> DispatchResult {
+        ensure!(
+            Self::is_subnet_owner(&owner, subnet_id).unwrap_or(false),
+            Error::<T>::NotSubnetOwner
+        );
+        ensure!(
+            Self::is_matrix_subnet(subnet_id),
+            Error::<T>::InvalidConsensusMechanism
+        );
+        ensure!(reputation.is_valid(), Error::<T>::InvalidPercent);
+        ensure!(
+            MatrixReputationLimits::<T>::get().contains(&reputation),
+            Error::<T>::MatrixReputationOutOfBounds
+        );
+        SubnetMatrixReputation::<T>::insert(subnet_id, reputation);
+        Self::deposit_event(Event::MatrixReputationUpdated {
+            subnet_id,
+            owner,
+            reputation,
+        });
+        Ok(())
+    }
+
     fn next_owner_parameter_effective_subnet_epoch(current_subnet_epoch: u32) -> u32 {
         current_subnet_epoch.saturating_add(OWNER_PARAMETER_ACTIVATION_DELAY_EPOCHS)
     }
@@ -411,6 +465,10 @@ impl<T: Config> Pallet<T> {
         );
 
         ensure!(
+            Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation),
+            Error::<T>::InvalidConsensusMechanism
+        );
+        ensure!(
             value >= MinProbationRounds::<T>::get() && value <= MaxProbationRounds::<T>::get(),
             Error::<T>::InvalidProbationRounds
         );
@@ -637,13 +695,20 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidDelegateStakePercentage
         );
 
-        LastSubnetDelegateStakeRewardsUpdate::<T>::insert(subnet_id, block);
         SubnetDelegateStakeRewardsPercentage::<T>::insert(subnet_id, value);
-
-        Self::deposit_event(Event::SubnetDelegateStakeRewardsPercentageUpdated {
-            subnet_id: subnet_id,
-            owner: coldkey,
-            value: value,
+        LastSubnetDelegateStakeRewardsUpdate::<T>::insert(subnet_id, block);
+        Self::deposit_event(if Self::is_matrix_subnet(subnet_id) {
+            Event::MatrixDelegateStakeRewardsPercentageUpdated {
+                subnet_id,
+                owner: coldkey,
+                value,
+            }
+        } else {
+            Event::SubnetDelegateStakeRewardsPercentageUpdated {
+                subnet_id,
+                owner: coldkey,
+                value,
+            }
         });
 
         Ok(())
@@ -970,6 +1035,10 @@ impl<T: Config> Pallet<T> {
             Self::is_subnet_owner(&coldkey, subnet_id).unwrap_or(false),
             Error::<T>::NotSubnetOwner
         );
+        ensure!(
+            Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation),
+            Error::<T>::InvalidConsensusMechanism
+        );
 
         ensure!(
             value <= Self::percentage_factor_as_u128(),
@@ -1008,6 +1077,10 @@ impl<T: Config> Pallet<T> {
         ensure!(
             Self::is_subnet_owner(&coldkey, subnet_id).unwrap_or(false),
             Error::<T>::NotSubnetOwner
+        );
+        ensure!(
+            Self::subnet_uses_consensus(subnet_id, ConsensusMechanism::Attestation),
+            Error::<T>::InvalidConsensusMechanism
         );
 
         ensure!(
@@ -1063,11 +1136,18 @@ impl<T: Config> Pallet<T> {
         );
 
         MinSubnetNodeReputation::<T>::insert(subnet_id, value);
-
-        Self::deposit_event(Event::MinSubnetNodeReputationUpdated {
-            subnet_id: subnet_id,
-            owner: coldkey,
-            value,
+        Self::deposit_event(if Self::is_matrix_subnet(subnet_id) {
+            Event::MatrixMinSubnetNodeReputationUpdated {
+                subnet_id,
+                owner: coldkey,
+                value,
+            }
+        } else {
+            Event::MinSubnetNodeReputationUpdated {
+                subnet_id,
+                owner: coldkey,
+                value,
+            }
         });
 
         Ok(())
@@ -1091,14 +1171,19 @@ impl<T: Config> Pallet<T> {
         );
 
         SubnetNodeMinWeightDecreaseReputationThreshold::<T>::insert(subnet_id, value);
-
-        Self::deposit_event(
-            Event::SubnetNodeMinWeightDecreaseReputationThresholdUpdated {
-                subnet_id: subnet_id,
+        Self::deposit_event(if Self::is_matrix_subnet(subnet_id) {
+            Event::MatrixMinWeightReputationThresholdUpdated {
+                subnet_id,
                 owner: coldkey,
                 value,
-            },
-        );
+            }
+        } else {
+            Event::SubnetNodeMinWeightDecreaseReputationThresholdUpdated {
+                subnet_id,
+                owner: coldkey,
+                value,
+            }
+        });
 
         Ok(())
     }
@@ -1116,6 +1201,22 @@ impl<T: Config> Pallet<T> {
         );
 
         ensure!(updates.has_update(), Error::<T>::InvalidValues);
+
+        let mechanism = SubnetsData::<T>::get(subnet_id).map(|subnet| subnet.consensus_mechanism);
+
+        // Matrix uses accuracy-based gains. Inclusion gains and Attestation participation
+        // penalties have no Matrix meaning, so reject even a mixed update atomically.
+        if updates.included_increase.is_some()
+            || updates.non_attestor_decrease.is_some()
+            || updates.non_consensus_attestor_decrease.is_some()
+            || updates.validator_absent_decrease.is_some()
+            || updates.validator_non_consensus_decrease.is_some()
+        {
+            ensure!(
+                mechanism == Some(ConsensusMechanism::Attestation),
+                Error::<T>::InvalidConsensusMechanism
+            );
+        }
 
         Self::validate_reputation_factor_update(
             updates.absent_decrease,
@@ -1145,6 +1246,23 @@ impl<T: Config> Pallet<T> {
             updates.validator_non_consensus_decrease,
             Error::<T>::InvalidValidatorNonConsensusSubnetNodeReputationFactor,
         )?;
+
+        if mechanism == Some(ConsensusMechanism::Matrix) {
+            let mut factors = SubnetMatrixServiceReputationFactors::<T>::get(subnet_id);
+            if let Some(value) = updates.absent_decrease {
+                factors.absent_decrease = value;
+            }
+            if let Some(value) = updates.below_min_weight_decrease {
+                factors.below_min_weight_decrease = value;
+            }
+            SubnetMatrixServiceReputationFactors::<T>::insert(subnet_id, factors);
+            Self::deposit_event(Event::MatrixServiceReputationFactorsUpdated {
+                subnet_id,
+                owner: coldkey,
+                factors,
+            });
+            return Ok(());
+        }
 
         let mut next_factors = SubnetReputationFactorsConfig::<T>::get(subnet_id);
 

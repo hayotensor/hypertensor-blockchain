@@ -1,0 +1,41 @@
+{
+  "final_source_sha256": {
+    "Cargo.lock": "70aeb2b657bc64ffe98b137ac06d829dcdd09b74044dccfbb0fe21d433a65645",
+    "pallets/network/src/lib.rs": "8014fc8821a461847de287354d1f4f0f1151e67a64b3b1a04f53fc2faef560ee",
+    "pallets/network/src/matrix_weights.rs": "8b91937e33a1e4db650bdc1126632803af3bc4d00a6e487fa0e90f5bbc57aa88",
+    "pallets/network/src/weights.rs": "08a09f9c598027d15a810214139a9fa6a40647c6f9bcc2dcef6fff7f5575f0db",
+    "pallets/network/src/consensus/matrix/mod.rs": "73fb0d764a624ea989c1f7089c4f5e71ee1cfa72ec8dfa6aaccf38b88ff79452",
+    "pallets/network/src/consensus/matrix/slot.rs": "d60861085edce6e465b845f8f766f281da6f080de4e10b6775b86722b3aa680b",
+    "pallets/network/src/benchmarking.rs": "48395809bf1eb7478584de4fae470bab97d9d3d0a99ed027b4d0da513b48f523",
+    "pallets/network/src/benchmarking/matrix.rs": "73df92a20f576ae1aac880cee873e2433b4b82dc220e8e7e336194b5e041b01a",
+    "pallets/network/src/tests/mock.rs": "c8e663574507b27d7883e47acbe4015a4492779f1ed99fc574f786db5eac044f",
+    "pallets/collective/src/tests.rs": "be8613520cbb1d0325b639cf41451017d898be7d27010fc2c640d322d54a873e",
+    "runtime/src/configs/common.rs": "803b3230dca9403dbf12a20726f036037c2ebeed7c2dae03f32338183c7d74ce",
+    "runtime/src/tests/matrix_capacity.rs": "82b3866516202fcbe7903f2b8ef059950d27b6126db78a022f9609ce84ad2fae",
+    ".maintain/benchmark-matrix-submissions.py": "6d84769132f60e81f4d19eb59b6f53df6c585074d197a1156039a2254883fbd9",
+    ".maintain/install-matrix-submission-weights.py": "ced83ef09a55b1f2f08a0eaf29c26d0d8dd304bf67363ed0133f664d3c47a967",
+    ".maintain/analyze-twelve-subnet-capacity.py": "2b67fd061028ad5efe8ec7762ac90c276ff9b6313c8f08f500d1e678b2361d6e"
+  },
+  "final_wasm_sha256": "cc9910120abde19a242a962b27017eadf1f61ba8cb4e9458207f50991c78e866",
+  "final_wasm_path": "target/debug/wbuild/hypertensor-runtime/hypertensor_runtime.compact.compressed.wasm",
+  "unchanged_other_extrinsic_weights": [
+    "transfer",
+    "node_stake",
+    "subnet_delegate_stake",
+    "validator_delegate_stake",
+    "attestation_proposal",
+    "attest",
+    "attest_4k"
+  ],
+  "tests": {
+    "pallet": 1411,
+    "runtime_unit": 88,
+    "runtime_integration": 1,
+    "collective": 36,
+    "capacity_report": 1
+  },
+  "timing_samples": 800,
+  "storage_samples": 16,
+  "independently_validated_periodic_plans": 18,
+  "live_network_load_test": false
+}

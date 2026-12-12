@@ -23,6 +23,7 @@
 use super::*;
 
 mod capacity;
+mod matrix;
 mod pending_operations;
 mod promotions;
 
@@ -32,7 +33,7 @@ use crate::Pallet as Network;
 use crate::*;
 use frame_benchmarking::v2::*;
 use frame_support::{
-    assert_noop, assert_ok,
+    assert_err, assert_noop, assert_ok,
     pallet_prelude::{DispatchError, Zero},
     traits::{EnsureOrigin, Get, OnInitialize, UnfilteredDispatchable},
     weights::{Weight, WeightMeter},
@@ -285,7 +286,7 @@ fn benchmark_peer_info<T: Config>(
     subnet_node_index: u32,
     offset: Option<u32>,
 ) -> PeerInfo<T> {
-    let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
     let max_subnets = MaxSubnets::<T>::get();
     let peer_id = match offset {
         Some(1) => {
@@ -485,7 +486,7 @@ fn build_activated_subnet<T: Config>(
     let min_nodes = MinSubnetNodes::<T>::get();
     let subnets = subnet_id_key_offset::<T>(next_subnet_id::<T>());
     let max_subnets = MaxSubnets::<T>::get();
-    let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
     if end == 0 {
         end = min_nodes;
@@ -683,7 +684,7 @@ fn build_registered_subnet<T: Config>(
     let min_nodes = MinSubnetNodes::<T>::get();
     let subnets = subnet_id_key_offset::<T>(next_subnet_id::<T>());
     let max_subnets = MaxSubnets::<T>::get();
-    let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
     if end == 0 {
         end = min_nodes;
@@ -824,7 +825,7 @@ fn build_queued_subnet_nodes<T: Config>(
 
     let min_nodes = MinSubnetNodes::<T>::get();
     let max_subnets = MaxSubnets::<T>::get();
-    let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
     if end == 0 {
         end = min_nodes;
@@ -929,6 +930,7 @@ pub fn default_registration_subnet_data<T: Config>(
 ) -> RegistrationSubnetData<T> {
     let seed_bytes: &[u8] = &name;
     let add_subnet_data = RegistrationSubnetData::<T> {
+        consensus_mechanism: ConsensusMechanism::Attestation,
         name: name.clone(),
         repo: blake2_128(seed_bytes).to_vec(), // must be unique
         description: Vec::new(),
@@ -1589,6 +1591,18 @@ fn removed_subnet_cleanup_fixture<T: Config>(stage: RemovedSubnetCleanupStage) -
         AttestorWeights => crate::SubnetConsensusAttestorWeights::<T>::hashed_key_for(7, 1),
         SettlementStatus => crate::ConsensusRoundSettlementStatus::<T>::hashed_key_for(7, 1),
         Elections => crate::SubnetElectedValidator::<T>::hashed_key_for(7, 1),
+        SubnetMatrixNodeImmunityEpochs => {
+            crate::SubnetMatrixNodeImmunityEpochs::<T>::hashed_key_for(7)
+        }
+        SubnetMatrixReputation => crate::SubnetMatrixReputation::<T>::hashed_key_for(7),
+        SubnetMatrixVotingParameters => crate::SubnetMatrixVotingParameters::<T>::hashed_key_for(7),
+        SubnetMatrixServiceReputationFactors => {
+            crate::SubnetMatrixServiceReputationFactors::<T>::hashed_key_for(7)
+        }
+        MatrixCommitments => crate::MatrixCommitments::<T>::hashed_key_for((7, 1, 1)),
+        MatrixRows => crate::MatrixRows::<T>::hashed_key_for((7, 1, 1)),
+        MatrixResults => crate::MatrixResults::<T>::hashed_key_for(7, 1),
+        MatrixRounds => crate::MatrixRounds::<T>::hashed_key_for(7, 1),
     };
     let nodes = T::MaxSubnetNodesUpperBound::get() as usize;
     let queued = T::MaxRegisteredNodesUpperBound::get() as usize;
@@ -1606,10 +1620,9 @@ fn removed_subnet_cleanup_fixture<T: Config>(stage: RemovedSubnetCleanupStage) -
         SubnetNodeQueue => queued * 32 + 5,
         NodeMetadata => 3 * (128 + vector + 12) + 2 * (vector + 6),
         Attestations | ProposalArgs => T::ValidatorArgsLimit::get() as usize + 5,
-        Submissions | AttestorWeights | Elections => {
+        MatrixRows | MatrixResults | MatrixRounds | Submissions | AttestorWeights | Elections => {
             128 * nodes + 1024 + T::ValidatorArgsLimit::get() as usize + 5
         }
-        // The largest remaining fixed-size value is the two-generation reputation policy.
         _ => 512,
     };
     sp_io::storage::set(&key, &vec![0xff; size]);
@@ -2075,7 +2088,7 @@ fn seed_validator_owned_nodes<T: Config>(
 /// ownership bound, even though the global subnet capacity prevents all those maxima coexisting.
 /// The shared-identity variant additionally exercises node-count decay for the full candidate set.
 fn prepare_election_weight_fixture<T: Config>(x: u32, shared_identities: bool) -> (u32, u32) {
-    MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+    MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
     build_activated_subnet::<T>(
         DEFAULT_SUBNET_NAME.into(),
         0,
@@ -2177,7 +2190,7 @@ fn verify_election_weight_fixture<T: Config>(subnet_id: u32, epoch: u32, x: u32)
         .expect("election persists its complete weight snapshot");
     assert_eq!(
         round.policy,
-        Network::<T>::consensus_policy_snapshot(subnet_id)
+        Network::<T>::attestation_policy_snapshot(subnet_id)
     );
     assert_eq!(snapshot.weights.len() as u32, x);
     assert!(snapshot
@@ -2202,7 +2215,7 @@ fn seed_admitted_remove_subnet_node_state<T: Config>(
     assert!((3..=T::MaxSubnetNodesUpperBound::get()).contains(&e));
 
     NewRegistrationCostMultiplier::<T>::set(1_000_000_000_000_000_000);
-    MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+    MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
 
     let path: Vec<u8> = b"subnet-name-0".to_vec();
     build_activated_subnet::<T>(
@@ -2620,7 +2633,7 @@ pub fn run_subnet_consensus_step<T: Config>(
     remove_queue_node_id: Option<u32>,
 ) {
     let max_subnets = MaxSubnets::<T>::get();
-    let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
     let block_number = Network::<T>::get_current_block_as_u32();
     let epoch = Network::<T>::get_current_epoch_as_u32();
@@ -2788,10 +2801,10 @@ fn prepare_accepted_queue_mutations<T: Config>(
 ) -> (u32, u32, u32, ConsensusSubmissionData<T>) {
     assert!((1..=T::MaxRegisteredNodesUpperBound::get()).contains(&q));
     NewRegistrationCostMultiplier::<T>::set(1_000_000_000_000_000_000);
-    MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+    MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
     // A full admitted set prevents the operational queue from consuming these registrations while
     // they age through the proposal-removal immunity period. Registered capacity is independent,
-    // so the reachable total is `MaxSubnetNodes + q` (at most 576).
+    // so the reachable total is `MaxAttestationSubnetNodes + q` (at most 576).
     let admitted_nodes = T::MaxSubnetNodesUpperBound::get();
     build_activated_subnet::<T>(
         DEFAULT_SUBNET_NAME.into(),
@@ -2852,7 +2865,7 @@ fn prepare_accepted_queue_mutations<T: Config>(
     );
 
     let consensus_submission_data = ConsensusSubmissionData::<T> {
-        policy: ConsensusPolicySnapshot::default(),
+        policy: AttestationPolicySnapshot::default(),
         validator_subnet_node_id: 0,
         validator_node_stake_balance: 0,
         validator_epoch_progress: 0,
@@ -2890,7 +2903,7 @@ fn prepare_alternate_emission_step<T: Config>(
     assert!((3..=max_h).contains(&h));
 
     NewRegistrationCostMultiplier::<T>::set(1_000_000_000_000_000_000);
-    MaxSubnetNodes::<T>::set(max_h);
+    MaxAttestationSubnetNodes::<T>::set(max_h);
     build_activated_subnet::<T>(
         DEFAULT_SUBNET_NAME.into(),
         0,
@@ -2931,7 +2944,7 @@ fn prepare_alternate_emission_step<T: Config>(
     let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, validator_subnet_node_id)
         .expect("benchmark proposer has a validator identity");
 
-    let mut policy = Network::<T>::consensus_policy_snapshot(subnet_id);
+    let mut policy = Network::<T>::attestation_policy_snapshot(subnet_id);
     policy.min_attestation_percentage = percentage;
     policy.super_majority_attestation_ratio = percentage;
     policy.validator_identity_attestation_percentage = percentage;
@@ -2976,7 +2989,7 @@ fn prepare_alternate_emission_step<T: Config>(
         },
     );
 
-    let snapshot = Network::<T>::snapshot_consensus_attestor_weights(
+    let snapshot = Network::<T>::snapshot_consensus_voting_weights(
         subnet_id,
         &policy,
         &eligible_validator_identity_ids,
@@ -3459,6 +3472,533 @@ fn node_metadata_update_fixture<T: Config>(queued: bool, create: bool) -> (u32, 
 mod benchmarks {
     use super::*;
 
+    /// Complete Matrix hook, including mechanism selection and empty maintenance.
+    /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+    #[benchmark(extra)]
+    fn matrix_slot_dense(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::advance::<T>(&f);
+        let block = frame_system::Pallet::<T>::block_number();
+        let charged;
+        #[block]
+        {
+            charged = Network::<T>::on_initialize(block);
+        }
+        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
+        matrix::verify::<T>(&f, false);
+    }
+
+    /// Complete Matrix hook, including mechanism selection and empty maintenance.
+    /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+    #[benchmark(extra)]
+    fn matrix_slot_close_scores(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::close_scores::<T>(&f);
+        matrix::advance::<T>(&f);
+        let block = frame_system::Pallet::<T>::block_number();
+        let charged;
+        #[block]
+        {
+            charged = Network::<T>::on_initialize(block);
+        }
+        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
+        matrix::verify::<T>(&f, false);
+    }
+
+    /// Complete Matrix hook, including mechanism selection and empty maintenance.
+    /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+    #[benchmark(extra)]
+    fn matrix_slot_failed_credits(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::close_scores::<T>(&f);
+        TotalStake::<T>::put(u128::MAX);
+        matrix::advance::<T>(&f);
+        let block = frame_system::Pallet::<T>::block_number();
+        let charged;
+        #[block]
+        {
+            charged = Network::<T>::on_initialize(block);
+        }
+        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
+        matrix::verify::<T>(&f, true);
+    }
+
+    /// Complete Matrix hook, including mechanism selection and empty maintenance.
+    /// Equivalent component pairs keep fixed-size probes out of a quadratic time fit.
+    #[benchmark(extra)]
+    fn matrix_slot_reputation_cap(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::reputation_cap::<T>(&f);
+        matrix::advance::<T>(&f);
+        let block = frame_system::Pallet::<T>::block_number();
+        let charged;
+        #[block]
+        {
+            charged = Network::<T>::on_initialize(block);
+        }
+        assert!(charged.all_lte(T::MaximumHooksWeight::get()));
+        matrix::verify::<T>(&f, false);
+    }
+
+    /// Inspect Matrix policy reads independently of roster and voting-weight snapshots.
+    #[benchmark(extra)]
+    fn snapshot_matrix_policy() {
+        let f = matrix::fixture::<T>(4, false);
+        let expected = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap().policy;
+        let policy;
+        #[block]
+        {
+            policy = Network::<T>::matrix_policy_snapshot(f.subnet);
+        }
+        assert_eq!(policy, expected);
+    }
+
+    /// Inspect Attestation policy reads separately from Matrix policy construction.
+    #[benchmark(extra)]
+    fn snapshot_attestation_policy() {
+        let subnet = capacity::promotion_elected_fixture::<T>(4, false);
+        let epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet);
+        Network::<T>::elect_validator(subnet, epoch);
+        let expected = SubnetElectedValidator::<T>::get(subnet, epoch)
+            .unwrap()
+            .policy;
+        let policy;
+        #[block]
+        {
+            policy = Network::<T>::attestation_policy_snapshot(subnet);
+        }
+        assert_eq!(policy, expected);
+    }
+
+    /// Fixed worst-case submission weights cover the runtime Matrix ceiling,
+    /// independently of Attestation weights and settlement benchmarks.
+    #[benchmark]
+    fn commit_matrix_scores() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        MatrixCommitments::<T>::remove((f.subnet, f.epoch, 1));
+        let commitment = T::Hashing::hash(&[27; 32]);
+        #[extrinsic_call]
+        _(RawOrigin::Signed(hotkey), f.subnet, f.epoch, 1, commitment);
+        assert_eq!(
+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+            Some(commitment)
+        );
+    }
+
+    #[benchmark(extra)]
+    fn commit_matrix_scores_override() {
+        let (f, hotkey) = matrix::submission::<T>(true);
+        MatrixCommitments::<T>::remove((f.subnet, f.epoch, 1));
+        let commitment = T::Hashing::hash(&[27; 32]);
+        #[extrinsic_call]
+        commit_matrix_scores(RawOrigin::Signed(hotkey), f.subnet, f.epoch, 1, commitment);
+        assert_eq!(
+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+            Some(commitment)
+        );
+    }
+
+    #[benchmark(extra)]
+    fn commit_matrix_scores_repeated() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let expected = MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)).unwrap();
+        #[block]
+        {
+            assert_err!(
+                Network::<T>::commit_matrix_scores(
+                    RawOrigin::Signed(hotkey).into(),
+                    f.subnet,
+                    f.epoch,
+                    1,
+                    T::Hash::default(),
+                ),
+                Error::<T>::AlreadyCommitted
+            );
+        }
+        assert_eq!(
+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+            Some(expected)
+        );
+    }
+
+    #[benchmark]
+    fn reveal_matrix_scores() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let scores = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        let expected = scores.clone();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(hotkey),
+            f.subnet,
+            f.epoch,
+            1,
+            scores,
+            [27; 32],
+        );
+        assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+    }
+
+    #[benchmark(extra)]
+    fn reveal_matrix_scores_override() {
+        let (f, hotkey) = matrix::submission::<T>(true);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let scores = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        let expected = scores.clone();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[extrinsic_call]
+        reveal_matrix_scores(
+            RawOrigin::Signed(hotkey),
+            f.subnet,
+            f.epoch,
+            1,
+            scores,
+            [27; 32],
+        );
+        assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+    }
+
+    #[benchmark(extra)]
+    fn reveal_matrix_scores_repeated() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let scores = MatrixRows::<T>::get((f.subnet, f.epoch, 1)).unwrap();
+        let expected = scores.clone();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[block]
+        {
+            assert_err!(
+                Network::<T>::reveal_matrix_scores(
+                    RawOrigin::Signed(hotkey).into(),
+                    f.subnet,
+                    f.epoch,
+                    1,
+                    scores,
+                    [27; 32],
+                ),
+                Error::<T>::AlreadyRevealed
+            );
+        }
+        assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+    }
+
+    /// A mismatched commitment rejects only after validating and hashing the
+    /// entire roster and dense row. It must not be cheaper to charge than success.
+    #[benchmark(extra)]
+    fn reveal_matrix_scores_mismatch() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let scores = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[block]
+        {
+            assert_err!(
+                Network::<T>::reveal_matrix_scores(
+                    RawOrigin::Signed(hotkey).into(),
+                    f.subnet,
+                    f.epoch,
+                    1,
+                    scores,
+                    [28; 32],
+                ),
+                Error::<T>::RevealMismatch
+            );
+        }
+        assert!(!MatrixRows::<T>::contains_key((f.subnet, f.epoch, 1)));
+    }
+
+    /// Maximum decodable row: sorted valid peers followed by one missing target.
+    /// This traverses all entries before rejecting, including the 128th entry.
+    #[benchmark(extra)]
+    fn reveal_matrix_scores_invalid() {
+        let (f, hotkey) = matrix::submission::<T>(false);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let mut scores = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        scores
+            .try_push(SubnetNodeConsensusData {
+                subnet_node_id: f.nodes + 1,
+                score: u128::MAX,
+            })
+            .unwrap();
+        assert_eq!(
+            scores.len(),
+            T::MaxMatrixSubnetNodesUpperBound::get() as usize
+        );
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[block]
+        {
+            assert_err!(
+                Network::<T>::reveal_matrix_scores(
+                    RawOrigin::Signed(hotkey).into(),
+                    f.subnet,
+                    f.epoch,
+                    1,
+                    scores,
+                    [27; 32],
+                ),
+                Error::<T>::InvalidMatrixScores
+            );
+        }
+        assert!(!MatrixRows::<T>::contains_key((f.subnet, f.epoch, 1)));
+    }
+
+    /// Research capacity only: no generated production weights are installed by these probes.
+    #[benchmark(extra)]
+    fn capacity_matrix_open(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, false);
+        MatrixRounds::<T>::remove(f.subnet, f.epoch);
+        #[block]
+        {
+            Network::<T>::open_matrix_round(f.subnet, f.epoch);
+        }
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        assert_eq!(round.nodes.len(), n as usize);
+        assert_eq!(round.roster_hash, T::Hashing::hash_of(&round.nodes));
+    }
+
+    #[benchmark(extra)]
+    fn capacity_matrix_commit(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, false);
+        let hotkey = Network::<T>::get_subnet_node_associated_hotkey(f.subnet, 1).unwrap();
+        let commitment = T::Hashing::hash(&[27; 32]);
+        #[block]
+        {
+            assert_ok!(Network::<T>::commit_matrix_scores(
+                RawOrigin::Signed(hotkey).into(),
+                f.subnet,
+                f.epoch,
+                1,
+                commitment
+            ));
+        }
+        assert_eq!(
+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+            Some(commitment)
+        );
+    }
+
+    #[benchmark(extra)]
+    fn capacity_matrix_reveal(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let expected = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        let scores = matrix::raw_scores::<T>(n, 1);
+        let hotkey = Network::<T>::get_subnet_node_associated_hotkey(f.subnet, 1).unwrap();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[block]
+        {
+            assert_ok!(Network::<T>::reveal_matrix_scores(
+                RawOrigin::Signed(hotkey).into(),
+                f.subnet,
+                f.epoch,
+                1,
+                scores,
+                [27; 32]
+            ));
+        }
+        assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+    }
+
+    #[benchmark(extra)]
+    fn capacity_matrix_commit_loaded(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, false);
+        matrix::max_submission_state::<T>(&f);
+        let hotkey = Network::<T>::get_subnet_node_associated_hotkey(f.subnet, 1).unwrap();
+        let commitment = T::Hashing::hash(&[27; 32]);
+        #[block]
+        {
+            assert_ok!(Network::<T>::commit_matrix_scores(
+                RawOrigin::Signed(hotkey).into(),
+                f.subnet,
+                f.epoch,
+                1,
+                commitment
+            ));
+        }
+        assert_eq!(
+            MatrixCommitments::<T>::get((f.subnet, f.epoch, 1)),
+            Some(commitment)
+        );
+    }
+
+    #[benchmark(extra)]
+    fn capacity_matrix_reveal_loaded(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::max_submission_state::<T>(&f);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        let expected = MatrixRows::<T>::take((f.subnet, f.epoch, 1)).unwrap();
+        let scores = matrix::raw_scores::<T>(n, 1);
+        let hotkey = Network::<T>::get_subnet_node_associated_hotkey(f.subnet, 1).unwrap();
+        frame_system::Pallet::<T>::set_block_number(round.reveal_block.into());
+        #[block]
+        {
+            assert_ok!(Network::<T>::reveal_matrix_scores(
+                RawOrigin::Signed(hotkey).into(),
+                f.subnet,
+                f.epoch,
+                1,
+                scores,
+                [27; 32]
+            ));
+        }
+        assert_eq!(MatrixRows::<T>::get((f.subnet, f.epoch, 1)), Some(expected));
+    }
+
+    /// Measure mandatory work directly: provisional admission constants are not a capacity model.
+    #[benchmark(extra)]
+    fn capacity_matrix_slot(n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::advance::<T>(&f);
+        #[block]
+        {
+            Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
+            Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
+        }
+        matrix::verify::<T>(&f, false);
+    }
+
+    #[benchmark(extra)]
+    fn capacity_matrix_reputation_cap(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::reputation_cap::<T>(&f);
+        matrix::advance::<T>(&f);
+        #[block]
+        {
+            Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
+            Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
+        }
+        matrix::verify::<T>(&f, false);
+        for id in 1..=f.nodes {
+            assert_eq!(
+                SubnetNodeReputation::<T>::get(f.subnet, id),
+                Some(72 * PERCENTAGE_FACTOR_U128 / 100)
+            );
+        }
+    }
+
+    #[benchmark(extra)]
+    fn capacity_matrix_failed_credits(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        matrix::advance::<T>(&f);
+        TotalStake::<T>::put(u128::MAX);
+        #[block]
+        {
+            Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
+            Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
+        }
+        matrix::verify::<T>(&f, true);
+    }
+
+    #[benchmark(extra)]
+    fn capacity_matrix_sparse_stake(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        // Dense reveals with just two positive-weight nodes still settle successfully.
+        for id in 3..=n {
+            MatrixRounds::<T>::mutate(f.subnet, f.epoch, |round| {
+                let round = round.as_mut().unwrap();
+                let old = round.stake.weights.insert(id, 0).unwrap();
+                round.stake.total_weight -= old;
+            });
+        }
+        matrix::advance::<T>(&f);
+        #[block]
+        {
+            Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
+            Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
+        }
+        assert_eq!(
+            MatrixResults::<T>::get(f.subnet, f.epoch).unwrap().outcome,
+            MatrixOutcome::Accepted
+        );
+        assert!(MatrixRounds::<T>::contains_key(f.subnet, f.epoch + 1));
+    }
+
+    /// Two targets per scorer exercise sparse rows with the same 128-node roster.
+    #[benchmark(extra)]
+    fn capacity_matrix_sparse_rows(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, true);
+        let round = MatrixRounds::<T>::get(f.subnet, f.epoch).unwrap();
+        for id in 1..=n {
+            let mut scores = matrix::raw_scores::<T>(n, id);
+            scores.retain(|score| {
+                score.subnet_node_id == id % n + 1 || score.subnet_node_id == (id + 1) % n + 1
+            });
+            assert_eq!(scores.len(), 2);
+            let commitment =
+                Network::<T>::matrix_commitment(f.subnet, f.epoch, id, &round, &scores, &[27; 32]);
+            MatrixCommitments::<T>::insert((f.subnet, f.epoch, id), commitment);
+            MatrixRows::<T>::insert((f.subnet, f.epoch, id), scores);
+        }
+        matrix::advance::<T>(&f);
+        #[block]
+        {
+            Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
+            Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
+        }
+        matrix::verify::<T>(&f, false);
+    }
+
+    #[benchmark(extra)]
+    fn capacity_matrix_no_scores(
+        n: Linear<6, { 2 * T::MaxMatrixSubnetNodesUpperBound::get() + 1 }>,
+    ) {
+        let n = n / 2;
+        let f = matrix::fixture::<T>(n, false);
+        let reputation_before = SubnetNodeReputation::<T>::get(f.subnet, 1);
+        matrix::advance::<T>(&f);
+        #[block]
+        {
+            Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
+            Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
+        }
+        assert_eq!(
+            MatrixResults::<T>::get(f.subnet, f.epoch).unwrap().outcome,
+            MatrixOutcome::NoScores
+        );
+        assert_eq!(
+            SubnetRewardCapacitor::<T>::get(f.subnet),
+            11_000 * PERCENTAGE_FACTOR_U128
+        );
+        assert_eq!(
+            SubnetNodeReputation::<T>::get(f.subnet, 1),
+            reputation_before
+        );
+        assert!(MatrixRounds::<T>::contains_key(f.subnet, f.epoch + 1));
+    }
+
     /// Two adjacent parameter values select the same case, so FRAME can analyze a fixed
     /// scenario without its single-value regression error. Never fit time across case IDs.
     #[benchmark(extra)]
@@ -3467,7 +4007,7 @@ mod benchmarks {
         frame_system::Pallet::<T>::reset_events();
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 fixture.round.epoch + 1,
                 fixture.round.subnet_id,
@@ -3560,7 +4100,7 @@ mod benchmarks {
         frame_system::Pallet::<T>::reset_events();
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 Network::<T>::get_current_subnet_epoch_as_u32(fixture.subnet_id),
                 fixture.subnet_id,
@@ -3601,7 +4141,7 @@ mod benchmarks {
         frame_system::Pallet::<T>::reset_events();
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 Network::<T>::get_current_subnet_epoch_as_u32(fixture.subnet_id),
                 fixture.subnet_id,
@@ -3926,7 +4466,7 @@ mod benchmarks {
 
         let funded_initializer = funded_initializer::<T>("funded_initializer", 0);
 
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         let subnets = subnet_id_key_offset::<T>(next_subnet_id::<T>());
         let mut register_subnet_data = default_registration_subnet_data::<T>(
             subnets,
@@ -3935,6 +4475,8 @@ mod benchmarks {
             0,
             T::MaxRegisteredNodesUpperBound::get(),
         );
+        // Matrix adds validation to the shared registration path; cover that branch.
+        register_subnet_data.consensus_mechanism = ConsensusMechanism::Matrix;
         register_subnet_data.name = vec![41; T::MaxVectorLength::get() as usize];
         register_subnet_data.repo = vec![42; T::MaxUrlLength::get() as usize];
         register_subnet_data.description = vec![43; T::MaxVectorLength::get() as usize];
@@ -3974,7 +4516,7 @@ mod benchmarks {
         // Whitelist *identity* cardinality is bounded, but each identity has an independent
         // registration allowance. Distribute the full Registered-state node ceiling across the
         // bounded identity set so the removal-failure branch sees its reachable maximum.
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         let admitted_nodes = T::MaxSubnetNodesUpperBound::get();
         // A subnet cannot have post-activation queued registrations while it is still in the
         // Registered state. The activation failure branch therefore removes only the initial
@@ -4026,7 +4568,7 @@ mod benchmarks {
 
     #[benchmark]
     fn activate_subnet_success() {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         let n = T::MaxSubnetNodesUpperBound::get();
         build_registered_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -4052,8 +4594,8 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_deactivate_subnet() {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         let max_registered_nodes = T::MaxRegisteredNodesUpperBound::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -4082,7 +4624,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4095,7 +4637,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_name() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4107,7 +4649,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4128,7 +4670,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_repo() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4140,7 +4682,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4161,7 +4703,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_description() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4173,7 +4715,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4192,7 +4734,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_misc() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4204,7 +4746,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4223,7 +4765,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_churn_limit() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4235,7 +4777,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4256,7 +4798,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_registration_queue_epochs() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4268,7 +4810,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4294,7 +4836,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_probation_rounds() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4306,7 +4848,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4330,7 +4872,7 @@ mod benchmarks {
         let cost = Network::<T>::get_current_registration_cost(block_number)
             .saturating_add(BENCHMARK_REGISTRATION_COST_BUFFER);
 
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
         let subnets = subnet_id_key_offset::<T>(next_subnet_id::<T>());
         let mut register_subnet_data = default_registration_subnet_data::<T>(
@@ -4341,7 +4883,7 @@ mod benchmarks {
             T::MaxRegisteredNodesUpperBound::get(),
         );
 
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         register_subnet_data.initial_validators = (1..=T::MaxRegisteredNodesUpperBound::get())
             .map(|validator_id| (validator_id, u32::MAX))
@@ -4383,7 +4925,7 @@ mod benchmarks {
         let cost = Network::<T>::get_current_registration_cost(block_number)
             .saturating_add(BENCHMARK_REGISTRATION_COST_BUFFER);
 
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
         let subnets = subnet_id_key_offset::<T>(next_subnet_id::<T>());
         let mut register_subnet_data = default_registration_subnet_data::<T>(
@@ -4394,7 +4936,7 @@ mod benchmarks {
             T::MaxRegisteredNodesUpperBound::get(),
         );
 
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey =
             funded_initializer::<T>("subnet_owner", subnets * max_subnets * max_subnet_nodes);
@@ -4432,7 +4974,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_min_max_stake() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4444,7 +4986,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4471,7 +5013,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_delegate_stake_percentage() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4483,7 +5025,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4519,7 +5061,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_max_registered_nodes() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4531,7 +5073,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4553,7 +5095,7 @@ mod benchmarks {
 
     #[benchmark]
     fn transfer_subnet_ownership() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4565,7 +5107,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4610,7 +5152,7 @@ mod benchmarks {
 
     #[benchmark]
     fn accept_subnet_ownership() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4622,7 +5164,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4643,7 +5185,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_add_bootnode_access() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4655,7 +5197,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4679,7 +5221,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_remove_bootnode_access() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4691,7 +5233,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4721,7 +5263,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_target_node_registrations_per_epoch() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4733,7 +5275,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4754,7 +5296,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_node_burn_rate_alpha() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4766,7 +5308,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4784,7 +5326,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_queue_immunity_epochs() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4796,7 +5338,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4814,7 +5356,7 @@ mod benchmarks {
 
     #[benchmark]
     fn owner_update_subnet_node_min_weight_decrease_reputation_threshold() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -4826,7 +5368,7 @@ mod benchmarks {
 
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
         let owner_coldkey = subnet_owner::<T>(subnet_id);
 
@@ -4901,7 +5443,7 @@ mod benchmarks {
 
     #[benchmark]
     fn update_bootnodes() {
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         let min_nodes = MinSubnetNodes::<T>::get();
         let max_subnets = MaxSubnets::<T>::get();
         build_activated_subnet::<T>(
@@ -5055,7 +5597,7 @@ mod benchmarks {
     #[benchmark]
     fn register_subnet_node_immediate() {
         let max_nodes = T::MaxSubnetNodesUpperBound::get();
-        MaxSubnetNodes::<T>::set(max_nodes);
+        MaxAttestationSubnetNodes::<T>::set(max_nodes);
         let initial = MinSubnetNodes::<T>::get();
         build_registered_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -5129,6 +5671,101 @@ mod benchmarks {
                 .peer_info,
             Some(peer)
         );
+    }
+
+    #[benchmark]
+    fn register_subnet_node_matrix_replacement() {
+        let n = T::MaxMatrixSubnetNodesUpperBound::get();
+        let f = matrix::fixture::<T>(n, true);
+        // The current round uses the shorter owner policy; the previous one retains its own.
+        SubnetMatrixNodeImmunityEpochs::<T>::insert(f.subnet, 1);
+        matrix::advance::<T>(&f);
+        Network::<T>::settle_matrix_round(f.subnet, f.epoch + 1);
+        Network::<T>::open_matrix_round(f.subnet, f.epoch + 1);
+        assert!(MatrixRounds::<T>::get(f.subnet, f.epoch + 1)
+            .unwrap()
+            .immune_nodes
+            .is_empty());
+        // Select the last entry after reading the entire previous result and live roster.
+        MatrixResults::<T>::mutate(f.subnet, f.epoch, |result| {
+            let result = result.as_mut().unwrap();
+            assert_eq!(result.outcome, MatrixOutcome::Accepted);
+            for (&id, metrics) in &mut result.nodes {
+                metrics.weight = if id == n {
+                    0
+                } else {
+                    PERCENTAGE_FACTOR_U128 / u128::from(n - 1)
+                };
+            }
+        });
+        let validator_id = SubnetNodeValidatorId::<T>::get(f.subnet, n).unwrap();
+        let max_owned = T::MaxValidatorNodesUpperBound::get();
+        // Both the remover and subsequent registration read maximum-size owner maps.
+        let owned: BTreeSet<_> = core::iter::once(n)
+            .chain(1_000_000..1_000_000 + max_owned - 1)
+            .collect();
+        ValidatorSubnetNodes::<T>::insert(
+            validator_id,
+            BTreeMap::from([(f.subnet, owned.clone())]),
+        );
+        ValidatorNodeDelegateStakeWeights::<T>::insert(
+            validator_id,
+            owned
+                .into_iter()
+                .map(|id| ((f.subnet, id), 0))
+                .collect::<BTreeMap<_, _>>(),
+        );
+        TotalValidatorNodes::<T>::insert(validator_id, max_owned);
+        capacity::max_fill_node::<T>(f.subnet, n);
+        fill_node_metadata_cleanup_queue::<T>();
+        let old_stake = NodeSubnetStake::<T>::get(n, f.subnet);
+        let candidate = TotalSubnetNodeUids::<T>::get(f.subnet) + 1;
+        let (coldkey, _) = ensure_validator::<T>(validator_id);
+        fund_account::<T>(
+            &coldkey,
+            DEFAULT_DEPOSIT_AMOUNT
+                + DEFAULT_SUBNET_NODE_STAKE
+                + Network::<T>::calculate_burn_amount(f.subnet),
+        );
+        let peer = capacity::max_node_peer::<T>(f.subnet, candidate, 1);
+        let bootnode = capacity::max_node_peer::<T>(f.subnet, candidate, 2);
+        let client = capacity::max_node_peer::<T>(f.subnet, candidate, 3);
+        let unique = capacity::max_node_bytes::<T>(f.subnet, candidate, 21);
+        let non_unique = capacity::max_node_bytes::<T>(f.subnet, candidate, 22);
+        frame_system::Pallet::<T>::reset_events();
+
+        #[extrinsic_call]
+        register_subnet_node(
+            RawOrigin::Signed(coldkey),
+            validator_id,
+            f.subnet,
+            Some(get_account::<T>("matrix-replacement-hotkey", 0)),
+            Some(peer),
+            Some(bootnode),
+            Some(client),
+            DEFAULT_SUBNET_NODE_STAKE,
+            Some(unique),
+            Some(non_unique),
+            u128::MAX,
+        );
+
+        assert!(!SubnetNodesData::<T>::contains_key(f.subnet, n));
+        assert!(!SubnetNodeMetadata::<T>::contains_key(f.subnet, n));
+        assert_eq!(NodeSubnetStake::<T>::get(n, f.subnet), old_stake);
+        assert_eq!(
+            SubnetNodeValidatorId::<T>::get(f.subnet, n),
+            Some(validator_id)
+        );
+        assert!(SubnetNodesData::<T>::contains_key(f.subnet, candidate));
+        assert_eq!(TotalAdmittedSubnetNodes::<T>::get(f.subnet), n);
+        assert_eq!(TotalValidatorNodes::<T>::get(validator_id), max_owned);
+        assert_eq!(
+            ValidatorNodeDelegateStakeWeights::<T>::get(validator_id).len(),
+            max_owned as usize
+        );
+        assert!(SubnetNodeQueue::<T>::get(f.subnet).is_empty());
+        assert!(SubnetNodeElectionSlots::<T>::get(f.subnet).is_empty());
+        assert_eq!(NodeMetadataCleanupQueue::<T>::get().len(), 64);
     }
 
     #[benchmark]
@@ -6216,8 +6853,8 @@ mod benchmarks {
     #[benchmark]
     fn propose_attestation() {
         MaxSubnetNodeConsensusWeight::<T>::put(Network::<T>::percentage_factor_as_u128() / 2);
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         let end = max_subnet_nodes;
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -6340,8 +6977,8 @@ mod benchmarks {
 
     #[benchmark]
     fn attest() {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         let end = max_subnet_nodes;
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -6930,7 +7567,7 @@ mod benchmarks {
 
     // #[benchmark]
     // fn update_coldkey() {
-    //     let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    //     let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
     //     let end = 4;
     //     build_activated_subnet::<T>(
     //         DEFAULT_SUBNET_NAME.into(),
@@ -6943,7 +7580,7 @@ mod benchmarks {
 
     //     let min_nodes = MinSubnetNodes::<T>::get();
     //     let max_subnets = MaxSubnets::<T>::get();
-    //     let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    //     let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
     //     let coldkey = get_coldkey::<T>(subnet_id, max_subnet_nodes, end);
     //     let hotkey = get_hotkey::<T>(subnet_id, max_subnet_nodes, max_subnets, end);
@@ -6960,7 +7597,7 @@ mod benchmarks {
 
     // #[benchmark]
     // fn update_hotkey() {
-    //     let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    //     let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
     //     let end = 4;
     //     build_activated_subnet::<T>(
     //         DEFAULT_SUBNET_NAME.into(),
@@ -6973,7 +7610,7 @@ mod benchmarks {
 
     //     let min_nodes = MinSubnetNodes::<T>::get();
     //     let max_subnets = MaxSubnets::<T>::get();
-    //     let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    //     let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
 
     //     let coldkey = get_coldkey::<T>(subnet_id, max_subnet_nodes, end);
     //     let hotkey = get_hotkey::<T>(subnet_id, max_subnet_nodes, max_subnets, end);
@@ -8404,7 +9041,7 @@ mod benchmarks {
         let stake = TotalSubnetStake::<T>::get(context.subnet_id);
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 context.current_subnet_epoch,
                 context.subnet_id,
@@ -8431,8 +9068,8 @@ mod benchmarks {
 
     #[benchmark]
     fn collective_remove_subnet() {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-        let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
         let max_registered_nodes = T::MaxRegisteredNodesUpperBound::get();
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -9402,18 +10039,53 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn set_min_max_subnet_node() {
-        let min = 1;
-        let max = 2;
+    fn set_subnet_node_limits() {
+        let min = 3;
+        let max = T::MaxSubnetNodesUpperBound::get();
+        let max_matrix = T::MaxMatrixSubnetNodesUpperBound::get();
 
         let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin()
             .expect("try_successful_origin failed");
 
         #[extrinsic_call]
-        set_min_max_subnet_node(origin as T::RuntimeOrigin, min, max);
+        set_subnet_node_limits(origin as T::RuntimeOrigin, min, max, max_matrix);
 
         assert_eq!(MinSubnetNodes::<T>::get(), min);
-        assert_eq!(MaxSubnetNodes::<T>::get(), max);
+        assert_eq!(MaxAttestationSubnetNodes::<T>::get(), max);
+        assert_eq!(MaxMatrixSubnetNodes::<T>::get(), max_matrix);
+    }
+
+    #[benchmark]
+    fn set_max_attestation_subnet_nodes() {
+        let value = T::MaxSubnetNodesUpperBound::get();
+        let min = MinSubnetNodes::<T>::get();
+        let matrix = MaxMatrixSubnetNodes::<T>::get();
+        let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin()
+            .expect("try_successful_origin failed");
+
+        #[extrinsic_call]
+        set_max_attestation_subnet_nodes(origin as T::RuntimeOrigin, value);
+
+        assert_eq!(MaxAttestationSubnetNodes::<T>::get(), value);
+        assert_eq!(MinSubnetNodes::<T>::get(), min);
+        assert_eq!(MaxMatrixSubnetNodes::<T>::get(), matrix);
+    }
+
+    #[benchmark]
+    fn set_max_matrix_subnet_nodes() {
+        let value = T::MaxMatrixSubnetNodesUpperBound::get();
+        MaxMatrixSubnetNodes::<T>::put(MinSubnetNodes::<T>::get());
+        let min = MinSubnetNodes::<T>::get();
+        let attestation = MaxAttestationSubnetNodes::<T>::get();
+        let origin = T::SuperMajorityCollectiveOrigin::try_successful_origin()
+            .expect("try_successful_origin failed");
+
+        #[extrinsic_call]
+        set_max_matrix_subnet_nodes(origin as T::RuntimeOrigin, value);
+
+        assert_eq!(MaxMatrixSubnetNodes::<T>::get(), value);
+        assert_eq!(MinSubnetNodes::<T>::get(), min);
+        assert_eq!(MaxAttestationSubnetNodes::<T>::get(), attestation);
     }
 
     #[benchmark]
@@ -10267,7 +10939,7 @@ mod benchmarks {
 
     #[benchmark]
     fn do_remove_subnet() {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         let n = T::MaxSubnetNodesUpperBound::get();
         let queued = T::MaxRegisteredNodesUpperBound::get();
         build_activated_subnet::<T>(
@@ -10341,7 +11013,7 @@ mod benchmarks {
     // `s` selects heterogeneous storage shapes, NOT a linear cost dimension. The weight merger
     // installs the measured per-stage maxima of populated and empty steps, never an affine fit.
     #[benchmark]
-    fn removed_subnet_cleanup_step(s: Linear<0, 55>) {
+    fn removed_subnet_cleanup_step(s: Linear<0, 63>) {
         let stage = RemovedSubnetCleanupStage::ALL[s as usize];
         let key = removed_subnet_cleanup_fixture::<T>(stage);
         #[block]
@@ -10352,7 +11024,7 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn removed_subnet_cleanup_empty_step(s: Linear<0, 55>) {
+    fn removed_subnet_cleanup_empty_step(s: Linear<0, 63>) {
         let stage = RemovedSubnetCleanupStage::ALL[s as usize];
         #[block]
         {
@@ -10717,7 +11389,7 @@ mod benchmarks {
     // #[benchmark]
     // fn slash_subnet_node() {
     //     let max_subnets = MaxSubnets::<T>::get();
-    //     let max_subnet_nodes = MaxSubnetNodes::<T>::get();
+    //     let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
     //     let min_subnet_nodes = MinSubnetNodes::<T>::get();
     //     let end = min_subnet_nodes;
 
@@ -11471,7 +12143,7 @@ mod benchmarks {
                         .map(|node_id| (node_id, node_id))
                         .collect(),
                     validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-                    policy: Network::<T>::consensus_policy_snapshot(subnet_id),
+                    policy: Network::<T>::attestation_policy_snapshot(subnet_id),
                 },
             );
             effective_subnet_weights.insert(subnet_id, Network::<T>::percentage_factor_as_u128());
@@ -12029,7 +12701,7 @@ mod benchmarks {
     /// component. Benchmark the maximum historical case as one always-composed proof envelope.
     #[benchmark]
     fn emission_step_selectors() {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -12117,7 +12789,7 @@ mod benchmarks {
         h: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
     ) {
         NewRegistrationCostMultiplier::<T>::set(1000000000000000000);
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
 
         // Populate maximum public metadata in its separate map. Settlement must never read it.
         let max_identity_bytes: NetworkBytes<T> = vec![1; T::MaxVectorLength::get() as usize]
@@ -12430,7 +13102,7 @@ mod benchmarks {
     }
 
     /// Ready-queue admission and burn maintenance in a reachable preparation-phase state. The
-    /// subnet has exactly `MaxSubnetNodes - q` admitted nodes and `q` queued nodes, so every queued
+    /// subnet has exactly `MaxAttestationSubnetNodes - q` admitted nodes and `q` queued nodes, so every queued
     /// node can be admitted without exceeding any configured node bound. Election is deliberately
     /// unavailable until the following subnet epoch and is composed separately in the hook.
     #[benchmark]
@@ -12440,7 +13112,7 @@ mod benchmarks {
         assert!(q < max_nodes);
 
         NewRegistrationCostMultiplier::<T>::set(1_000_000_000_000_000_000);
-        MaxSubnetNodes::<T>::set(max_nodes);
+        MaxAttestationSubnetNodes::<T>::set(max_nodes);
         let admitted_nodes = max_nodes.saturating_sub(q);
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
@@ -12518,7 +13190,7 @@ mod benchmarks {
 
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 context.current_subnet_epoch,
                 context.subnet_id,
@@ -12575,7 +13247,7 @@ mod benchmarks {
 
         #[block]
         {
-            Network::<T>::emission_settlement_step(
+            Network::<T>::attestation_settlement_step(
                 &mut WeightMeter::new(),
                 context.current_subnet_epoch,
                 context.subnet_id,
@@ -12619,7 +13291,7 @@ mod benchmarks {
     fn precheck_subnet_consensus_submission(
         x: Linear<{ MIN_CONSENSUS_VALIDATOR_IDENTITIES }, { MAX_SUBNET_NODES_BENCHMARK_DOMAIN }>,
     ) {
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -12651,7 +13323,7 @@ mod benchmarks {
                 })
                 .collect(),
             validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-            policy: Network::<T>::consensus_policy_snapshot(subnet_id),
+            policy: Network::<T>::attestation_policy_snapshot(subnet_id),
         };
         SubnetElectedValidator::<T>::insert(
             subnet_id,
@@ -12689,7 +13361,7 @@ mod benchmarks {
         let current_epoch = Network::<T>::get_current_epoch_as_u32();
 
         // submit data for the previous epoch
-        let snapshot = Network::<T>::snapshot_consensus_attestor_weights(
+        let snapshot = Network::<T>::snapshot_consensus_voting_weights(
             subnet_id,
             &benchmark_round.policy,
             &benchmark_round.eligible_validator_identity_ids,
@@ -12732,7 +13404,7 @@ mod benchmarks {
         // The missing-proposal path still decodes the full elected-round snapshot. Max-fill both
         // candidate collections so the fixed weight covers the largest proof at h=0.
         let x = T::MaxSubnetNodesUpperBound::get();
-        MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
         build_activated_subnet::<T>(
             DEFAULT_SUBNET_NAME.into(),
             0,
@@ -12772,12 +13444,12 @@ mod benchmarks {
                     validator_subnet_node_id,
                     subnet_id,
                 ),
-                policy: Network::<T>::consensus_policy_snapshot(subnet_id),
+                policy: Network::<T>::attestation_policy_snapshot(subnet_id),
             },
         );
         let stored_round =
             SubnetElectedValidator::<T>::get(subnet_id, previous_subnet_epoch).unwrap();
-        let snapshot = Network::<T>::snapshot_consensus_attestor_weights(
+        let snapshot = Network::<T>::snapshot_consensus_voting_weights(
             subnet_id,
             &stored_round.policy,
             &stored_round.eligible_validator_identity_ids,
@@ -12880,7 +13552,7 @@ mod benchmarks {
                         .map(|node_id| (node_id, node_id))
                         .collect(),
                     validator_node_stake_balance: NodeSubnetStake::<T>::get(1, subnet_id),
-                    policy: Network::<T>::consensus_policy_snapshot(subnet_id),
+                    policy: Network::<T>::attestation_policy_snapshot(subnet_id),
                 },
             );
         }

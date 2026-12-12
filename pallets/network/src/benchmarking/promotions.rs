@@ -458,7 +458,8 @@ fn promotion_capacity_manifest() {
                 .saturating_add(<Test as Config>::WeightInfo::advance_overwatch_epoch_noop())
                 .saturating_add(<Test as Config>::WeightInfo::emission_slot_selector())
                 .saturating_add(<Test as Config>::WeightInfo::emission_step_selectors())
-                .saturating_add(Network::<Test>::subnet_slot_mandatory_weight(
+                .saturating_add(Network::<Test>::subnet_lifecycle_read_weight())
+                .saturating_add(Network::<Test>::attestation_slot_weight(
                     scenario.nodes,
                     queued,
                     admitted,

@@ -1,0 +1,167 @@
+<style>
+  #matrix-stake-power-explorer { display: grid; gap: calc(var(--font-size-base) * 1); }
+  #matrix-stake-power-explorer .allocation-readout { display: flex; flex-wrap: wrap; gap: calc(var(--font-size-base) * 1.5); }
+</style>
+<section id="matrix-stake-power-explorer" data-viz-composition>
+  <h2>How stake power changes voting influence</h2>
+  <div class="viz-controls">
+    <label class="form-label" for="msp-power">
+      Power <output id="msp-power-value" class="tabular-nums" for="msp-power">1.00 — default</output>
+      <input id="msp-power" class="form-range" type="range" min="0" max="1" step="0.01" value="1" disabled>
+    </label>
+    <label class="form-label" for="msp-allocation">
+      Alice's share of the combined delegate stake <output id="msp-allocation-value" class="tabular-nums" for="msp-allocation">90%</output>
+      <input id="msp-allocation" class="form-range" type="range" min="0" max="100" step="1" value="90" disabled>
+    </label>
+    <label class="form-label" for="msp-balance">
+      Combined delegate stake of Alice and Bob (TENSOR)
+      <input id="msp-balance" class="form-control" type="number" min="0" max="1000000000" step="any" value="1000" disabled>
+    </label>
+  </div>
+  <div class="allocation-readout tabular-nums" aria-label="Allocated stake amounts">
+    <span><strong>Alice owns node A</strong> · <output id="msp-stake-a">900 TENSOR</output></span>
+    <span><strong>Bob owns node B</strong> · <output id="msp-stake-b">100 TENSOR · 10% of combined stake</output></span>
+  </div>
+  <div class="text-small">Alice and Bob each allocate 100% of their own delegate pool to their own node. A scores Carol's node C at 100; B scores C at 0.</div>
+  <div data-viz-container></div>
+  <div class="card viz-stat" role="status" aria-live="polite">
+    <div>Node C · owned by Carol</div>
+    <div class="viz-stat-value tabular-nums"><output id="msp-result">90</output> / 100</div>
+    <div>Weighted performance score from A and B</div>
+    <div id="msp-detail" class="text-small">Alice's node: 90% influence · Bob's node: 10% influence</div>
+  </div>
+  <script type="application/json" data-viz-chart>
+    {
+      "id": "matrix-stake-power-comparison",
+      "title": "Allocated stake and voting influence",
+      "showHeader": false,
+      "description": "Alice owns node A; Bob owns node B. Each validator allocates 100% of their own delegate stake to their own node. They assess Carol's node C with scores of 100 and 0. The slider divides combined stake between two different validators. Power 1 preserves stake proportions; lower power gives smaller stakes more relative influence. Actual runtime arithmetic includes integer rounding.",
+      "height": 290,
+      "spec": {
+        "type": "bar",
+        "x": "Node",
+        "y": ["Allocated stake share", "Voting share"],
+        "yLabel": "Influence among these scorers",
+        "yDomain": [0, 1],
+        "sortOrder": "original",
+        "showValues": true,
+        "showLegend": true,
+        "valueFormat": {"style": "percent", "maximumFractionDigits": 1}
+      },
+      "columns": ["Node", "Allocated stake share", "Voting share"],
+      "rows": [["Node A", 0.9, 0.9], ["Node B", 0.1, 0.1]]
+    }
+  </script>
+  <span class="text-small text-muted">Only A and B submit scores for C · Approximate arithmetic · Performance score, not a reward amount</span>
+</section>
+<script type="module">
+  const root = document.getElementById("matrix-stake-power-explorer");
+  const baseConfig = JSON.parse(root.querySelector("[data-viz-chart]").textContent);
+  const inputs = {
+    power: root.querySelector("#msp-power"),
+    allocation: root.querySelector("#msp-allocation"),
+    balance: root.querySelector("#msp-balance")
+  };
+  const money = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
+  const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 2 });
+  const defaults = { version: 2, power: 1, allocation: 90, balance: 1000 };
+  let state = { ...defaults };
+  let chart = null;
+
+  function validated(candidate) {
+    if (!candidate || candidate.version !== 2) return { ...defaults };
+    const result = { ...defaults };
+    for (const [key, low, high] of [["power", 0, 1], ["allocation", 0, 100], ["balance", 0, 1000000000]]) {
+      if (typeof candidate[key] === "number" && Number.isFinite(candidate[key])) {
+        result[key] = Math.max(low, Math.min(high, candidate[key]));
+      }
+    }
+    result.power = Math.round(result.power * 100) / 100;
+    result.allocation = Math.round(result.allocation);
+    return result;
+  }
+
+  function calculate(selection) {
+    const allocationShares = [selection.allocation / 100, (100 - selection.allocation) / 100];
+    const amounts = allocationShares.map(share => share * selection.balance);
+    const stakeShares = selection.balance > 0 ? allocationShares : [0, 0];
+    // The runtime skips zero-weight nodes, including at power zero.
+    const powered = stakeShares.map(share => share > 0 ? Math.pow(share, selection.power) : 0);
+    const total = powered[0] + powered[1];
+    const voting = powered.map(value => total > 0 ? value / total : 0);
+    return { amounts, stakeShares, voting };
+  }
+
+  function configFor(selection) {
+    const result = calculate(selection);
+    return {
+      ...baseConfig,
+      rows: [
+        ["Node A", result.stakeShares[0], result.voting[0]],
+        ["Node B", result.stakeShares[1], result.voting[1]]
+      ]
+    };
+  }
+
+  function render() {
+    for (const key of Object.keys(inputs)) inputs[key].value = String(state[key]);
+    root.querySelector("#msp-power-value").textContent = state.power.toFixed(2) + (state.power === 1 ? " — default" : "");
+    root.querySelector("#msp-allocation-value").textContent = state.allocation + "%";
+    const result = calculate(state);
+    root.querySelector("#msp-stake-a").textContent = money.format(result.amounts[0]) + " TENSOR";
+    root.querySelector("#msp-stake-b").textContent = money.format(result.amounts[1]) + " TENSOR · " + (100 - state.allocation) + "% of combined stake";
+    root.querySelector("#msp-result").textContent = state.balance === 0 ? "—" : money.format(result.voting[0] * 100);
+    root.querySelector("#msp-detail").textContent = state.balance === 0
+      ? "No allocated stake · no weighted assessment of C"
+      : "Alice's node: " + percent.format(result.voting[0]) + " influence · Bob's node: " + percent.format(result.voting[1]) + " influence";
+    if (chart) chart.config = configFor(state);
+  }
+
+  function restore(snapshot) {
+    state = validated(snapshot?.modelContent?.stakePowerExplorer);
+    render();
+  }
+
+  function save() {
+    if (typeof window.openai?.setWidgetState !== "function") return;
+    const result = calculate(state);
+    const pending = window.openai.setWidgetState({
+      modelContent: {
+        stakePowerExplorer: { ...state },
+        owners: { A: "Alice", B: "Bob", C: "Carol" },
+        scoresForC: { A: 100, B: 0 },
+        votingShares: result.voting,
+        targetPerformance: state.balance === 0 ? null : result.voting[0] * 100
+      },
+      privateContent: null
+    });
+    pending?.catch(() => {});
+  }
+
+  for (const [key, input] of Object.entries(inputs)) {
+    input.addEventListener("input", () => {
+      if (input.value === "" || !input.validity.valid) return;
+      state = validated({ ...state, [key]: Number(input.value) });
+      render();
+    });
+    input.addEventListener("change", () => {
+      if (input.value !== "" && input.validity.valid) state = validated({ ...state, [key]: Number(input.value) });
+      render();
+      save();
+    });
+  }
+  const onGlobals = event => {
+    const globals = event.detail?.globals;
+    if (globals && Object.prototype.hasOwnProperty.call(globals, "widgetState")) restore(globals.widgetState);
+  };
+  window.addEventListener("openai:set_globals", onGlobals);
+  window.addEventListener("pagehide", () => window.removeEventListener("openai:set_globals", onGlobals), { once: true });
+  restore(window.openai?.widgetState);
+  for (const input of Object.values(inputs)) input.disabled = false;
+  try {
+    const { mountChart } = await import("https://persistent.oaistatic.com/plugins/visualize/charts/1.2.3/element.js");
+    chart = mountChart(root.querySelector("[data-viz-container]"), configFor(state));
+  } catch {
+    root.querySelector("[data-viz-container]").textContent = "Chart unavailable; the voting shares below still update.";
+  }
+</script>

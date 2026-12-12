@@ -39,6 +39,25 @@ impl<T: Config> Pallet<T> {
                 }
             }};
         }
+        macro_rules! node_history {
+            ($storage:ident, $next:ident) => {{
+                let next = match last_key.take() {
+                    Some(key) => {
+                        crate::$storage::<T>::iter_key_prefix_from((subnet_id,), key).next()
+                    }
+                    None => crate::$storage::<T>::iter_key_prefix((subnet_id,)).next(),
+                };
+                if let Some((epoch, node)) = next {
+                    *last_key = Some(crate::$storage::<T>::hashed_key_for((
+                        subnet_id, epoch, node,
+                    )));
+                    crate::$storage::<T>::remove((subnet_id, epoch, node));
+                    Some(stage)
+                } else {
+                    Some($next)
+                }
+            }};
+        }
         match stage {
             ChurnLimit => singleton!(ChurnLimit, ChurnLimitMultiplier),
             ChurnLimitMultiplier => singleton!(ChurnLimitMultiplier, SubnetNodeQueueEpochs),
@@ -133,32 +152,30 @@ impl<T: Config> Pallet<T> {
             NodeProbationProgress => prefix!(SubnetNodeProbationProgress, Some(OverwatchPeers)),
             OverwatchPeers => prefix!(PeerIdOverwatchNodeId, Some(NodeElectionIndexes)),
             NodeElectionIndexes => prefix!(NodeElectionSlotIndex, Some(Attestations)),
-            Attestations => {
-                let next = match last_key.take() {
-                    Some(key) => {
-                        SubnetConsensusAttestationData::<T>::iter_key_prefix_from((subnet_id,), key)
-                            .next()
-                    }
-                    None => {
-                        SubnetConsensusAttestationData::<T>::iter_key_prefix((subnet_id,)).next()
-                    }
-                };
-                if let Some((epoch, node)) = next {
-                    *last_key = Some(SubnetConsensusAttestationData::<T>::hashed_key_for((
-                        subnet_id, epoch, node,
-                    )));
-                    SubnetConsensusAttestationData::<T>::remove((subnet_id, epoch, node));
-                    Some(stage)
-                } else {
-                    Some(Submissions)
-                }
-            }
+            Attestations => node_history!(SubnetConsensusAttestationData, Submissions),
             Submissions => prefix!(SubnetConsensusSubmission, Some(SubmissionMaxItems)),
             SubmissionMaxItems => prefix!(SubnetConsensusSubmissionMaxItems, Some(ProposalArgs)),
             ProposalArgs => prefix!(SubnetConsensusProposalArgs, Some(AttestorWeights)),
             AttestorWeights => prefix!(SubnetConsensusAttestorWeights, Some(SettlementStatus)),
             SettlementStatus => prefix!(ConsensusRoundSettlementStatus, Some(Elections)),
-            Elections => prefix!(SubnetElectedValidator, None),
+            Elections => prefix!(SubnetElectedValidator, Some(SubnetMatrixNodeImmunityEpochs)),
+            SubnetMatrixNodeImmunityEpochs => {
+                singleton!(SubnetMatrixNodeImmunityEpochs, SubnetMatrixReputation)
+            }
+            SubnetMatrixReputation => {
+                singleton!(SubnetMatrixReputation, SubnetMatrixVotingParameters)
+            }
+            SubnetMatrixVotingParameters => singleton!(
+                SubnetMatrixVotingParameters,
+                SubnetMatrixServiceReputationFactors
+            ),
+            SubnetMatrixServiceReputationFactors => {
+                singleton!(SubnetMatrixServiceReputationFactors, MatrixCommitments)
+            }
+            MatrixCommitments => node_history!(MatrixCommitments, MatrixRows),
+            MatrixRows => node_history!(MatrixRows, MatrixResults),
+            MatrixResults => prefix!(MatrixResults, Some(MatrixRounds)),
+            MatrixRounds => prefix!(MatrixRounds, None),
         }
     }
 

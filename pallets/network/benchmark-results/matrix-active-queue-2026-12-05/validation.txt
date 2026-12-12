@@ -1,0 +1,8 @@
+8 Matrix benchmark fixture tests passed.
+4 mechanism-separation tests passed.
+Native hook charge report passed all 6 population/queue scenarios.
+3 Python capacity-runner tests passed.
+640 timing and 32 storage samples completed with benchmark verification enabled.
+All 16 measured scenario envelopes fit their corresponding reservations in time and proof.
+All production Rust sources still match the source manifest.
+Ordinary 64-node runtime build restored; artifact SHA-256 verified.

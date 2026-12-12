@@ -306,7 +306,7 @@ fn removed_records_cannot_authorize_live_node_operations() {
         );
         assert_noop!(
             Network::attest(RuntimeOrigin::signed(hotkey.clone()), subnet, node, None),
-            Error::<Test>::InvalidSubnetId
+            Error::<Test>::InvalidConsensusMechanism
         );
         assert!(Network::propose_attestation(
             RuntimeOrigin::signed(hotkey),
@@ -319,7 +319,7 @@ fn removed_records_cannot_authorize_live_node_operations() {
         )
         .is_err());
         frame_support::assert_storage_noop!(Network::elect_validator(subnet, 1_000_000));
-        frame_support::assert_storage_noop!(Network::emission_settlement_step(
+        frame_support::assert_storage_noop!(Network::attestation_settlement_step(
             &mut WeightMeter::new(),
             1_000_000,
             subnet
@@ -402,7 +402,7 @@ fn node_prefix_cleanup_is_bounded_and_rotates_without_decoding_metadata() {
 }
 
 #[test]
-fn cleanup_reserves_singleton_and_node_deletion_plus_progress_in_both_dimensions() {
+fn cleanup_reserves_key_deletion_plus_progress_in_both_dimensions() {
     for (stage, key) in [
         (
             RemovedSubnetCleanupStage::SubnetBootnodes,
@@ -411,6 +411,10 @@ fn cleanup_reserves_singleton_and_node_deletion_plus_progress_in_both_dimensions
         (
             RemovedSubnetCleanupStage::NodeMetadata,
             SubnetNodeMetadata::<Test>::hashed_key_for(41, 1),
+        ),
+        (
+            RemovedSubnetCleanupStage::MatrixRows,
+            MatrixRows::<Test>::hashed_key_for((41, 1, 1)),
         ),
     ] {
         new_test_ext().execute_with(|| {

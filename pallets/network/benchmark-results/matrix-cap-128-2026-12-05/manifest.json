@@ -1,0 +1,18 @@
+{
+  "matrix_ceiling": 128,
+  "matrix_default": 128,
+  "runtime": "/tmp/matrix-cap-128-2026-12-05.wasm",
+  "runtime_sha256": "b2fcb0b9572e47dfe8a9b9c17c07b81c57667f108a79d1b7a9dd394d543f6272",
+  "node": "/home/bob/hypertensor-blockchain-revive/target/release/hypertensor-node",
+  "node_sha256": "3f04dd2e2c62817452493a92d167f96b66f82c772fddd83c70c7e8086f33afc9",
+  "host": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "source_sha256": {
+    "pallets/network/src/lib.rs": "204348131ae788b0425b4d0e8d94b4612e227bab84c71cb296994aa65f96aa98",
+    "pallets/network/src/consensus/matrix/mod.rs": "ab0556a384a8bc0f9e52fdaa4b0e123492966e4dcc1b0b773aedcf43fdde978a",
+    "pallets/network/src/consensus/matrix/types.rs": "18f11bab243e776f7eb366f767a5c093c24a9fcba91a6636103656d88434f43e",
+    "pallets/network/src/benchmarking.rs": "6144c475a85783859cccc05c99a5b60f531e268525a3b778686e05f0cf084ee3",
+    "pallets/network/src/benchmarking/matrix.rs": "0e3d9a4cccb4cb07ff1d76e8be22035dc79e3eb697f19c120f51d412fabfbafc",
+    "runtime/src/configs/common.rs": "2523a6f62f9debc75f645d94b261ec7b6d90ca805beccc0c274746fa51b96628",
+    "runtime/src/tests/matrix_capacity.rs": "30849149614b3c031df854e063692acfab949dcc48aa7f7e09d858075bd2d10d"
+  }
+}

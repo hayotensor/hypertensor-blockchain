@@ -1,0 +1,143 @@
+{
+  "paths": [
+    {
+      "benchmark": "commit_matrix_scores",
+      "largest_sample_ns": 563058,
+      "installed_execution_ps": 675669600,
+      "reads": 17,
+      "writes": 3,
+      "charged_ref_time": 1400669600,
+      "charged_proof_bytes": 18206
+    },
+    {
+      "benchmark": "commit_matrix_scores_override",
+      "largest_sample_ns": 438761,
+      "installed_execution_ps": 526513200,
+      "reads": 16,
+      "writes": 3,
+      "charged_ref_time": 1226513200,
+      "charged_proof_bytes": 17399
+    },
+    {
+      "benchmark": "commit_matrix_scores_repeated",
+      "largest_sample_ns": 404147,
+      "installed_execution_ps": 484976400,
+      "reads": 14,
+      "writes": 0,
+      "charged_ref_time": 834976400,
+      "charged_proof_bytes": 18221
+    },
+    {
+      "benchmark": "reveal_matrix_scores",
+      "largest_sample_ns": 387472,
+      "installed_execution_ps": 464966400,
+      "reads": 18,
+      "writes": 3,
+      "charged_ref_time": 1214966400,
+      "charged_proof_bytes": 18973
+    },
+    {
+      "benchmark": "reveal_matrix_scores_override",
+      "largest_sample_ns": 517091,
+      "installed_execution_ps": 620509200,
+      "reads": 17,
+      "writes": 3,
+      "charged_ref_time": 1345509200,
+      "charged_proof_bytes": 18166
+    },
+    {
+      "benchmark": "reveal_matrix_scores_repeated",
+      "largest_sample_ns": 375748,
+      "installed_execution_ps": 450897600,
+      "reads": 14,
+      "writes": 0,
+      "charged_ref_time": 800897600,
+      "charged_proof_bytes": 18099
+    },
+    {
+      "benchmark": "reveal_matrix_scores_mismatch",
+      "largest_sample_ns": 354684,
+      "installed_execution_ps": 425620800,
+      "reads": 15,
+      "writes": 0,
+      "charged_ref_time": 800620800,
+      "charged_proof_bytes": 18949
+    },
+    {
+      "benchmark": "reveal_matrix_scores_invalid",
+      "largest_sample_ns": 375399,
+      "installed_execution_ps": 450478800,
+      "reads": 14,
+      "writes": 0,
+      "charged_ref_time": 800478800,
+      "charged_proof_bytes": 18061
+    }
+  ],
+  "dispatch": {
+    "commit": {
+      "ref_time": 1400669600,
+      "proof_size": 18221
+    },
+    "reveal": {
+      "ref_time": 1345509200,
+      "proof_size": 18973
+    }
+  },
+  "policy": {
+    "snapshot_matrix_policy": {
+      "reads": 12,
+      "writes": 0,
+      "storage": [
+        "Network::InConsensusSubnetReputationFactor",
+        "Network::MinSubnetNodeReputation",
+        "Network::MinSubnetNodes",
+        "Network::PendingMinSubnetNodeReputation",
+        "Network::PendingProbationRounds",
+        "Network::PendingSubnetDelegateStakeRewardsPercentage",
+        "Network::PendingSubnetNodeMinWeightDecreaseReputationThreshold",
+        "Network::ProbationRounds",
+        "Network::SubnetDelegateStakeRewardsPercentage",
+        "Network::SubnetNodeMinWeightDecreaseReputationThreshold",
+        "Network::SubnetOwnerPercentage",
+        "Network::SubnetReputationFactorSchedules"
+      ]
+    },
+    "snapshot_attestation_policy": {
+      "reads": 29,
+      "writes": 0,
+      "storage": [
+        "Network::AttestorMinRewardFactor",
+        "Network::AttestorRewardExponent",
+        "Network::BaseSlashPercentage",
+        "Network::BaseValidatorReward",
+        "Network::ConsensusValidatorIdentityAttestationPercentage",
+        "Network::ConsensusValidatorNodeCountDecay",
+        "Network::ConsensusValidatorStakeWeightPower",
+        "Network::InConsensusSubnetReputationFactor",
+        "Network::MaxSlashAmount",
+        "Network::MinSubnetNodeReputation",
+        "Network::MinSubnetNodes",
+        "Network::NotInConsensusSubnetReputationFactor",
+        "Network::PendingConsensusValidatorNodeCountDecay",
+        "Network::PendingConsensusValidatorStakeWeightPower",
+        "Network::PendingMinSubnetNodeReputation",
+        "Network::PendingProbationRounds",
+        "Network::PendingQueueImmunityEpochs",
+        "Network::PendingSubnetDelegateStakeRewardsPercentage",
+        "Network::PendingSubnetNodeMinWeightDecreaseReputationThreshold",
+        "Network::ProbationRounds",
+        "Network::QueueImmunityEpochs",
+        "Network::StrongRejectionThreshold",
+        "Network::SubnetDelegateStakeRewardsPercentage",
+        "Network::SubnetNodeMinWeightDecreaseReputationThreshold",
+        "Network::SubnetOwnerPercentage",
+        "Network::SubnetReputationFactorSchedules",
+        "Network::ValidatorAbsentSubnetReputationFactor",
+        "Network::ValidatorRewardK",
+        "Network::ValidatorRewardMidpoint"
+      ]
+    }
+  },
+  "validated_timing_samples": 400,
+  "validated_storage_samples": 8
+}

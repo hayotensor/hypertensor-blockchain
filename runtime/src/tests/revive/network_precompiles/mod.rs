@@ -551,6 +551,9 @@ fn every_mutation_selector_routes_to_its_declared_native_call_index() {
         setValidatorNodeDelegateStakeWeightsCall => 172,
     );
     routes!(subnets, ISubnets, ISubnetsCalls;
+        ownerSetMatrixVotingParametersCall => 197,
+        ownerSetMatrixReputationCall => 192,
+        ownerSetMatrixNodeImmunityEpochsCall => 196,
         registerSubnetCall => 6,
         activateSubnetCall => 7,
         ownerDeactivateSubnetCall => 10,
@@ -1479,4 +1482,289 @@ fn contract_withdrawal_survives_subnet_removal_before_and_after_idle_cleanup() {
             );
         });
     }
+}
+
+#[test]
+fn matrix_owner_reputation_native_and_precompile_match_and_enforce_limits() {
+    let execute = |precompile: bool, invalid: u8| {
+        crate::tests::npos::ext().execute_with(|| {
+            let owner = setup();
+            let q = n::PERCENTAGE_FACTOR_U128;
+            n::SubnetsData::<Runtime>::insert(
+                1,
+                n::SubnetData {
+                    id: 1,
+                    consensus_mechanism: n::ConsensusMechanism::Matrix,
+                    ..Default::default()
+                },
+            );
+            n::SubnetSlot::<Runtime>::insert(1, 0);
+            n::SubnetOwner::<Runtime>::insert(
+                1,
+                if invalid == 1 {
+                    AccountId::new([7; 32])
+                } else {
+                    owner.clone()
+                },
+            );
+            let reputation = abi::MatrixReputation {
+                reputationGainMinAccuracy: 85 * q / 100,
+                reputationGainPeerFactor: 93 * q / 100,
+                reputationAccuracyTolerance: 15 * q / 100,
+                maxReputationDecrease: if invalid == 2 {
+                    11 * q / 100
+                } else {
+                    7 * q / 100
+                },
+                maxReputationIncrease: 3 * q / 100,
+            };
+            let expected = convert::matrix_reputation(&reputation);
+            let original = n::SubnetMatrixReputation::<Runtime>::get(1);
+            System::reset_events();
+            if precompile {
+                let call = abi::ISubnets::ownerSetMatrixReputationCall {
+                    subnetId: 1,
+                    reputation,
+                };
+                let result = Revive::bare_call(
+                    RuntimeOrigin::signed(owner),
+                    address(addresses::SUBNETS),
+                    U256::zero(),
+                    TransactionLimits::WeightAndDeposit {
+                        weight_limit: CONTRACT_WEIGHT,
+                        deposit_limit: TENSOR,
+                    },
+                    call.abi_encode(),
+                    &Default::default(),
+                );
+                assert_eq!(
+                    result.result.expect("precompile executes").did_revert(),
+                    invalid != 0
+                );
+            } else {
+                let result = Network::owner_set_matrix_reputation(
+                    RuntimeOrigin::signed(owner),
+                    1,
+                    convert::matrix_reputation(&reputation),
+                );
+                assert_eq!(result.is_err(), invalid != 0);
+            }
+            let stored = n::SubnetMatrixReputation::<Runtime>::get(1);
+            assert_eq!(stored, if invalid == 0 { expected } else { original });
+            let events: Vec<_> = System::events()
+                .into_iter()
+                .filter_map(|event| match event.event {
+                    RuntimeEvent::Network(value) => Some(value.encode()),
+                    _ => None,
+                })
+                .collect();
+            (stored, events)
+        })
+    };
+    for invalid in 0..=2 {
+        assert_eq!(execute(false, invalid), execute(true, invalid));
+    }
+}
+
+#[test]
+fn matrix_owner_voting_native_and_precompile_match_and_enforce_limits() {
+    let execute = |precompile: bool, invalid: u8| {
+        crate::tests::npos::ext().execute_with(|| {
+            let owner = setup();
+            let q = n::PERCENTAGE_FACTOR_U128;
+            n::SubnetsData::<Runtime>::insert(
+                1,
+                n::SubnetData {
+                    id: 1,
+                    consensus_mechanism: n::ConsensusMechanism::Matrix,
+                    ..Default::default()
+                },
+            );
+            n::SubnetSlot::<Runtime>::insert(1, 0);
+            n::SubnetOwner::<Runtime>::insert(
+                1,
+                if invalid == 1 {
+                    AccountId::new([7; 32])
+                } else {
+                    owner.clone()
+                },
+            );
+            let mut limits = n::MatrixVotingBounds::default();
+            limits.max.validator_node_count_decay = q / 2;
+            n::MatrixVotingLimits::<Runtime>::put(limits);
+            let parameters = abi::MatrixVotingParameters {
+                validatorNodeCountDecay: if invalid == 2 { q / 2 + 1 } else { q / 3 },
+                validatorStakeWeightPower: q / 4,
+            };
+            let expected = convert::matrix_voting_parameters(&parameters);
+            let original = n::SubnetMatrixVotingParameters::<Runtime>::get(1);
+            System::reset_events();
+            if precompile {
+                let call = abi::ISubnets::ownerSetMatrixVotingParametersCall {
+                    subnetId: 1,
+                    parameters,
+                };
+                let result = Revive::bare_call(
+                    RuntimeOrigin::signed(owner),
+                    address(addresses::SUBNETS),
+                    U256::zero(),
+                    TransactionLimits::WeightAndDeposit {
+                        weight_limit: CONTRACT_WEIGHT,
+                        deposit_limit: TENSOR,
+                    },
+                    call.abi_encode(),
+                    &Default::default(),
+                );
+                assert_eq!(
+                    result.result.expect("precompile executes").did_revert(),
+                    invalid != 0
+                );
+            } else {
+                let result = Network::owner_set_matrix_voting_parameters(
+                    RuntimeOrigin::signed(owner),
+                    1,
+                    convert::matrix_voting_parameters(&parameters),
+                );
+                assert_eq!(result.is_err(), invalid != 0);
+            }
+            let stored = n::SubnetMatrixVotingParameters::<Runtime>::get(1);
+            assert_eq!(stored, if invalid == 0 { expected } else { original });
+            let events: Vec<_> = System::events()
+                .into_iter()
+                .filter_map(|event| match event.event {
+                    RuntimeEvent::Network(value) => Some(value.encode()),
+                    _ => None,
+                })
+                .collect();
+            (stored, events)
+        })
+    };
+    for invalid in 0..=2 {
+        assert_eq!(execute(false, invalid), execute(true, invalid));
+    }
+}
+
+#[test]
+fn matrix_owner_immunity_native_and_precompile_match_with_runtime_bounds() {
+    let execute = |precompile: bool, value: u32, invalid: u8| {
+        crate::tests::npos::ext().execute_with(|| {
+            let owner = setup();
+            n::SubnetsData::<Runtime>::insert(
+                1,
+                n::SubnetData {
+                    id: 1,
+                    consensus_mechanism: if invalid == 2 {
+                        n::ConsensusMechanism::Attestation
+                    } else {
+                        n::ConsensusMechanism::Matrix
+                    },
+                    ..Default::default()
+                },
+            );
+            n::SubnetOwner::<Runtime>::insert(
+                1,
+                if invalid == 1 {
+                    AccountId::new([7; 32])
+                } else {
+                    owner.clone()
+                },
+            );
+            let succeeds = invalid == 0 && (1..=100).contains(&value);
+            assert_eq!(
+                <Runtime as n::Config>::MinMatrixNodeImmunityEpochs::get(),
+                1
+            );
+            assert_eq!(
+                <Runtime as n::Config>::MaxMatrixNodeImmunityEpochs::get(),
+                100
+            );
+            assert_eq!(n::SubnetMatrixNodeImmunityEpochs::<Runtime>::get(1), 10);
+            System::reset_events();
+            if precompile {
+                let call =
+                    abi::ISubnets::ownerSetMatrixNodeImmunityEpochsCall { subnetId: 1, value };
+                let result = Revive::bare_call(
+                    RuntimeOrigin::signed(owner),
+                    address(addresses::SUBNETS),
+                    U256::zero(),
+                    TransactionLimits::WeightAndDeposit {
+                        weight_limit: CONTRACT_WEIGHT,
+                        deposit_limit: TENSOR,
+                    },
+                    call.abi_encode(),
+                    &Default::default(),
+                );
+                assert_eq!(
+                    result.result.expect("precompile executes").did_revert(),
+                    !succeeds
+                );
+            } else {
+                assert_eq!(
+                    Network::owner_set_matrix_node_immunity_epochs(
+                        RuntimeOrigin::signed(owner),
+                        1,
+                        value
+                    )
+                    .is_ok(),
+                    succeeds
+                );
+            }
+            let stored = n::SubnetMatrixNodeImmunityEpochs::<Runtime>::get(1);
+            assert_eq!(stored, if succeeds { value } else { 10 });
+            let events: Vec<_> = System::events()
+                .into_iter()
+                .filter_map(|event| match event.event {
+                    RuntimeEvent::Network(value) => Some(value.encode()),
+                    _ => None,
+                })
+                .collect();
+            (stored, events)
+        })
+    };
+    for (value, invalid) in [
+        (0, 0),
+        (1, 0),
+        (10, 0),
+        (100, 0),
+        (101, 0),
+        (10, 1),
+        (10, 2),
+    ] {
+        assert_eq!(
+            execute(false, value, invalid),
+            execute(true, value, invalid)
+        );
+    }
+}
+
+#[test]
+fn removed_consensus_update_reverts_even_for_a_registered_subnet_owner() {
+    crate::tests::npos::ext().execute_with(|| {
+        let owner = setup();
+        let subnet = n::SubnetData {
+            id: 1,
+            consensus_mechanism: n::ConsensusMechanism::Matrix,
+            ..Default::default()
+        };
+        n::SubnetsData::<Runtime>::insert(1, &subnet);
+        n::SubnetOwner::<Runtime>::insert(1, &owner);
+        // Former selector with ABI-encoded subnet ID 1 and Attestation (0).
+        let selector = pallet_revive::keccak_256(b"ownerSetConsensusMechanism(uint32,uint8)");
+        let mut input = vec![0u8; 68];
+        input[..4].copy_from_slice(&selector[..4]);
+        input[35] = 1;
+        let result = Revive::bare_call(
+            RuntimeOrigin::signed(owner),
+            address(addresses::SUBNETS),
+            U256::zero(),
+            TransactionLimits::WeightAndDeposit {
+                weight_limit: CONTRACT_WEIGHT,
+                deposit_limit: TENSOR,
+            },
+            input,
+            &Default::default(),
+        );
+        assert!(result.result.expect("precompile executes").did_revert());
+        assert_eq!(n::SubnetsData::<Runtime>::get(1), Some(subnet));
+    });
 }

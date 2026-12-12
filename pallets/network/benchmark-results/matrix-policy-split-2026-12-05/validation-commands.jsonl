@@ -1,0 +1,5 @@
+["cargo", "test", "--locked", "--offline", "-p", "pallet-network", "--features", "runtime-benchmarks"]
+["cargo", "build", "--locked", "--offline", "-p", "hypertensor-runtime", "--features", "runtime-benchmarks"]
+["cargo", "test", "--locked", "--offline", "-p", "hypertensor-runtime", "--features", "runtime-benchmarks"]
+["cargo", "test", "--locked", "--offline", "-p", "network-precompiles", "--features", "runtime-benchmarks"]
+["cargo", "test", "--locked", "--offline", "-p", "hypertensor-runtime", "--features", "runtime-benchmarks", "twelve_subnet_extrinsic_weight_report", "--", "--ignored", "--nocapture"]

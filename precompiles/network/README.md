@@ -2,7 +2,7 @@
 
 Six stateless Revive precompiles expose the network pallet through typed Solidity
 interfaces. They are compiled into the runtime; no contract deployment is needed.
-All 70 signed network extrinsics have one wrapper. The 81 collective-controlled
+All 75 signed network extrinsics have one wrapper. The 86 collective-controlled
 extrinsics are recorded as deferred in [coverage.json](coverage.json).
 
 | Interface | Address | Responsibility |
@@ -83,9 +83,18 @@ presence without expanding every attestor's metadata. Enum codes follow:
 - Node class: 0 queued, 1 probation, 2 active.
 - Round status: 0 elected, 1 proposed.
 
-Subnet owners configure qualifying probation inclusions with
+Attestation subnet owners configure qualifying probation inclusions with
 `ownerUpdateProbationRounds(subnetId, value)`. Probation nodes can be scored but
 cannot propose, attest, or receive node rewards. Bootstrap nodes enter Active directly.
+Matrix has one admitted state, represented as code 2 in this shared view. Nodes
+joining an active Matrix subnet can score and earn rewards from the next subnet
+epoch; Matrix rejects `ownerUpdateProbationRounds` and has no promotion policy.
+Owners set automatic-removal immunity through
+`ownerSetMatrixNodeImmunityEpochs(uint32 subnetId, uint32 value)` in `ISubnets`.
+The default is 10 eligible subnet epochs and runtime limits are 1–100. Updates
+apply to future Matrix rounds and preserve open snapshots. Collective removals
+and voluntary exits remain available. Read the setting and each round's protected
+IDs through native storage/RPC; the compact contract subnet view is unchanged.
 
 Unbondings are ordered by unlock block and limited by the runtime's hard ceiling.
 Commitment queries use the current Overwatch epoch. Epoch timing exposes the
@@ -147,3 +156,51 @@ routing and behavioral coverage. Shared ABI structs belong in `NetworkTypes.sol`
 The coverage tests detect added/removed extrinsics, missing selectors, and accidental
 governance exposure. Governance remains native until a separately designed council
 proposal/voting interface is implemented.
+
+Subnet registration requires `SubnetRegistration.consensusMechanism`: `0` for
+Attestation or `1` for Matrix. Other values revert. The field is part of the
+registration tuple and changes the `registerSubnet` selector; clients must use
+the current interface. Native callers supply `consensus_mechanism` in
+`RegistrationSubnetData`. The selected value is stored permanently in the subnet record;
+there is no native or contract mechanism-update call.
+
+Consensus calls enforce the subnet's selected mechanism through native dispatch:
+`proposeAttestation` and `attest` reject Matrix subnets;
+`commitMatrixScores` and `revealMatrixScores` reject Attestation subnets. Mechanism
+mismatches return the native `InvalidConsensusMechanism` error.
+
+Node limits use shared `MinSubnetNodes` (default 3) and independent
+`MaxAttestationSubnetNodes` (256) / `MaxMatrixSubnetNodes` (128) storage. Only the
+native collective calls update them: `set_subnet_node_limits(min, max_attestation,
+max_matrix)` changes all three together; `set_max_attestation_subnet_nodes(value)`
+and `set_max_matrix_subnet_nodes(value)` change only their respective caps.
+These calls require 4/5 approval and have no signed contract selectors. Registration and queue admission select the subnet's mechanism cap.
+
+Matrix algorithm parameters are governed by the native `set_matrix_config(parameters)` call,
+requiring `SuperMajorityCollectiveOrigin` (4/5 council approval in this runtime).
+There is no signed owner precompile selector for this operation. `MatrixConfig`
+is network-wide, writes immediately, and has no pending or per-subnet override.
+Existing rounds retain their snapshots. Matrix has no participation quorum setting.
+See the [Matrix reputation rules](../../pallets/network/src/consensus/matrix/README.md#accuracy-based-reputation).
+
+Subnet owners configure reputation separately through
+`ownerSetMatrixReputation(uint32,MatrixReputation)` in `ISubnets` (native
+`owner_set_matrix_reputation`). Its five Q18 fields are defined in `NetworkTypes.sol`.
+Native dispatch requires the exact subnet owner, a Matrix subnet, an unpaused
+network, and values within the collective bounds. Updates write current policy
+immediately, without a pending schedule; open rounds keep their snapshots.
+`set_matrix_reputation_bounds(bounds)` is collective-only and has no precompile
+selector. Read `MatrixReputationLimits`, `SubnetMatrixReputation`, and the round's
+`reputation` snapshot through native metadata-backed storage queries.
+
+Subnet owners set the two Matrix voting parameters through
+`ownerSetMatrixVotingParameters(uint32,MatrixVotingParameters)` in `ISubnets`
+(native `owner_set_matrix_voting_parameters`). The tuple contains
+`validatorNodeCountDecay` and `validatorStakeWeightPower`, in that order.
+The exact owner must sign, the subnet must use Matrix, and the network must be
+unpaused. Both default to Q18 `1e18`; owner requests must satisfy the inclusive
+collective `MatrixVotingLimits`. The native `set_matrix_voting_bounds(bounds)`
+call requires supermajority approval and has no signed precompile selector.
+Updates affect future snapshots; open rounds retain their voting parameters and
+stake. `MatrixConfig` contains only the collective-controlled accuracy weight,
+accuracy error threshold, and commit-phase percentage.

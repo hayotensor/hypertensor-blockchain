@@ -1,0 +1,333 @@
+    Blocking waiting for file lock on artifact directory
+warning: unused import: `string`
+  --> pallets/collective/src/lib.rs:48:25
+   |
+48 | use alloc::{boxed::Box, string, vec, vec::Vec};
+   |                         ^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: use of deprecated constant `pallet::RuntimeEvent::_w`: 
+                 It is deprecated to have `RuntimeEvent` associated type in the pallet config.
+                 Please instead remove it as it is redundant since associated bound gets appended automatically: 
+                 
+                 pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> { }.
+         
+                 For more info see:
+                     <https://github.com/paritytech/polkadot-sdk/pull/7229>
+   --> pallets/collective/src/lib.rs:219:14
+    |
+219 |         type RuntimeEvent: From<Event<Self, I>>
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: `pallet-collective` (lib) generated 2 warnings (run `cargo fix --lib -p pallet-collective` to apply 1 suggestion)
+   Compiling pallet-network v4.0.0-dev (/home/bob/hypertensor-blockchain-matrix/pallets/network)
+warning: unused import: `admin::*`
+  --> pallets/network/src/lib.rs:65:9
+   |
+65 | pub use admin::*;
+   |         ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `DispatchError`
+  --> pallets/network/src/consensus/attestation/subnet_validator.rs:19:37
+   |
+19 | use frame_support::pallet_prelude::{DispatchError, DispatchResultWithPostInfo};
+   |                                     ^^^^^^^^^^^^^
+
+warning: unused import: `sp_runtime::ArithmeticError`
+  --> pallets/network/src/consensus/attestation/subnet_validator.rs:20:5
+   |
+20 | use sp_runtime::ArithmeticError;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated constant `pallet::RuntimeEvent::_w`: 
+                 It is deprecated to have `RuntimeEvent` associated type in the pallet config.
+                 Please instead remove it as it is redundant since associated bound gets appended automatically: 
+                 
+                 pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> { }.
+         
+                 For more info see:
+                     <https://github.com/paritytech/polkadot-sdk/pull/7229>
+   --> pallets/network/src/lib.rs:219:14
+    |
+219 |         type RuntimeEvent: From<Event<Self>> + IsType<<Self as frame_system::Config>::RuntimeEvent>;
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/utilities/subnet_node.rs:374:68
+    |
+374 |                 TotalSubnetElectableNodes::<T>::mutate(subnet_id, |mut n| n.saturating_inc());
+    |                                                                    ----^
+    |                                                                    |
+    |                                                                    help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/utilities/subnet_node.rs:375:51
+    |
+375 |                 TotalElectableNodes::<T>::mutate(|mut n| n.saturating_inc());
+    |                                                   ----^
+    |                                                   |
+    |                                                   help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/utilities/subnet_node.rs:408:72
+    |
+408 |                     TotalSubnetElectableNodes::<T>::mutate(subnet_id, |mut n| n.saturating_dec());
+    |                                                                        ----^
+    |                                                                        |
+    |                                                                        help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/utilities/subnet_node.rs:409:55
+    |
+409 |                     TotalElectableNodes::<T>::mutate(|mut n| n.saturating_dec());
+    |                                                       ----^
+    |                                                       |
+    |                                                       help: remove this `mut`
+
+warning: value assigned to `delegate_reward_rate` is never read
+  --> pallets/network/src/utilities/validator.rs:74:40
+   |
+74 |         let mut delegate_reward_rate = params.delegate_reward_rate;
+   |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: maybe it is overwritten before being read?
+   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `weight` is never read
+    --> pallets/network/src/lib.rs:9088:17
+     |
+9088 | /                 weight = weight.saturating_add(Self::do_remove_subnet(
+9089 | |                     subnet_id,
+9090 | |                     SubnetRemovalReason::EnactmentPeriod,
+9091 | |                 ));
+     | |__________________^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `weight` is never read
+    --> pallets/network/src/lib.rs:9112:17
+     |
+9112 |                 weight = weight.saturating_add(Self::do_remove_subnet(subnet_id, removal_reason));
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `weight` is never read
+    --> pallets/network/src/lib.rs:9159:13
+     |
+9159 |             weight = weight.saturating_add(db_weight.reads(2));
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: variable does not need to be mutable
+     --> pallets/network/src/lib.rs:10225:13
+      |
+10225 |             mut subnet_node: SubnetNode,
+      |             ----^^^^^^^^^^^
+      |             |
+      |             help: remove this `mut`
+
+warning: unused variable: `db_weight`
+     --> pallets/network/src/lib.rs:10584:17
+      |
+10584 |             let db_weight = T::DbWeight::get();
+      |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_db_weight`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `block_number`
+     --> pallets/network/src/lib.rs:10828:24
+      |
+10828 |         fn on_finalize(block_number: BlockNumberFor<T>) {}
+      |                        ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_block_number`
+
+warning: associated function `handle_increase_account_delegate_stake` is never used
+   --> pallets/network/src/stake/subnet_delegate_staking.rs:174:19
+    |
+ 22 | impl<T: Config> Pallet<T> {
+    | ------------------------- associated function in this implementation
+...
+174 |     pub(crate) fn handle_increase_account_delegate_stake(
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated function `handle_increase_account_validator_delegate_stake` is never used
+   --> pallets/network/src/stake/validator_delegate_staking.rs:174:19
+    |
+ 22 | impl<T: Config> Pallet<T> {
+    | ------------------------- associated function in this implementation
+...
+174 |     pub(crate) fn handle_increase_account_validator_delegate_stake(
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `handle_validator_delegate_stake` is never used
+    --> pallets/network/src/bank/rewards.rs:1231:19
+     |
+  20 | impl<T: Config> Pallet<T> {
+     | ------------------------- associated function in this implementation
+...
+1231 |     pub(crate) fn handle_validator_delegate_stake(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused `Result` that must be used
+  --> pallets/network/src/utilities/reputation.rs:33:9
+   |
+33 | /         SubnetReputation::<T>::try_mutate(
+34 | |             subnet_id,
+35 | |             |n: &mut u128| -> Result<u128, DispatchError> {
+36 | |                 let prev_reputation = *n;
+...  |
+44 | |             },
+45 | |         );
+   | |_________^
+   |
+   = note: this `Result` may be an `Err` variant, which should be handled
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+33 |         let _ = SubnetReputation::<T>::try_mutate(
+   |         +++++++
+
+warning: unused `Result` that must be used
+  --> pallets/network/src/utilities/reputation.rs:49:9
+   |
+49 | /         SubnetReputation::<T>::try_mutate(
+50 | |             subnet_id,
+51 | |             |n: &mut u128| -> Result<u128, DispatchError> {
+52 | |                 let prev_reputation = *n;
+...  |
+60 | |             },
+61 | |         );
+   | |_________^
+   |
+   = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+   |
+49 |         let _ = SubnetReputation::<T>::try_mutate(
+   |         +++++++
+
+warning: `pallet-network` (lib) generated 20 warnings (run `cargo fix --lib -p pallet-network` to apply 10 suggestions)
+   Compiling pallet-collective v37.0.0 (/home/bob/hypertensor-blockchain-matrix/pallets/collective)
+warning: unused imports: `ConstU128` and `StorageVersion`
+  --> pallets/collective/src/tests.rs:24:14
+   |
+24 |     traits::{ConstU128, ConstU32, ConstU64, StorageVersion},
+   |              ^^^^^^^^^                      ^^^^^^^^^^^^^^
+
+warning: use of deprecated constant `tests::mock_democracy::pallet::RuntimeEvent::_w`: 
+                 It is deprecated to have `RuntimeEvent` associated type in the pallet config.
+                 Please instead remove it as it is redundant since associated bound gets appended automatically: 
+                 
+                 pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> { }.
+         
+                 For more info see:
+                     <https://github.com/paritytech/polkadot-sdk/pull/7229>
+  --> pallets/collective/src/tests.rs:88:18
+   |
+88 |             type RuntimeEvent: From<Event<Self>>
+   |                  ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated constant `pallet::RuntimeEvent::_w`: 
+                 It is deprecated to have `RuntimeEvent` associated type in the pallet config.
+                 Please instead remove it as it is redundant since associated bound gets appended automatically: 
+                 
+                 pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> { }.
+         
+                 For more info see:
+                     <https://github.com/paritytech/polkadot-sdk/pull/7229>
+   --> pallets/collective/src/lib.rs:219:14
+    |
+219 |         type RuntimeEvent: From<Event<Self, I>>
+    |              ^^^^^^^^^^^^
+
+warning: unused variable: `value`
+    --> pallets/collective/src/tests.rs:1964:13
+     |
+1964 |         let value = pallet_network::NetworkPaused::<Test>::get();
+     |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_value`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `BLOCKS_PER_HALVING` is never used
+  --> pallets/collective/src/tests.rs:62:11
+   |
+62 | pub const BLOCKS_PER_HALVING: BlockNumber = YEAR * 2;
+   |           ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `TARGET_MAX_TOTAL_SUPPLY` is never used
+  --> pallets/collective/src/tests.rs:63:11
+   |
+63 | pub const TARGET_MAX_TOTAL_SUPPLY: u128 = 2_800_000_000_000_000_000_000_000;
+   |           ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `INITIAL_REWARD_PER_BLOCK` is never used
+  --> pallets/collective/src/tests.rs:64:11
+   |
+64 | pub const INITIAL_REWARD_PER_BLOCK: u128 =
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `pallet-collective` (lib test) generated 8 warnings (1 duplicate) (run `cargo fix --lib -p pallet-collective --tests` to apply 2 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 32s
+     Running unittests src/lib.rs (target/debug/deps/pallet_collective-f56ece1737bc775d)
+
+running 36 tests
+test tests::genesis_build_panics_with_duplicate_members - should panic ... ok
+test tests::genesis_build_panics_with_too_many_members - should panic ... ok
+test tests::close_with_prime_works ... ok
+test tests::close_with_voting_prime_works ... ok
+test tests::initialize_members_sorts_members ... ok
+test tests::disapprove_proposal_works ... ok
+test tests::close_with_no_prime_but_majority_works ... ok
+test tests::correct_validate_and_get_proposal ... ok
+test tests::motions_approval_works ... ok
+test tests::motions_all_first_vote_free_works ... ok
+test tests::motions_approval_with_enough_votes_and_lower_voting_threshold_works ... ok
+test tests::close_works ... ok
+test tests::motions_basic_environment_works ... ok
+test tests::motions_ignoring_non_collective_proposals_works ... ok
+test tests::motions_disapproval_works ... ok
+test tests::proposal_network_min_subnet_delegate_stake_balance_vote_1_5 ... ok
+test tests::motions_ignoring_bad_index_collective_vote_works ... ok
+test tests::proposal_network_pallet_vote_1_3 ... ok
+test tests::proposal_network_min_subnet_delegate_stake_balance_vote_4_5 ... ok
+test tests::proposal_weight_limit_ignored_on_disapprove ... ok
+test tests::motion_with_no_votes_closes_with_disapproval ... ok
+test tests::proposal_network_pallet_vote_2_3 ... ok
+test tests::close_disapprove_does_not_care_about_weight_or_len ... ok
+test tests::motions_reproposing_disapproved_works ... ok
+test tests::propose_works ... ok
+test tests::test_genesis_config_builds ... ok
+test tests::proposal_weight_limit_works ... ok
+test tests::removal_of_old_voters_votes_works ... ok
+test tests::motions_ignoring_non_collective_votes_works ... ok
+test tests::proposal_weight_limit_works_on_approve ... ok
+test tests::test_network_pause ... ok
+test tests::set_members_with_prime_works ... ok
+test tests::motions_vote_after_works ... ok
+test tests::removal_of_old_voters_votes_works_with_set_members ... ok
+test tests::__construct_runtime_integrity_test::runtime_integrity_tests ... ok
+test tests::limit_active_proposals ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+   Doc-tests pallet_collective
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -7,33 +7,34 @@ use crate::{
     CurrentNodeBurnRate, DistributionData, Error, FinalSubnetEmissionWeights, FriendlyUidSubnetId,
     InitialValidatorData, LastConsensusValidatorNodeCountDecayUpdate,
     LastConsensusValidatorStakeWeightPowerUpdate, LastRegistrationCost,
-    LastSubnetDelegateStakeRewardsUpdate, LastSubnetRegistrationBlock, MaxBootnodes, MaxChurnLimit,
-    MaxDelegateStakePercentage, MaxMaxRegisteredNodes, MaxProbationRounds, MaxQueueEpochs,
-    MaxRegisteredNodes, MaxSubnetMinStake, MaxSubnetNodes, MaxSubnets, MinChurnLimit,
-    MinDelegateStakeDeposit, MinDelegateStakePercentage, MinMaxRegisteredNodes, MinProbationRounds,
-    MinQueueEpochs, MinRegistrationCost, MinSubnetDelegateStakeBalance, MinSubnetMinStake,
-    MinSubnetNodes, MinSubnetRegistrationEpochs, MinSubnetReputation, MultiaddrSubnetNodeId,
-    NetworkBytes, NetworkMaxStakeBalance, NodeBurnRateAlpha, NodeElectionSlotIndex,
-    NodeRegistrationInitialValidatorIds, NodeRegistrationsThisEpoch, NodeSubnetStake,
-    OverwatchNodeIndex, OverwatchSubnetWeights, PeerIdOverwatchNodeId, PeerIdSubnetNodeId,
-    PeerInfo, PendingSubnetNodeQueueEpochs, PendingSubnetOwner, PendingU32Update,
-    PrevSubnetActivationEpoch, ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData,
-    RegistrationCostDecayBlocks, RegistrationSubnetData, RequireSubnetRegistrationWhitelist,
-    SlotAssignment, SubnetBootnodeAccess, SubnetBootnodes, SubnetConsensusAttestorWeights,
-    SubnetConsensusSubmission, SubnetData, SubnetDelegateStakeRewardsPercentage,
-    SubnetElectedValidator, SubnetEnactmentEpochs, SubnetIdFriendlyUid, SubnetMaxStakeBalance,
-    SubnetMinStakeBalance, SubnetName, SubnetNetFlow, SubnetNetFlows, SubnetNode, SubnetNodeClass,
-    SubnetNodeClassification, SubnetNodeElectionSlots, SubnetNodeIdHotkey,
-    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeProbationProgress, SubnetNodeQueue,
-    SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData,
-    SubnetOwner, SubnetRegistrationEpoch, SubnetRegistrationEpochs, SubnetRegistrationWhitelist,
-    SubnetRemovalCheckInterval, SubnetRemovalReason, SubnetRepo, SubnetReputation,
-    SubnetReputationFactors, SubnetReputationFactorsConfig, SubnetSlot, SubnetState, SubnetsData,
-    TotalAccountDelegateStake, TotalActiveSubnets, TotalAdmittedNodes, TotalAdmittedSubnetNodes,
-    TotalDelegateStake, TotalElectableNodes, TotalNetworkUnbondingBalance, TotalNodes,
-    TotalOverwatchNodeStakeBalance, TotalQueuedSwapPrincipal, TotalStake,
-    TotalSubnetDelegateStakeBalance, TotalSubnetDelegateStakeShares, TotalSubnetElectableNodes,
-    TotalSubnetNodeUids, TotalSubnetNodes, TotalSubnetStake, TotalSubnetUids, TotalSubnets,
+    LastSubnetDelegateStakeRewardsUpdate, LastSubnetRegistrationBlock, MaxAttestationSubnetNodes,
+    MaxBootnodes, MaxChurnLimit, MaxDelegateStakePercentage, MaxMaxRegisteredNodes,
+    MaxProbationRounds, MaxQueueEpochs, MaxRegisteredNodes, MaxSubnetMinStake, MaxSubnets,
+    MinChurnLimit, MinDelegateStakeDeposit, MinDelegateStakePercentage, MinMaxRegisteredNodes,
+    MinProbationRounds, MinQueueEpochs, MinRegistrationCost, MinSubnetDelegateStakeBalance,
+    MinSubnetMinStake, MinSubnetNodes, MinSubnetRegistrationEpochs, MinSubnetReputation,
+    MultiaddrSubnetNodeId, NetworkBytes, NetworkMaxStakeBalance, NodeBurnRateAlpha,
+    NodeElectionSlotIndex, NodeRegistrationInitialValidatorIds, NodeRegistrationsThisEpoch,
+    NodeSubnetStake, OverwatchNodeIndex, OverwatchSubnetWeights, PeerIdOverwatchNodeId,
+    PeerIdSubnetNodeId, PeerInfo, PendingSubnetNodeQueueEpochs, PendingSubnetOwner,
+    PendingU32Update, PrevSubnetActivationEpoch, ProbationRounds, QueueImmunityEpochs,
+    QueuedSubnetNodesData, RegistrationCostDecayBlocks, RegistrationSubnetData,
+    RequireSubnetRegistrationWhitelist, SlotAssignment, SubnetBootnodeAccess, SubnetBootnodes,
+    SubnetConsensusAttestorWeights, SubnetConsensusSubmission, SubnetData,
+    SubnetDelegateStakeRewardsPercentage, SubnetElectedValidator, SubnetEnactmentEpochs,
+    SubnetIdFriendlyUid, SubnetMaxStakeBalance, SubnetMinStakeBalance, SubnetName, SubnetNetFlow,
+    SubnetNetFlows, SubnetNode, SubnetNodeClass, SubnetNodeClassification, SubnetNodeElectionSlots,
+    SubnetNodeIdHotkey, SubnetNodeMinWeightDecreaseReputationThreshold,
+    SubnetNodeProbationProgress, SubnetNodeQueue, SubnetNodeQueueEpochs, SubnetNodeReputation,
+    SubnetNodeValidatorId, SubnetNodesData, SubnetOwner, SubnetRegistrationEpoch,
+    SubnetRegistrationEpochs, SubnetRegistrationWhitelist, SubnetRemovalCheckInterval,
+    SubnetRemovalReason, SubnetRepo, SubnetReputation, SubnetReputationFactors,
+    SubnetReputationFactorsConfig, SubnetSlot, SubnetState, SubnetsData, TotalAccountDelegateStake,
+    TotalActiveSubnets, TotalAdmittedNodes, TotalAdmittedSubnetNodes, TotalDelegateStake,
+    TotalElectableNodes, TotalNetworkUnbondingBalance, TotalNodes, TotalOverwatchNodeStakeBalance,
+    TotalQueuedSwapPrincipal, TotalStake, TotalSubnetDelegateStakeBalance,
+    TotalSubnetDelegateStakeShares, TotalSubnetElectableNodes, TotalSubnetNodeUids,
+    TotalSubnetNodes, TotalSubnetStake, TotalSubnetUids, TotalSubnets,
     TotalValidatorDelegateStakeBalance, TotalValidatorIds, TotalValidatorNodes,
     UniqueParamSubnetNodeId, ValidatorColdkey, ValidatorNodeDelegateStakeWeights,
     ValidatorSubnetNodes, NETWORK_EPOCH_PRELIMINARIES_SLOT,
@@ -136,7 +137,7 @@ fn test_register_subnet() {
         let end = min_nodes + 1;
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -200,7 +201,7 @@ fn test_register_subnet_rejects_oversized_native_metadata() {
         let min_nodes = MinSubnetNodes::<Test>::get();
         let mut add_subnet_data = default_registration_subnet_data(
             TotalActiveSubnets::<Test>::get() + 1,
-            MaxSubnetNodes::<Test>::get(),
+            MaxAttestationSubnetNodes::<Test>::get(),
             b"subnet-name".to_vec(),
             0,
             min_nodes + 1,
@@ -262,7 +263,7 @@ fn test_register_subnet_rejects_too_many_initial_validator_identities() {
 
         let mut add_subnet_data = default_registration_subnet_data(
             TotalActiveSubnets::<Test>::get() + 1,
-            MaxSubnetNodes::<Test>::get(),
+            MaxAttestationSubnetNodes::<Test>::get(),
             b"subnet-name".to_vec(),
             0,
             MinSubnetNodes::<Test>::get() + 1,
@@ -295,7 +296,7 @@ fn test_register_subnet_respects_global_registration_whitelist() {
         let subnet_id = TotalSubnetUids::<Test>::get().saturating_add(1);
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             TotalActiveSubnets::<Test>::get() + 1,
-            MaxSubnetNodes::<Test>::get(),
+            MaxAttestationSubnetNodes::<Test>::get(),
             subnet_name.clone().into(),
             0,
             MinSubnetNodes::<Test>::get() + 1,
@@ -896,7 +897,7 @@ fn test_register_subnet_no_available_slot_does_not_commit_partial_state() {
         let subnet_name: Vec<u8> = "subnet-no-slot".into();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             TotalActiveSubnets::<Test>::get() + 1,
-            MaxSubnetNodes::<Test>::get(),
+            MaxAttestationSubnetNodes::<Test>::get(),
             subnet_name.clone().into(),
             0,
             MinSubnetNodes::<Test>::get() + 1,
@@ -994,7 +995,7 @@ fn test_register_subnet_exists_error() {
         let end = min_nodes + 1;
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -1047,7 +1048,7 @@ fn test_register_subnet_repo_error() {
         let end = min_nodes + 1;
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let mut add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -1099,7 +1100,7 @@ fn test_register_subnet_repo_error() {
 //         let end = min_nodes + 1;
 
 //         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-//         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+//         let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 // let mut add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
 //     subnets,
 //     max_subnet_nodes,
@@ -1349,7 +1350,7 @@ fn test_register_subnet_errors() {
         let end = min_nodes + 1;
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let mut add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -1508,7 +1509,7 @@ fn test_register_subnet_not_enough_balance_err() {
         let end = min_nodes + 1;
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -1551,7 +1552,7 @@ fn test_activate_subnet() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -1680,7 +1681,7 @@ fn test_activate_subnet_anytime() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -1804,7 +1805,7 @@ fn test_activate_subnet_conditions_not_met_in_registration_period() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -1870,7 +1871,7 @@ fn test_activate_subnet_invalid_subnet_id_error() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -1970,7 +1971,7 @@ fn test_activate_subnet_already_activated_err() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -2094,7 +2095,7 @@ fn test_activate_subnet_min_subnet_registration_epochs_not_met_error() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -2214,7 +2215,7 @@ fn test_activate_subnet_enactment_period_remove_subnet() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -2347,7 +2348,7 @@ fn test_activate_subnet_min_subnet_nodes_remove_subnet() {
         let end = min_nodes + 1;
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -2421,7 +2422,7 @@ fn test_activate_subnet_delegate_withdrawal_allows_funding_and_retry() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let add_subnet_data: RegistrationSubnetData<Test> = default_registration_subnet_data(
             subnets,
             max_subnet_nodes,
@@ -2930,7 +2931,7 @@ fn test_update_bootnode_owner_updates() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -3201,7 +3202,7 @@ fn test_excess_subnet_removal_lowest_delegate_stake_fail2() {
 //         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 //         let max_subnets = MaxSubnets::<Test>::get();
 //         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-//         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+//         let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 //         let end = 4;
 
 //         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -3249,7 +3250,7 @@ fn test_excess_subnet_removal_lowest_delegate_stake_fail2() {
 
 //         let subnets = TotalActiveSubnets::<Test>::get() + 1;
 //         let max_subnets = MaxSubnets::<Test>::get();
-//         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+//         let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
 //         let owner_coldkey = account(subnets * max_subnets * max_subnet_nodes);
 //         let owner_hotkey = account(subnets * max_subnets * max_subnet_nodes + 1);

@@ -1,0 +1,5 @@
+benchmark,nodes,maximum_execution_plus_db_ms,estimated_proof_bytes,reads,writes
+capacity_matrix_commit,128,1.0764690000000001,12778,16,3
+capacity_matrix_reveal,128,1.1660270000000001,14339,17,3
+capacity_matrix_commit_loaded,128,1.3837650000000001,17702,17,3
+capacity_matrix_reveal_loaded,128,1.329501,19263,18,3

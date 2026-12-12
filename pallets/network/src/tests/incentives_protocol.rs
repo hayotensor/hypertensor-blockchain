@@ -4,24 +4,25 @@ use crate::{
     AccountSubnetDelegateStakeShares, AccountValidatorDelegateStakeShares, BaseValidatorReward,
     ColdkeyValidatorId, ConsensusSubmissionData, ConsensusValidatorIdentityAttestationPercentage,
     ConsensusValidatorNodeCountDecay, ConsensusValidatorStakeWeightPower, DelegateAccountStake,
-    DelegateStakeSubnetRemovalInterval, Error, FinalSubnetEmissionWeights, MaxSubnetNodes,
-    MaxSubnets, MinSubnetMinStake, MinSubnetNodeReputation, MinSubnetNodes, MinSubnetReputation,
-    NodeSubnetStake, PeerInfo, PendingAdmittedNodeRemovals, ProbationRounds, QueueImmunityEpochs,
-    QueuedSubnetNodesData, RewardsData, SubnetConsensusAttestorWeights, SubnetConsensusSubmission,
-    SubnetData, SubnetElectedValidator, SubnetName, SubnetNode, SubnetNodeClass,
-    SubnetNodeClassification, SubnetNodeConsensusData, SubnetNodeElectionSlots,
-    SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeProbationProgress, SubnetNodeQueue,
-    SubnetNodeQueueEpochs, SubnetNodeReputation, SubnetNodeValidatorId, SubnetNodesData,
-    SubnetOwner, SubnetRemovalReason, SubnetReputation, SubnetReputationFactorsConfig, SubnetState,
-    SubnetsData, TotalActiveSubnets, TotalDelegateStake, TotalSubnetDelegateStakeBalance,
-    TotalSubnetDelegateStakeCirculatingShares, TotalSubnetDelegateStakeShares, TotalSubnetNodeUids,
-    TotalSubnetNodes, TotalSubnetUids, TotalValidatorDelegateStakeBalance, TotalValidatorNodes,
-    ValidatorAbsentSubnetReputationFactor, ValidatorColdkey, ValidatorDelegateStakeBalance,
-    ValidatorDelegateStakeCirculatingShares, ValidatorDelegateStakeShares,
-    ValidatorNodeDelegateStakeWeightUpdateInterval, ValidatorNodeDelegateStakeWeights,
-    ValidatorSubnetNodes, ValidatorsData, NETWORK_EPOCH_PRELIMINARIES_SLOT,
+    DelegateStakeSubnetRemovalInterval, Error, FinalSubnetEmissionWeights,
+    MaxAttestationSubnetNodes, MaxSubnets, MinSubnetMinStake, MinSubnetNodeReputation,
+    MinSubnetNodes, MinSubnetReputation, NodeSubnetStake, PeerInfo, PendingAdmittedNodeRemovals,
+    ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData, RewardsData,
+    SubnetConsensusAttestorWeights, SubnetConsensusSubmission, SubnetData, SubnetElectedValidator,
+    SubnetName, SubnetNode, SubnetNodeClass, SubnetNodeClassification, SubnetNodeConsensusData,
+    SubnetNodeElectionSlots, SubnetNodeMinWeightDecreaseReputationThreshold,
+    SubnetNodeProbationProgress, SubnetNodeQueue, SubnetNodeQueueEpochs, SubnetNodeReputation,
+    SubnetNodeValidatorId, SubnetNodesData, SubnetOwner, SubnetRemovalReason, SubnetReputation,
+    SubnetReputationFactorsConfig, SubnetState, SubnetsData, TotalActiveSubnets,
+    TotalDelegateStake, TotalSubnetDelegateStakeBalance, TotalSubnetDelegateStakeCirculatingShares,
+    TotalSubnetDelegateStakeShares, TotalSubnetNodeUids, TotalSubnetNodes, TotalSubnetUids,
+    TotalValidatorDelegateStakeBalance, TotalValidatorNodes, ValidatorAbsentSubnetReputationFactor,
+    ValidatorColdkey, ValidatorDelegateStakeBalance, ValidatorDelegateStakeCirculatingShares,
+    ValidatorDelegateStakeShares, ValidatorNodeDelegateStakeWeightUpdateInterval,
+    ValidatorNodeDelegateStakeWeights, ValidatorSubnetNodes, ValidatorsData,
+    NETWORK_EPOCH_PRELIMINARIES_SLOT,
 };
-use crate::{AttestEntry, ConsensusPolicySnapshot, Event, SubnetReputationFactors};
+use crate::{AttestEntry, AttestationPolicySnapshot, Event, SubnetReputationFactors};
 use frame_support::dispatch::{DispatchResultWithPostInfo, Pays};
 use frame_support::pallet_prelude::DispatchResult;
 use frame_support::traits::Currency;
@@ -130,7 +131,7 @@ fn build_elected_subnet_for_consensus_with_candidate_setup(
     let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
     let subnet_uid = TotalSubnetUids::<Test>::get() + 1;
     let subnet_id_key_offset = get_subnet_id_key_offset(subnet_uid);
-    let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+    let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
     build_activated_subnet(
         subnet_name.clone(),
@@ -177,7 +178,6 @@ fn build_elected_subnet_for_consensus_with_candidate_setup(
 
 fn calculate_fixture_attestor_weights(
     subnet_id: u32,
-    subnet_epoch: u32,
     node_ids: &[u32],
 ) -> Result<crate::ConsensusAttestorWeightSnapshot, Error<Test>> {
     let identities = node_ids
@@ -188,9 +188,9 @@ fn calculate_fixture_attestor_weights(
                 .ok_or(Error::<Test>::InvalidSubnetNodeId)
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
-    Ok(Network::snapshot_consensus_attestor_weights(
+    Ok(Network::snapshot_consensus_voting_weights(
         subnet_id,
-        &Network::consensus_policy_snapshot(subnet_id),
+        &Network::attestation_policy_snapshot(subnet_id),
         &identities,
     ))
 }
@@ -550,7 +550,7 @@ fn test_propose_attestation() {
         let subnets = TotalSubnetUids::<Test>::get() + 1;
         let subnet_id_key_offset = get_subnet_id_key_offset(subnets);
 
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 12;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -664,7 +664,7 @@ fn test_propose_attestation() {
 #[test]
 fn test_propose_attestation_requires_elected_subnet_node_hotkey() {
     new_test_ext().execute_with(|| {
-        let node_count = MaxSubnetNodes::<Test>::get().min(12).max(3);
+        let node_count = MaxAttestationSubnetNodes::<Test>::get().min(12).max(3);
         let (subnet_id, subnet_epoch, elected_node_id, elected_hotkey, consensus_data) =
             build_elected_subnet_for_consensus("subnet-name".into(), node_count);
 
@@ -726,7 +726,7 @@ fn test_propose_attestation_requires_elected_subnet_node_hotkey() {
 #[test]
 fn test_propose_attestation_canonicalizes_duplicate_scores_to_lowest_score() {
     new_test_ext().execute_with(|| {
-        let node_count = MaxSubnetNodes::<Test>::get().min(12).max(3);
+        let node_count = MaxAttestationSubnetNodes::<Test>::get().min(12).max(3);
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
             build_elected_subnet_for_consensus("subnet-name".into(), node_count);
 
@@ -810,7 +810,7 @@ fn test_propose_attestation_canonicalizes_duplicate_scores_to_lowest_score() {
 #[test]
 fn test_propose_attestation_duplicate_overflow_uses_lower_score_before_sum() {
     new_test_ext().execute_with(|| {
-        let node_count = MaxSubnetNodes::<Test>::get().min(12).max(2);
+        let node_count = MaxAttestationSubnetNodes::<Test>::get().min(12).max(2);
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
             build_elected_subnet_for_consensus("subnet-name".into(), node_count);
 
@@ -1098,7 +1098,7 @@ fn test_proposal_summaries_cover_empty_zero_filtered_and_max_scores() {
 #[test]
 fn test_precheck_missing_weight_snapshot_returns_none() {
     new_test_ext().execute_with(|| {
-        let node_count = MaxSubnetNodes::<Test>::get().min(12).max(3);
+        let node_count = MaxAttestationSubnetNodes::<Test>::get().min(12).max(3);
         let (subnet_id, subnet_epoch, elected_node_id, hotkey, base_data) =
             build_elected_subnet_for_consensus("subnet-name".into(), node_count);
 
@@ -1150,7 +1150,7 @@ fn test_consensus_snapshot_default_stake_weight_power_preserves_raw_allocations(
             ],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 75);
@@ -1178,7 +1178,7 @@ fn test_consensus_snapshot_stake_weight_power_sqrt_compresses_and_normalizes_90_
             ],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
         let normalized_high_weight =
             Network::percent_div(snapshot.weights[&1], snapshot.total_weight);
         // Powered weights pass through f64 before returning to 1e18 fixed-point values.
@@ -1217,7 +1217,7 @@ fn test_consensus_snapshot_zero_stake_weight_power_equalizes_only_positive_weigh
             ],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.weights[&1], percentage_factor);
         assert_eq!(snapshot.weights[&2], percentage_factor);
@@ -1253,7 +1253,7 @@ fn test_consensus_snapshot_stake_weight_power_runs_after_node_count_decay() {
             &[(subnet_id, 2, Network::percentage_factor_as_u128())],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         // Node 1's raw weight is first decayed from 100 to 50, matching node 2's raw weight.
         // Applying the square-root power afterward therefore leaves them with equal shares.
@@ -1269,8 +1269,6 @@ fn test_consensus_snapshot_stake_weight_power_runs_after_node_count_decay() {
 fn test_new_consensus_snapshot_uses_current_owner_controls() {
     new_test_ext().execute_with(|| {
         let subnet_id = 1;
-        let subnet_epoch = 7;
-        let effective_subnet_epoch = subnet_epoch + 1;
         let multi_node_validator_id = 10;
         let single_node_validator_id = 20;
         let validator_ids = vec![1, 2];
@@ -1294,23 +1292,21 @@ fn test_new_consensus_snapshot_uses_current_owner_controls() {
         );
 
         let current_snapshot =
-            calculate_fixture_attestor_weights(subnet_id, subnet_epoch, &validator_ids).unwrap();
+            calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
         assert_eq!(current_snapshot.weights[&1], 100);
         assert_eq!(current_snapshot.weights[&2], 50);
         assert_eq!(current_snapshot.total_weight, 150);
 
         ConsensusValidatorNodeCountDecay::<Test>::insert(subnet_id, 0);
         let decayed_snapshot =
-            calculate_fixture_attestor_weights(subnet_id, effective_subnet_epoch, &validator_ids)
-                .unwrap();
+            calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
         assert_eq!(decayed_snapshot.weights[&1], 50);
         assert_eq!(decayed_snapshot.weights[&2], 50);
         assert_eq!(decayed_snapshot.total_weight, 100);
 
         ConsensusValidatorStakeWeightPower::<Test>::insert(subnet_id, 0);
         let powered_snapshot =
-            calculate_fixture_attestor_weights(subnet_id, effective_subnet_epoch, &validator_ids)
-                .unwrap();
+            calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
         assert_eq!(powered_snapshot.weights[&1], percentage_factor);
         assert_eq!(powered_snapshot.weights[&2], percentage_factor);
         assert_eq!(powered_snapshot.total_weight, percentage_factor * 2);
@@ -1328,7 +1324,7 @@ fn test_consensus_snapshot_empty_allocation_map_has_zero_weight() {
         set_subnet_node_validator(subnet_id, 2, validator_id);
         ValidatorDelegateStakeBalance::<Test>::insert(validator_id, 100);
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 0);
         assert_eq!(snapshot.weights[&1], 0);
@@ -1357,7 +1353,7 @@ fn test_consensus_snapshot_zero_allocation_node_gets_zero_weight() {
             ],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 100);
@@ -1392,7 +1388,7 @@ fn test_consensus_snapshot_mixes_multi_node_and_single_node_validator_weights() 
             &[(subnet_id, 3, Network::percentage_factor_as_u128())],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 140);
         assert_eq!(snapshot.weights[&1], 60);
@@ -1421,7 +1417,7 @@ fn test_consensus_snapshot_zero_delegate_stake_has_zero_weight() {
             ],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 0);
         assert_eq!(snapshot.weights[&1], 0);
@@ -1445,9 +1441,9 @@ fn test_consensus_snapshot_uses_supplied_identity_mapping() {
         );
 
         SubnetNodeValidatorId::<Test>::remove(subnet_id, 1);
-        let snapshot = Network::snapshot_consensus_attestor_weights(
+        let snapshot = Network::snapshot_consensus_voting_weights(
             subnet_id,
-            &Network::consensus_policy_snapshot(subnet_id),
+            &Network::attestation_policy_snapshot(subnet_id),
             &BTreeMap::from([(1, validator_id)]),
         );
         assert_eq!(snapshot.weights, BTreeMap::from([(1, 9)]));
@@ -1477,7 +1473,7 @@ fn test_consensus_snapshot_node_count_decay_half_reduces_validator_total_weight(
             ],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 200);
         assert_eq!(snapshot.weights[&1], 50);
@@ -1510,7 +1506,7 @@ fn test_consensus_snapshot_node_count_decay_zero_applies_linear_node_count_penal
             ],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 25);
@@ -1536,7 +1532,7 @@ fn test_consensus_snapshot_node_count_decay_does_not_penalize_single_node_valida
             &[(subnet_id, 1, Network::percentage_factor_as_u128())],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 100);
@@ -1572,7 +1568,7 @@ fn test_consensus_snapshot_node_count_decay_uses_validator_subnet_node_count() {
             ],
         );
 
-        let snapshot = calculate_fixture_attestor_weights(subnet_id, 0, &validator_ids).unwrap();
+        let snapshot = calculate_fixture_attestor_weights(subnet_id, &validator_ids).unwrap();
 
         assert_eq!(snapshot.total_weight, 100);
         assert_eq!(snapshot.weights[&1], 100);
@@ -2630,7 +2626,7 @@ fn test_post_election_withdrawal_allocation_and_node_count_apply_to_next_round()
                 (subnet_id, queued_node_id, test_percent(3, 4))
             ],
         ));
-        let changed = Network::snapshot_consensus_attestor_weights(
+        let changed = Network::snapshot_consensus_voting_weights(
             subnet_id,
             &round.policy,
             &round.eligible_validator_identity_ids,
@@ -2664,7 +2660,7 @@ fn test_post_election_withdrawal_allocation_and_node_count_apply_to_next_round()
         );
 
         set_block_to_subnet_slot_epoch(subnet_epoch + 1, subnet_id);
-        let next_expected = Network::snapshot_consensus_attestor_weights(
+        let next_expected = Network::snapshot_consensus_voting_weights(
             subnet_id,
             &round.policy,
             &round.eligible_validator_identity_ids,
@@ -2820,7 +2816,7 @@ fn test_validator_absent_propose_attestation_decrease_reputation() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 12;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -2898,7 +2894,7 @@ fn test_validator_absent_propose_attestation_decrease_reputation() {
 // //         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
 // //         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-// //         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+// //         let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 // //         let end = 12;
 
 // //         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -2968,7 +2964,7 @@ fn test_propose_attestation_no_validator_elected_error() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         build_activated_subnet(subnet_name.clone(), 0, 12, deposit_amount, stake_amount);
 
@@ -3010,7 +3006,7 @@ fn test_propose_attestation_after_slot_error() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         build_activated_subnet(subnet_name.clone(), 0, 12, deposit_amount, stake_amount);
 
@@ -3062,7 +3058,7 @@ fn test_propose_attestation_score_overflow_error() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         build_activated_subnet(subnet_name.clone(), 0, 12, deposit_amount, stake_amount);
 
@@ -3118,7 +3114,7 @@ fn test_propose_attestation_invalid_validator() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         build_activated_subnet(subnet_name.clone(), 0, 0, deposit_amount, stake_amount);
 
@@ -3176,7 +3172,7 @@ fn test_attest() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         build_activated_subnet(subnet_name.clone(), 0, 0, deposit_amount, stake_amount);
 
@@ -3267,7 +3263,7 @@ fn test_attest() {
 #[test]
 fn test_attest_requires_hotkey_for_subnet_node_id_in_subnet() {
     new_test_ext().execute_with(|| {
-        let node_count = MaxSubnetNodes::<Test>::get().min(12).max(4);
+        let node_count = MaxAttestationSubnetNodes::<Test>::get().min(12).max(4);
         let (subnet_id, subnet_epoch, elected_node_id, elected_hotkey, consensus_data) =
             build_elected_subnet_for_consensus("subnet-name".into(), node_count);
 
@@ -3337,7 +3333,7 @@ fn test_attest_requires_hotkey_for_subnet_node_id_in_subnet() {
 #[test]
 fn test_attest_requires_node_override_hotkey_when_set() {
     new_test_ext().execute_with(|| {
-        let node_count = MaxSubnetNodes::<Test>::get().min(12).max(4);
+        let node_count = MaxAttestationSubnetNodes::<Test>::get().min(12).max(4);
         let (subnet_id, subnet_epoch, elected_node_id, elected_hotkey, consensus_data) =
             build_elected_subnet_for_consensus("subnet-name".into(), node_count);
 
@@ -3411,7 +3407,7 @@ fn test_attest_invalid_hotkey_subnet_node_id() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         build_activated_subnet(subnet_name.clone(), 0, 0, deposit_amount, stake_amount);
 
@@ -3483,7 +3479,7 @@ fn test_attest_invalid_subnet_node_classification() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         build_activated_subnet(subnet_name.clone(), 0, 0, deposit_amount, stake_amount);
 
@@ -3593,7 +3589,7 @@ fn test_attest_invalid_subnet_node_id() {
         let subnets = TotalSubnetUids::<Test>::get() + 1;
         let subnet_id_key_offset = get_subnet_id_key_offset(subnets);
 
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -3672,7 +3668,7 @@ fn test_attest_last_block_error() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         build_activated_subnet(
             subnet_name.clone(),
@@ -3752,7 +3748,7 @@ fn test_attest_no_submission_err() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         build_activated_subnet(subnet_name.clone(), 0, 0, deposit_amount, stake_amount);
 
@@ -3802,7 +3798,7 @@ fn test_attest_already_attested_err() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(subnet_name.clone(), 0, 0, deposit_amount, stake_amount);
@@ -3909,7 +3905,7 @@ fn test_distribute_rewards() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -4125,7 +4121,7 @@ fn test_distribute_rewards_node_gets_reward_after_removal() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -4376,7 +4372,7 @@ fn test_distribute_rewards_delegate_account_50_percent() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -4614,7 +4610,7 @@ fn test_distribute_rewards_fork() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -4828,7 +4824,7 @@ fn test_distribute_rewards_prioritized_queue_node_id() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -4911,7 +4907,7 @@ fn test_distribute_rewards_remove_queue_node_id() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -5012,7 +5008,7 @@ fn test_distribute_rewards_non_consensus_reputation() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let non_consensus_count: u32 = (max_subnet_nodes as f64 * 0.66) as u32 - 1;
         build_activated_subnet(
@@ -5222,7 +5218,7 @@ fn run_strong_rejection_attestor_reputation_case(
         let starting_pool_balance = 500;
         let percentage_factor = Network::percentage_factor_as_u128();
         let reputation_factors = SubnetReputationFactors::default();
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             min_attestation_percentage: test_percent(2, 3),
             strong_rejection_threshold: strong_rejection_threshold,
             reputation_factors,
@@ -5568,7 +5564,7 @@ fn test_distribute_rewards_absent_consensus_reputation() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let non_consensus_count: u32 = (max_subnet_nodes as f64 * 0.66) as u32 - 1;
         build_activated_subnet(
@@ -5692,7 +5688,7 @@ fn test_distribute_rewards_absent_consensus_then_in_consensus_reputation() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let non_consensus_count: u32 = (max_subnet_nodes as f64 * 0.66) as u32 - 1;
         build_activated_subnet(
@@ -5915,7 +5911,7 @@ fn test_distribute_rewards_below_min_weight_reputation() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let non_consensus_count: u32 = (max_subnet_nodes as f64 * 0.66) as u32 - 1;
         build_activated_subnet(
@@ -6542,7 +6538,7 @@ fn test_attestor_reward_factor_never_falls_below_integer_fallback() {
         percentage_factor - 1,
         percentage_factor,
     ] {
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             attestor_min_reward_factor: minimum,
             attestor_reward_exponent: 10,
             ..Default::default()
@@ -6999,7 +6995,7 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let majority = (Network::get_percent_as_f64(
             <Test as crate::Config>::SuperMajorityAttestationRatio::get(),
@@ -7161,7 +7157,7 @@ fn test_distribute_rewards_non_attest_vast_majoriy_reputation_remove_node() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let majority = (Network::get_percent_as_f64(
             <Test as crate::Config>::SuperMajorityAttestationRatio::get(),
@@ -7353,7 +7349,7 @@ fn test_missing_proposal_uses_zero_support_slashes_and_one_absence_penalty() {
         build_activated_subnet(
             subnet_name.clone(),
             0,
-            MaxSubnetNodes::<Test>::get(),
+            MaxAttestationSubnetNodes::<Test>::get(),
             10_000_000_000_000_000_000_000,
             MinSubnetMinStake::<Test>::get(),
         );
@@ -7470,7 +7466,7 @@ fn test_distribute_rewards_under_min_attest_slash_subnet_node() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -7645,7 +7641,7 @@ fn test_distribute_rewards_fork_under_min_attest_slash_subnet_node() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -7812,7 +7808,7 @@ fn test_distribute_rewards_fork_remove_node_at_min_reputation() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -7948,7 +7944,7 @@ fn test_distribute_rewards_fork_no_score_submitted_decrease_reputation() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = max_subnet_nodes - 1;
 
@@ -8079,7 +8075,7 @@ fn test_distribute_rewards_late_validator_and_attestors() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -8268,7 +8264,7 @@ fn test_distribute_rewards_fork_late_validator_and_attestors() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -8458,7 +8454,7 @@ fn test_attest_increase_reputation_when_included() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -8602,7 +8598,7 @@ fn test_distribute_rewards_node_delegate_stake() {
         let subnets = TotalSubnetUids::<Test>::get() + 1;
         let subnet_id_key_offset = get_subnet_id_key_offset(subnets);
 
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -8766,7 +8762,7 @@ fn test_distribute_rewards_fork_node_delegate_stake() {
         let subnets = TotalSubnetUids::<Test>::get() + 1;
         let subnet_id_key_offset = get_subnet_id_key_offset(subnets);
 
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -9014,7 +9010,7 @@ fn test_propose_attestation_epoch_progression_0() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -9110,7 +9106,7 @@ fn test_propose_attestation_epoch_progression_50() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -9208,7 +9204,7 @@ fn test_propose_attestation_epoch_progression_99() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -9309,7 +9305,7 @@ fn test_propose_attestation_epoch_progression_100() {
 
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         build_activated_subnet(
@@ -9410,6 +9406,7 @@ fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
     new_test_ext().execute_with(|| {
         System::set_block_number(1);
         let subnet_id = 1;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let subnet_node_id = 1;
         let validator_id = 1;
         let owner = account(1);
@@ -9418,7 +9415,7 @@ fn test_zero_score_rounds_forfeit_subnet_rewards_without_carry() {
         let base_validator_reward = 100;
         let initial_node_stake = 10_000;
 
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             min_attestation_percentage: test_percent(2, 3),
             super_majority_attestation_ratio: test_percent(2, 3),
             base_validator_reward,

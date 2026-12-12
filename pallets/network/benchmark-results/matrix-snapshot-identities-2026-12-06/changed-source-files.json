@@ -1,0 +1,14 @@
+[
+  "pallets/network/src/benchmarking/matrix.rs",
+  "pallets/network/src/benchmarking.rs",
+  "pallets/network/src/consensus/matrix/math.rs",
+  "pallets/network/src/consensus/matrix/mod.rs",
+  "pallets/network/src/consensus/matrix/settlement.rs",
+  "pallets/network/src/consensus/matrix/types.rs",
+  "pallets/network/src/tests/consensus_mechanism_gates.rs",
+  "pallets/network/src/tests/matrix.rs",
+  "pallets/network/src/tests/matrix_immunity.rs",
+  "pallets/network/src/tests/slot_mechanisms.rs",
+  "pallets/network/src/utilities/slot.rs",
+  "runtime/src/tests/matrix_capacity.rs"
+]
