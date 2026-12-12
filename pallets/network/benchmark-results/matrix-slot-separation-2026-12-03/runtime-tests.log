@@ -1,0 +1,163 @@
+running 87 tests
+test test_genesis_config_builds ... ok
+test __construct_runtime_integrity_test::runtime_integrity_tests ... ok
+test tests::npos::native_account_identity_and_consensus_keys_are_valid ... ok
+test tests::npos::both_consensus_keys_have_historical_ownership_proofs ... ok
+matrix_weight_limit,block,2000000000000,33554432
+matrix_weight_limit,network_hook,1000000000000,16777216
+matrix_weight_limit,normal,1500000000000,25165824
+matrix_weight_limit,base_block,431614000,0
+matrix_normal_length,3932160
+matrix_signed_overhead,commit,595787000,8675,149
+matrix_current_declared,commit,29745787000,139896,149
+matrix_signed_overhead,reveal,595787000,8675,1410
+matrix_current_declared,reveal,29745787000,141157,1410
+test tests::matrix_capacity::matrix_signed_transaction_overhead ... ok
+matrix_signed_block,commit,33,1001978034473,16906085,1983589005473,21522653
+2026-12-04T01:36:13.396265Z  WARN runtime::grandpa: rejecting unsigned report equivocation transaction because it is not local/in-block.    
+test tests::npos::bonded_stake_is_held_and_cannot_be_transferred ... ok
+test tests::npos::grandpa_equivocation_queues_a_slash_for_the_native_validator ... ok
+test tests::npos::rotating_keys_preserves_historical_proofs_for_both_consensus_engines ... ok
+2026-12-04T01:36:14.528427Z  WARN runtime::babe: rejecting unsigned report equivocation transaction because it is not local/in-block.    
+test tests::npos::genesis_staking_caps_are_bounded_and_seats_stay_below_them ... ok
+test tests::npos::first_block_of_new_validator_set_rewards_its_actual_author_in_the_new_era ... ok
+test tests::npos::session_keys_require_owner_bound_proofs_and_refund_the_key_deposit ... ok
+test tests::production::congestion_fees_recover_from_the_floor_in_both_weight_dimensions ... ok
+class Normal: max_total=Some(Weight { ref_time: 1500000000000, proof_size: 25165824 }), max_extrinsic=Some(Weight { ref_time: 1299891843000, proof_size: 21810381 }), reserved=Some(Weight { ref_time: 0, proof_size: 0 }), base_extrinsic=Weight { ref_time: 108157000, proof_size: 0 }
+class Operational: max_total=Some(Weight { ref_time: 2000000000000, proof_size: 33554432 }), max_extrinsic=Some(Weight { ref_time: 1799891843000, proof_size: 30198989 }), reserved=Some(Weight { ref_time: 500000000000, proof_size: 8388608 }), base_extrinsic=Weight { ref_time: 108157000, proof_size: 0 }
+maximum_subnet_slot before other hooks: whole_headroom=Weight { ref_time: 1377629871357, proof_size: 20074883 }, normal_headroom=Weight { ref_time: 1377629871357, proof_size: 20074883 }
+full_network_cap before other hooks: whole_headroom=Weight { ref_time: 1000000000000, proof_size: 16777216 }, normal_headroom=Weight { ref_time: 1000000000000, proof_size: 16777216 }
+matrix_signed_block,reveal,33,1001978034473,16906085,1983589005473,21564266
+matrix_current_hook_charge,64,523751385484,4712727
+test tests::matrix_capacity::matrix_current_signed_block_capacity ... ok
+test tests::production::ethereum_extrinsics_fit_alongside_the_network_hook_budget ... ok
+test tests::production::overwatch_opening_and_settlement_weights_fit_the_hook_budget ... ok
+test tests::npos::staking_offences_disable_the_more_severe_offender_within_the_session_limit ... ok
+test tests::production::network_reads_babe_randomness_after_consensus_rotation ... ok
+test tests::production::non_transfer_proxy_cannot_escalate_or_redirect_staking_rewards ... ok
+test tests::production::production_staking_timings_and_genesis_are_not_development_defaults ... ok
+promotion_runtime_reservation,622370128643,13479549,16
+test tests::production::promotion_budget_matches_research_configuration ... ok
+Overwatch signed batch: bytes=686, ref_time=1961745874, proof_size=83358, success=true
+large_revive network_cap: declared=Weight { ref_time: 781036361800, proof_size: 13102740 }, admitted=true
+test tests::production::overwatch_genesis_has_an_explicit_empty_opening_snapshot ... ok
+test tests::npos::staking_intent_controls_future_session_and_consensus_authorities ... ok
+slot2 allocation: subnets=16, ref_time=17012785648, proof_size=444456, limit_ref_time=1000000000000, limit_proof_size=16777216
+test tests::production::time_weighted_subnet_allocation_fits_the_hook_budget ... ok
+Overwatch signed batch: bytes=686, ref_time=1961745874, proof_size=83358, success=false
+test tests::npos::presets_have_funded_native_stakers_and_matching_consensus_keys ... ok
+test tests::proxy::dedicated_proxy_types_allow_only_their_scoped_network_calls ... ok
+test tests::proxy::non_transfer_is_not_superset_of_value_proxy_types ... ok
+test tests::proxy::non_transfer_rejects_network_value_calls ... ok
+test tests::proxy::non_transfer_rejects_utility_and_proxy_escalation ... ok
+test tests::npos::election_at_registration_caps_includes_every_voter_within_weight_budget ... ok
+Overwatch signed batch: bytes=196, ref_time=1699019797, proof_size=42928, success=false
+test tests::production::pending_owner_reward_uses_seven_day_expiry_and_metered_idle_payment ... ok
+test tests::production::independent_node_caps_require_supermajority_collective_in_runtime ... ok
+test tests::production::pausing_preserves_the_timestamp_and_root_recovery_path ... ok
+Overwatch signed batch: bytes=1486, ref_time=2208572704, proof_size=109525, success=true
+test tests::production::scheduler_respects_prior_hooks_and_leaves_room_for_inherents ... ok
+Overwatch signed batch: bytes=1486, ref_time=2208572704, proof_size=109525, success=false
+reserved maximum_subnet_slot: network_ref_time=622370128643, network_proof=13479549, after_hooks_and_timestamp_ref_time=1375651836884, after_hooks_and_timestamp_proof=19946014
+test tests::production::maximum_overwatch_batches_fit_signed_limits_and_refund_only_success ... ok
+test tests::revive::network_precompiles::arguments::scalar_account_and_byte_arguments_preserve_the_native_call_payload ... ok
+large_revive scheduler_cap: declared=Weight { ref_time: 781036361800, proof_size: 13102740 }, admitted=false
+test tests::production::treasury_retains_funds_and_allows_payouts_beyond_the_development_window ... ok
+test tests::revive::network_precompiles::collection_limits_and_duplicate_maps_fail_before_dispatch ... ok
+test tests::revive::ethereum_signatures_use_native_balances_and_enforce_chain_id_and_nonce ... ok
+test tests::revive::ethereum_transaction_fits_after_maximum_network_initialization ... ok
+test tests::revive::native_mapping_deposit_is_refundable_and_unmapped_calls_are_rejected ... ok
+test tests::revive::native_sr25519_can_deploy_and_call_evm_with_the_same_balance_and_identity ... ok
+large_revive time_exhausted: declared=Weight { ref_time: 781036361800, proof_size: 13102740 }, admitted=false
+test tests::revive::network_precompiles::both_pause_mechanisms_and_low_gas_block_network_dispatch ... ok
+test tests::revive::network_precompiles::every_mutation_selector_routes_to_its_declared_native_call_index ... ok
+test tests::revive::network_precompiles::initial_validator_removal_uses_the_registered_node_bound ... ok
+test tests::revive::ethereum_transactions_work_with_fractional_and_higher_fee_multipliers ... ok
+2026-12-04T01:36:27.225227Z  WARN runtime::staking: [41] 💸 election provider failed due to DataProvider("staking registrations exceed the runtime election bounds")    
+test tests::revive::network_precompiles::contract_node_class_codes_match_queued_probation_and_active ... ok
+2026-12-04T01:36:28.119442Z  WARN runtime::staking: [61] 💸 election provider failed due to DataProvider("staking registrations exceed the runtime election bounds")    
+test tests::revive::native_sr25519_can_execute_pvm_and_traps_revert_value ... ok
+large_revive proof_exhausted: declared=Weight { ref_time: 781036361800, proof_size: 13102740 }, admitted=false
+test tests::production::normal_extrinsic_admission_counts_hooks_in_both_weight_dimensions ... ok
+test tests::revive::network_precompiles::invalid_abi_is_metered_and_returns_shared_revert_strings ... ok
+test tests::revive::network_precompiles::delegation_enforces_balance_slippage_and_unbonding_maturity ... ok
+test tests::revive::network_precompiles::contract_is_the_network_caller_and_outer_reverts_undo_network_changes ... ok
+test tests::npos::oversized_registration_fails_election_instead_of_silently_dropping_votes ... ok
+network precompile benchmark abi_identity: 126.441µs
+test tests::revive::network_precompiles::direct_native_and_precompile_registration_have_identical_network_state_and_events ... ok
+test tests::revive::network_precompiles::permission_failures_do_not_reassign_validator_ownership ... ok
+test tests::revive::network_precompiles::removed_consensus_update_reverts_even_for_a_registered_subnet_owner ... ok
+test tests::revive::network_precompiles::pvm_contract_can_call_a_network_precompile_as_its_own_account ... ok
+network precompile benchmark abi_registration: 3.50303ms
+test tests::revive::network_precompiles::overwatch_contract_hotkey_obeys_commit_reveal_and_pays_for_pays_no_calls ... ok
+test tests::revive::network_precompiles::read_abis_preserve_missing_records_retained_stake_and_pool_generations ... ok
+test tests::revive::network_precompiles::scalar_reads_do_not_pay_for_unrelated_collection_decoding ... ok
+network precompile benchmark abi_attestation: 1.546154ms
+test tests::revive::network_precompiles::static_reads_work_and_nonzero_swap_arguments_survive_abi_conversion ... ok
+test tests::revive::network_precompiles::swap_running_clock_and_queue_reads_match_native_storage_across_pause ... ok
+test tests::revive::network_precompiles::static_delegate_nonpayable_malformed_and_unknown_calls_cannot_mutate ... ok
+test tests::revive::network_precompiles::contract_node_metadata_updates_preserve_optional_values_and_operational_state ... ok
+test tests::revive::non_transfer_proxy_cannot_execute_contract_calls ... ok
+test tests::tokenomics::annual_fraction_is_safe_at_the_balance_limit ... ok
+network precompile benchmark dispatch_weight_selection: 570.637µs
+test tests::revive::network_precompiles::validator_identity_registration_burns_the_same_amount_natively_and_through_precompile ... ok
+test tests::revive::paused_contract_calls_are_filtered_for_native_and_ethereum_transactions ... ok
+test tests::revive::network_precompiles::validator_metadata_contract_updates_and_reads_preserve_optional_identity ... ok
+test tests::revive::unprotected_legacy_ethereum_transactions_are_rejected ... ok
+test tests::tokenomics::sdk_weight_fees_scale_without_truncating_small_supply_prices_to_zero ... ok
+test tests::tokenomics::small_and_large_supplies_preserve_affordability_and_voting_power ... ok
+
+thread 'tests::tokenomics::unsupported_supply_is_rejected_instead_of_creating_zero_prices' (1637) panicked at runtime/src/tokenomics/mod.rs:81:9:
+starting supply must be at least one token
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test tests::tokenomics::unsupported_supply_is_rejected_instead_of_creating_zero_prices - should panic ... ok
+test tests::revive::reverted_evm_call_rolls_back_storage_and_value_but_charges_a_transaction_fee ... ok
+test tests::tokenomics::extra_ethereum_genesis_funding_is_rejected_and_rolled_back ... ok
+network precompile benchmark staking_read: 500.318µs
+test tests::tokenomics::genesis_requires_pallet_endowments_and_configured_staking_minima ... ok
+test tests::tokenomics::runtime_consumers_use_the_central_policy ... ok
+test tests::revive::network_precompiles::node_metadata_native_and_contract_registration_and_reads_agree ... ok
+test tests::revive::network_precompiles::matrix_owner_reputation_native_and_precompile_match_and_enforce_limits ... ok
+test tests::tokenomics::genesis_api_checks_the_exact_premine_before_writing_storage ... ok
+network precompile benchmark validator_read: 306.691µs
+test tests::revive::weight_and_storage_deposit_limits_prevent_state_changes ... ok
+network precompile benchmark allocation_read: 390.359µs
+network precompile benchmark subnet_read: 154.809µs
+test tests::production::production_genesis_rejects_public_development_keys ... ok
+network precompile benchmark node_read: 295.683µs
+network precompile benchmark consensus_read: 288.242µs
+network precompile benchmark overwatch_read: 101.693µs
+test tests::revive::network_precompiles::network_precompile_benchmarks_with_production_bounds ... ok
+signed balances_transfer: declared_ref_time=759838000, declared_proof=12414, encoded_len=146, extension_ref_time=487630000
+signed network_proposal_512: declared_ref_time=67434748180, declared_proof=1814514, encoded_len=10355, extension_ref_time=487630000
+signed network_attest: declared_ref_time=2273161796, declared_proof=112684, encoded_len=114, extension_ref_time=487630000
+signed revive_map_account: declared_ref_time=934721000, declared_proof=12868, encoded_len=105, extension_ref_time=487630000
+signed revive_value_transfer: declared_ref_time=51101256000, declared_proof=147592, encoded_len=154, extension_ref_time=487630000
+maximum_subnet_slot: after_signed_calls_ref_time=1303148111908, after_signed_calls_proof=17977014
+reserved full_network_cap: network_ref_time=1000000000000, network_proof=16777216, after_hooks_and_timestamp_ref_time=998021965527, after_hooks_and_timestamp_proof=16648347
+test tests::npos::babe_equivocation_reaches_offences_and_deferred_staking_slashes has been running for over 60 seconds
+test tests::npos::late_equivocation_reports_are_deferred_to_a_future_era has been running for over 60 seconds
+test tests::npos::nominations_elections_rewards_and_unbonding_work_across_eras has been running for over 60 seconds
+test tests::npos::offender_cannot_withdraw_unbonded_stake_before_its_slash_is_applied has been running for over 60 seconds
+test tests::production::signed_extrinsics_remain_admissible_after_network_and_scheduler_reservations has been running for over 60 seconds
+signed balances_transfer: declared_ref_time=759838000, declared_proof=12414, encoded_len=146, extension_ref_time=487630000
+signed network_proposal_512: declared_ref_time=67434748180, declared_proof=1814514, encoded_len=10355, extension_ref_time=487630000
+signed network_attest: declared_ref_time=2273161796, declared_proof=112684, encoded_len=114, extension_ref_time=487630000
+signed revive_map_account: declared_ref_time=934721000, declared_proof=12868, encoded_len=105, extension_ref_time=487630000
+signed revive_value_transfer: declared_ref_time=51101256000, declared_proof=147592, encoded_len=154, extension_ref_time=487630000
+full_network_cap: after_signed_calls_ref_time=925518240551, after_signed_calls_proof=14679347
+reserved busy_scheduler: network_ref_time=1000000000000, network_proof=16777216, after_hooks_and_timestamp_ref_time=199738027000, after_hooks_and_timestamp_proof=3353942
+test tests::npos::late_equivocation_reports_are_deferred_to_a_future_era ... ok
+test tests::npos::offender_cannot_withdraw_unbonded_stake_before_its_slash_is_applied ... ok
+test tests::npos::babe_equivocation_reaches_offences_and_deferred_staking_slashes ... ok
+test tests::npos::nominations_elections_rewards_and_unbonding_work_across_eras ... ok
+signed balances_transfer: declared_ref_time=759838000, declared_proof=12414, encoded_len=146, extension_ref_time=487630000
+signed network_proposal_512: declared_ref_time=67434748180, declared_proof=1814514, encoded_len=10355, extension_ref_time=487630000
+signed network_attest: declared_ref_time=2273161796, declared_proof=112684, encoded_len=114, extension_ref_time=487630000
+signed revive_map_account: declared_ref_time=934721000, declared_proof=12868, encoded_len=105, extension_ref_time=487630000
+signed revive_value_transfer: declared_ref_time=51101256000, declared_proof=147592, encoded_len=154, extension_ref_time=487630000
+busy_scheduler: after_signed_calls_ref_time=127234302024, after_signed_calls_proof=1384942
+test tests::production::signed_extrinsics_remain_admissible_after_network_and_scheduler_reservations ... ok
+
+test result: ok. 87 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 117.80s
+

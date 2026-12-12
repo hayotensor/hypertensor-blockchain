@@ -143,6 +143,24 @@ impl<T: Config> Pallet<T> {
             weight_meter.consume(probe_weight);
             visited += 1;
             if !SubnetElectedValidator::<T>::contains_key(subnet_id, cursor) {
+                let matrix_probe = db_weight
+                    .reads(1)
+                    .saturating_add(Weight::from_parts(0, 16_384));
+                if !weight_meter.can_consume(matrix_probe.saturating_add(cursor_write_weight)) {
+                    break;
+                }
+                weight_meter.consume(matrix_probe);
+                if MatrixRounds::<T>::contains_key(subnet_id, cursor) {
+                    // Keep enough weight to persist the common cursor after partial cleanup.
+                    let mut matrix_meter = WeightMeter::with_limit(
+                        weight_meter.remaining().saturating_sub(cursor_write_weight),
+                    );
+                    let complete = Self::prune_matrix_round(&mut matrix_meter, subnet_id, cursor);
+                    weight_meter.consume(matrix_meter.consumed());
+                    if !complete {
+                        break;
+                    }
+                }
                 cursor = cursor.saturating_add(1);
                 continue;
             }

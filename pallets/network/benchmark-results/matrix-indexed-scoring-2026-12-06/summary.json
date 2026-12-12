@@ -1,0 +1,475 @@
+{
+  "measurements": {
+    "commit_matrix_scores": {
+      "before": {
+        "samples": 100,
+        "median_ms": 0.253555,
+        "max_ms": 0.414745,
+        "run_medians_ms": [
+          0.264903,
+          0.234659
+        ],
+        "storage": {
+          "reads": 16,
+          "repeat_reads": 1,
+          "writes": 3,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13279
+        ]
+      },
+      "after": {
+        "samples": 100,
+        "median_ms": 0.2209205,
+        "max_ms": 0.352279,
+        "run_medians_ms": [
+          0.223693,
+          0.21966
+        ],
+        "storage": {
+          "reads": 16,
+          "repeat_reads": 1,
+          "writes": 3,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13279
+        ]
+      },
+      "median_change_percent": -12.870777543333789
+    },
+    "commit_matrix_scores_override": {
+      "before": {
+        "samples": 100,
+        "median_ms": 0.2268925,
+        "max_ms": 0.469697,
+        "run_medians_ms": [
+          0.2341355,
+          0.2160785
+        ],
+        "storage": {
+          "reads": 15,
+          "repeat_reads": 1,
+          "writes": 3,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          12498
+        ]
+      },
+      "after": {
+        "samples": 100,
+        "median_ms": 0.203,
+        "max_ms": 0.458363,
+        "run_medians_ms": [
+          0.18697,
+          0.217173
+        ],
+        "storage": {
+          "reads": 15,
+          "repeat_reads": 1,
+          "writes": 3,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          12498
+        ]
+      },
+      "median_change_percent": -10.53031722071024
+    },
+    "commit_matrix_scores_repeated": {
+      "before": {
+        "samples": 100,
+        "median_ms": 0.2086075,
+        "max_ms": 0.507407,
+        "run_medians_ms": [
+          0.2247075,
+          0.1913225
+        ],
+        "storage": {
+          "reads": 13,
+          "repeat_reads": 0,
+          "writes": 0,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13294
+        ]
+      },
+      "after": {
+        "samples": 100,
+        "median_ms": 0.1935255,
+        "max_ms": 0.339962,
+        "run_medians_ms": [
+          0.18075,
+          0.205989
+        ],
+        "storage": {
+          "reads": 13,
+          "repeat_reads": 0,
+          "writes": 0,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13294
+        ]
+      },
+      "median_change_percent": -7.229845523291356
+    },
+    "reveal_matrix_scores": {
+      "before": {
+        "samples": 100,
+        "median_ms": 0.2448695,
+        "max_ms": 2.969091,
+        "run_medians_ms": [
+          0.2607485,
+          0.2352305
+        ],
+        "storage": {
+          "reads": 17,
+          "repeat_reads": 1,
+          "writes": 3,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          14046
+        ]
+      },
+      "after": {
+        "samples": 100,
+        "median_ms": 0.2630605,
+        "max_ms": 0.394568,
+        "run_medians_ms": [
+          0.250618,
+          0.2703455
+        ],
+        "storage": {
+          "reads": 17,
+          "repeat_reads": 1,
+          "writes": 3,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          14046
+        ]
+      },
+      "median_change_percent": 7.428854961520304
+    },
+    "reveal_matrix_scores_override": {
+      "before": {
+        "samples": 100,
+        "median_ms": 0.2540645,
+        "max_ms": 0.487918,
+        "run_medians_ms": [
+          0.26683,
+          0.244864
+        ],
+        "storage": {
+          "reads": 16,
+          "repeat_reads": 1,
+          "writes": 3,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13265
+        ]
+      },
+      "after": {
+        "samples": 100,
+        "median_ms": 0.2375295,
+        "max_ms": 0.410726,
+        "run_medians_ms": [
+          0.235685,
+          0.2378345
+        ],
+        "storage": {
+          "reads": 16,
+          "repeat_reads": 1,
+          "writes": 3,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13265
+        ]
+      },
+      "median_change_percent": -6.508189849428003
+    },
+    "reveal_matrix_scores_repeated": {
+      "before": {
+        "samples": 100,
+        "median_ms": 0.2119975,
+        "max_ms": 0.487773,
+        "run_medians_ms": [
+          0.2262495,
+          0.184571
+        ],
+        "storage": {
+          "reads": 13,
+          "repeat_reads": 0,
+          "writes": 0,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13172
+        ]
+      },
+      "after": {
+        "samples": 100,
+        "median_ms": 0.1891065,
+        "max_ms": 0.29498,
+        "run_medians_ms": [
+          0.183615,
+          0.19295
+        ],
+        "storage": {
+          "reads": 13,
+          "repeat_reads": 0,
+          "writes": 0,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13172
+        ]
+      },
+      "median_change_percent": -10.797768841613697
+    },
+    "reveal_matrix_scores_mismatch": {
+      "before": {
+        "samples": 100,
+        "median_ms": 0.243105,
+        "max_ms": 1.671228,
+        "run_medians_ms": [
+          0.284183,
+          0.209508
+        ],
+        "storage": {
+          "reads": 14,
+          "repeat_reads": 0,
+          "writes": 0,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          14022
+        ]
+      },
+      "after": {
+        "samples": 100,
+        "median_ms": 0.213808,
+        "max_ms": 0.443326,
+        "run_medians_ms": [
+          0.2197395,
+          0.2093445
+        ],
+        "storage": {
+          "reads": 14,
+          "repeat_reads": 0,
+          "writes": 0,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          14022
+        ]
+      },
+      "median_change_percent": -12.051171304580322
+    },
+    "reveal_matrix_scores_invalid": {
+      "before": {
+        "samples": 100,
+        "median_ms": 0.2058945,
+        "max_ms": 0.670945,
+        "run_medians_ms": [
+          0.2063155,
+          0.205551
+        ],
+        "storage": {
+          "reads": 13,
+          "repeat_reads": 0,
+          "writes": 0,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13134
+        ]
+      },
+      "after": {
+        "samples": 100,
+        "median_ms": 0.1981965,
+        "max_ms": 0.365584,
+        "run_medians_ms": [
+          0.1907135,
+          0.2039045
+        ],
+        "storage": {
+          "reads": 13,
+          "repeat_reads": 0,
+          "writes": 0,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          13134
+        ]
+      },
+      "median_change_percent": -3.7388079817576525
+    },
+    "matrix_slot_close_scores": {
+      "before": {
+        "samples": 80,
+        "median_ms": 24.7154375,
+        "max_ms": 40.016257,
+        "run_medians_ms": [
+          24.8295615,
+          24.572337
+        ],
+        "storage": {
+          "reads": 1462,
+          "repeat_reads": 797,
+          "writes": 531,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          560427
+        ]
+      },
+      "after": {
+        "samples": 80,
+        "median_ms": 23.1422115,
+        "max_ms": 46.331432,
+        "run_medians_ms": [
+          27.156524,
+          22.0129755
+        ],
+        "storage": {
+          "reads": 1462,
+          "repeat_reads": 797,
+          "writes": 531,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          560427
+        ]
+      },
+      "median_change_percent": -6.365357683836271
+    },
+    "capacity_matrix_slot": {
+      "before": {
+        "samples": 80,
+        "median_ms": 17.944261,
+        "max_ms": 26.340562,
+        "run_medians_ms": [
+          18.39229,
+          17.689918
+        ],
+        "storage": {
+          "reads": 1449,
+          "repeat_reads": 533,
+          "writes": 401,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          560287
+        ]
+      },
+      "after": {
+        "samples": 80,
+        "median_ms": 17.301366,
+        "max_ms": 32.412988,
+        "run_medians_ms": [
+          18.6131185,
+          16.5332255
+        ],
+        "storage": {
+          "reads": 1449,
+          "repeat_reads": 533,
+          "writes": 401,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          560287
+        ]
+      },
+      "median_change_percent": -3.5827332203872797
+    },
+    "capacity_matrix_sparse_rows": {
+      "before": {
+        "samples": 80,
+        "median_ms": 8.9066055,
+        "max_ms": 12.006282,
+        "run_medians_ms": [
+          8.761011,
+          8.949727
+        ],
+        "storage": {
+          "reads": 1449,
+          "repeat_reads": 533,
+          "writes": 401,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          240031
+        ]
+      },
+      "after": {
+        "samples": 80,
+        "median_ms": 9.13361,
+        "max_ms": 14.09162,
+        "run_medians_ms": [
+          9.431843,
+          8.605457
+        ],
+        "storage": {
+          "reads": 1449,
+          "repeat_reads": 533,
+          "writes": 401,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          240031
+        ]
+      },
+      "median_change_percent": 2.5487207219405894
+    },
+    "capacity_matrix_no_scores": {
+      "before": {
+        "samples": 80,
+        "median_ms": 2.5515615,
+        "max_ms": 4.086219,
+        "run_medians_ms": [
+          2.331757,
+          2.781469
+        ],
+        "storage": {
+          "reads": 538,
+          "repeat_reads": 137,
+          "writes": 7,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          203614
+        ]
+      },
+      "after": {
+        "samples": 80,
+        "median_ms": 2.5184485,
+        "max_ms": 4.251504,
+        "run_medians_ms": [
+          2.561061,
+          2.462362
+        ],
+        "storage": {
+          "reads": 538,
+          "repeat_reads": 137,
+          "writes": 7,
+          "repeat_writes": 0
+        },
+        "proof_bytes": [
+          203614
+        ]
+      },
+      "median_change_percent": -1.297754335923318
+    }
+  },
+  "storage_access_counts_unchanged": true,
+  "measured_proof_bytes_unchanged": true,
+  "installed_weights_unchanged": true
+}

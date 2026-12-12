@@ -3,3 +3,24 @@ target/
 /docs/**/*.tex
 /testnet-helpers
 /validator/
+
+# Local Codex state, scratch artifacts, and temporary worktrees
+/.codex/
+/work/
+/.worktrees/
+
+# Local credentials and environment overrides
+/.aws/
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+!.env.template
+
+# Dependencies and caches created by scripts and verification tools
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/

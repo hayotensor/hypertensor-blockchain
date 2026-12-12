@@ -1,0 +1,88 @@
+{
+  "paths": [
+    {
+      "benchmark": "commit_matrix_scores",
+      "largest_sample_ns": 324108,
+      "installed_execution_ps": 388929600,
+      "reads": 17,
+      "writes": 3,
+      "charged_time_ms": 1.1139296,
+      "charged_proof_bytes": 18498
+    },
+    {
+      "benchmark": "commit_matrix_scores_override",
+      "largest_sample_ns": 514716,
+      "installed_execution_ps": 617659200,
+      "reads": 16,
+      "writes": 3,
+      "charged_time_ms": 1.3176592,
+      "charged_proof_bytes": 17691
+    },
+    {
+      "benchmark": "commit_matrix_scores_repeated",
+      "largest_sample_ns": 285920,
+      "installed_execution_ps": 343104000,
+      "reads": 14,
+      "writes": 0,
+      "charged_time_ms": 0.693104,
+      "charged_proof_bytes": 18513
+    },
+    {
+      "benchmark": "reveal_matrix_scores",
+      "largest_sample_ns": 810711,
+      "installed_execution_ps": 972853200,
+      "reads": 18,
+      "writes": 3,
+      "charged_time_ms": 1.7228532,
+      "charged_proof_bytes": 19265
+    },
+    {
+      "benchmark": "reveal_matrix_scores_override",
+      "largest_sample_ns": 457696,
+      "installed_execution_ps": 549235200,
+      "reads": 17,
+      "writes": 3,
+      "charged_time_ms": 1.2742352,
+      "charged_proof_bytes": 18458
+    },
+    {
+      "benchmark": "reveal_matrix_scores_repeated",
+      "largest_sample_ns": 404824,
+      "installed_execution_ps": 485788800,
+      "reads": 14,
+      "writes": 0,
+      "charged_time_ms": 0.8357888,
+      "charged_proof_bytes": 18391
+    },
+    {
+      "benchmark": "reveal_matrix_scores_mismatch",
+      "largest_sample_ns": 386266,
+      "installed_execution_ps": 463519200,
+      "reads": 15,
+      "writes": 0,
+      "charged_time_ms": 0.8385192,
+      "charged_proof_bytes": 19241
+    },
+    {
+      "benchmark": "reveal_matrix_scores_invalid",
+      "largest_sample_ns": 312209,
+      "installed_execution_ps": 374650800,
+      "reads": 14,
+      "writes": 0,
+      "charged_time_ms": 0.7246508,
+      "charged_proof_bytes": 18353
+    }
+  ],
+  "dispatch": {
+    "commit": {
+      "ref_time": 1317659200,
+      "proof_size": 18513
+    },
+    "reveal": {
+      "ref_time": 1722853200,
+      "proof_size": 19265
+    }
+  },
+  "validated_timing_samples": 800,
+  "validated_storage_samples": 16
+}

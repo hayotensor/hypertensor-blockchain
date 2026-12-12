@@ -3,7 +3,7 @@ use crate::tests::test_utils::*;
 use crate::Event;
 use crate::{
     AccountSubnetDelegateStakeShares, AccountValidatorDelegateStakeShares,
-    DelegateStakeCooldownEpochs, Error, MaxSubnetNodes, MaxSubnets, MaxUnbondings,
+    DelegateStakeCooldownEpochs, Error, MaxAttestationSubnetNodes, MaxSubnets, MaxUnbondings,
     MinDelegateStakeDeposit, MinQueuedSwapBalance, MinSubnetMinStake, NextSwapQueueId,
     NodeDelegateStakeCooldownEpochs, QueuedSwapCall, QueuedSwapItem, QueuedSwapRefundBalance,
     QueuedSwapSource, StakeUnbondingLedger, SubnetName, SubnetRemovalReason, SubnetsData,
@@ -2322,7 +2322,7 @@ fn test_execute_ready_swap_calls() {
         let amount: u128 = 1000000000000000000000;
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         let name_1: Vec<u8> = "subnet-name".into();

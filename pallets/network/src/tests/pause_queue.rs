@@ -3,13 +3,13 @@ use crate::tests::test_utils::*;
 use crate::Event;
 use crate::{
     BootnodePeerIdSubnetNodeId, ChurnLimit, ClientPeerIdSubnetNodeId, Error,
-    MaxDelegateStakePercentage, MaxRegisteredNodes, MaxRewardRateDecrease, MaxSubnetNodes,
-    MaxSubnets, MinSubnetNodes, MinSubnetRegistrationEpochs, MultiaddrSubnetNodeId,
-    NodeRewardRateUpdatePeriod, NodeElectionSlotIndex, PeerIdSubnetNodeId, PeerInfo, QueuedSubnetNodesData,
-    SubnetElectedValidator, SubnetMinStakeBalance, SubnetName, SubnetNodeClass,
-    SubnetNodeClassification, SubnetNodeElectionSlots, SubnetNodeQueue, SubnetNodeQueueEpochs,
-    SubnetOwner, SubnetState, SubnetsData, TotalActiveSubnets, TotalAdmittedNodes,
-    TotalAdmittedSubnetNodes, TotalElectableNodes, TotalNodes, TotalStake,
+    MaxAttestationSubnetNodes, MaxDelegateStakePercentage, MaxRegisteredNodes,
+    MaxRewardRateDecrease, MaxSubnets, MinSubnetNodes, MinSubnetRegistrationEpochs,
+    MultiaddrSubnetNodeId, NodeElectionSlotIndex, NodeRewardRateUpdatePeriod, PeerIdSubnetNodeId,
+    PeerInfo, QueuedSubnetNodesData, SubnetElectedValidator, SubnetMinStakeBalance, SubnetName,
+    SubnetNodeClass, SubnetNodeClassification, SubnetNodeElectionSlots, SubnetNodeQueue,
+    SubnetNodeQueueEpochs, SubnetOwner, SubnetState, SubnetsData, TotalActiveSubnets,
+    TotalAdmittedNodes, TotalAdmittedSubnetNodes, TotalElectableNodes, TotalNodes, TotalStake,
     TotalSubnetElectableNodes, TotalSubnetNodeUids, TotalSubnetNodes, TotalSubnetStake,
     UniqueParamSubnetNodeId,
 };
@@ -48,7 +48,7 @@ fn test_register_subnet_node() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -140,7 +140,7 @@ fn test_register_subnet_node_and_admit() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -246,7 +246,10 @@ fn test_register_subnet_node_and_admit() {
 
         // Check in activation
         let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-        assert_eq!(subnet_node.classification.node_class, SubnetNodeClass::Probation);
+        assert_eq!(
+            subnet_node.classification.node_class,
+            SubnetNodeClass::Probation
+        );
         assert_eq!(subnet_node.classification.start_epoch, subnet_epoch + 1);
     })
 }
@@ -262,7 +265,7 @@ fn test_register_subnet_node_and_admit_max_churn_limit() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -398,7 +401,10 @@ fn test_register_subnet_node_and_admit_max_churn_limit() {
             if _n <= reg_start + churn_limit {
                 // Check in activation
                 let subnet_node = SubnetNodesData::<Test>::get(subnet_id, subnet_node_id);
-                assert_eq!(subnet_node.classification.node_class, SubnetNodeClass::Probation);
+                assert_eq!(
+                    subnet_node.classification.node_class,
+                    SubnetNodeClass::Probation
+                );
                 assert_eq!(subnet_node.classification.start_epoch, subnet_epoch + 1);
 
                 // Check out of queue

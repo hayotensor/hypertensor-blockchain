@@ -1,0 +1,1142 @@
+warning: unused import: `string`
+  --> pallets/collective/src/lib.rs:48:25
+   |
+48 | use alloc::{boxed::Box, string, vec, vec::Vec};
+   |                         ^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: use of deprecated constant `pallet::RuntimeEvent::_w`: 
+                 It is deprecated to have `RuntimeEvent` associated type in the pallet config.
+                 Please instead remove it as it is redundant since associated bound gets appended automatically: 
+                 
+                 pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> { }.
+         
+                 For more info see:
+                     <https://github.com/paritytech/polkadot-sdk/pull/7229>
+   --> pallets/collective/src/lib.rs:219:14
+    |
+219 |         type RuntimeEvent: From<Event<Self, I>>
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: `pallet-collective` (lib) generated 2 warnings (run `cargo fix --lib -p pallet-collective` to apply 1 suggestion)
+   Compiling pallet-network v4.0.0-dev (/home/bob/hypertensor-blockchain-matrix/pallets/network)
+warning: use of deprecated constant `pallet::RuntimeEvent::_w`: 
+                 It is deprecated to have `RuntimeEvent` associated type in the pallet config.
+                 Please instead remove it as it is redundant since associated bound gets appended automatically: 
+                 
+                 pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> { }.
+         
+                 For more info see:
+                     <https://github.com/paritytech/polkadot-sdk/pull/7229>
+   --> pallets/atomic-swap/src/lib.rs:214:14
+    |
+214 |         type RuntimeEvent: From<Event<Self>> + IsType<<Self as frame_system::Config>::RuntimeEvent>;
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: `pallet-atomic-swap` (lib) generated 1 warning
+   Compiling hypertensor-runtime v0.1.0 (/home/bob/hypertensor-blockchain-matrix/runtime)
+warning: unused import: `crate::*`
+  --> pallets/network/src/benchmarking.rs:33:5
+   |
+33 | use crate::*;
+   |     ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Callable`, `DispatchError`, `UnfilteredDispatchable`, and `assert_noop`
+  --> pallets/network/src/benchmarking.rs:36:17
+   |
+36 |     assert_err, assert_noop, assert_ok,
+   |                 ^^^^^^^^^^^
+37 |     pallet_prelude::{DispatchError, Zero},
+   |                      ^^^^^^^^^^^^^
+38 |     traits::{EnsureOrigin, Get, OnInitialize, UnfilteredDispatchable},
+   |                                               ^^^^^^^^^^^^^^^^^^^^^^
+39 |     weights::{Weight, WeightMeter},
+40 |     BoundedBTreeMap, BoundedBTreeSet, Callable,
+   |                                       ^^^^^^^^
+
+warning: unused import: `limits::BlockWeights`
+  --> pallets/network/src/benchmarking.rs:42:20
+   |
+42 | use frame_system::{limits::BlockWeights, pallet_prelude::BlockNumberFor, RawOrigin};
+   |                    ^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Members`
+  --> pallets/network/src/benchmarking.rs:44:36
+   |
+44 | use pallet_collective::{Instance1, Members};
+   |                                    ^^^^^^^
+
+warning: unused import: `pallet_treasury::Pallet as Treasury`
+  --> pallets/network/src/benchmarking.rs:45:5
+   |
+45 | use pallet_treasury::Pallet as Treasury;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused doc comment
+    --> pallets/network/src/benchmarking.rs:8330:9
+     |
+8330 |         /// x: subnets
+     |         ^^^^^^^^^^^^^^
+8331 |         // overwatch nodes
+8332 |         let coldkey_n = 1;
+     |         ------------------ rustdoc does not generate documentation for statements
+     |
+     = help: use `//` for a plain comment
+     = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `admin::*`
+  --> pallets/network/src/lib.rs:65:9
+   |
+65 | pub use admin::*;
+   |         ^^^^^^^^
+
+warning: unused import: `DispatchError`
+  --> pallets/network/src/consensus/attestation/subnet_validator.rs:19:37
+   |
+19 | use frame_support::pallet_prelude::{DispatchError, DispatchResultWithPostInfo};
+   |                                     ^^^^^^^^^^^^^
+
+warning: unused import: `sp_runtime::ArithmeticError`
+  --> pallets/network/src/consensus/attestation/subnet_validator.rs:20:5
+   |
+20 | use sp_runtime::ArithmeticError;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated constant `pallet::RuntimeEvent::_w`: 
+                 It is deprecated to have `RuntimeEvent` associated type in the pallet config.
+                 Please instead remove it as it is redundant since associated bound gets appended automatically: 
+                 
+                 pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> { }.
+         
+                 For more info see:
+                     <https://github.com/paritytech/polkadot-sdk/pull/7229>
+   --> pallets/network/src/lib.rs:220:14
+    |
+220 |         type RuntimeEvent: From<Event<Self>> + IsType<<Self as frame_system::Config>::RuntimeEvent>;
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: unused import: `Header`
+  --> pallets/network/src/benchmarking.rs:50:20
+   |
+50 |     traits::{Hash, Header},
+   |                    ^^^^^^
+
+warning: unused import: `Zero`
+  --> pallets/network/src/benchmarking.rs:37:37
+   |
+37 |     pallet_prelude::{DispatchError, Zero},
+   |                                     ^^^^
+
+warning: unused variable: `max_onodes`
+   --> pallets/network/src/benchmarking.rs:411:5
+    |
+411 |     max_onodes: u32,
+    |     ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_onodes`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `deposit_amount`
+   --> pallets/network/src/benchmarking.rs:477:5
+    |
+477 |     deposit_amount: u128,
+    |     ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_deposit_amount`
+
+warning: unused variable: `epoch`
+   --> pallets/network/src/benchmarking.rs:484:9
+    |
+484 |     let epoch = block_number.saturating_div(epoch_length);
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_epoch`
+
+warning: unused variable: `owner_hotkey`
+   --> pallets/network/src/benchmarking.rs:501:9
+    |
+501 |     let owner_hotkey =
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_owner_hotkey`
+
+warning: unused variable: `subnet`
+   --> pallets/network/src/benchmarking.rs:520:9
+    |
+520 |     let subnet = SubnetsData::<T>::get(subnet_id).unwrap();
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_subnet`
+
+warning: unused variable: `deposit_amount`
+   --> pallets/network/src/benchmarking.rs:524:9
+    |
+524 |     let deposit_amount: u128 = MinSubnetMinStake::<T>::get() + 10000;
+    |         ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_deposit_amount`
+
+warning: unused variable: `delegate_shares`
+   --> pallets/network/src/benchmarking.rs:614:9
+    |
+614 |     let delegate_shares =
+    |         ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_delegate_shares`
+
+warning: unused variable: `deposit_amount`
+   --> pallets/network/src/benchmarking.rs:674:5
+    |
+674 |     deposit_amount: u128,
+    |     ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_deposit_amount`
+
+warning: unused variable: `use_unique_coldkey`
+   --> pallets/network/src/benchmarking.rs:676:5
+    |
+676 |     use_unique_coldkey: bool, // if to use unique coldkeys for each subnet
+    |     ^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_use_unique_coldkey`
+
+warning: unused variable: `alice`
+   --> pallets/network/src/benchmarking.rs:678:9
+    |
+678 |     let alice = get_alice::<T>();
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_alice`
+
+warning: unused variable: `epoch`
+   --> pallets/network/src/benchmarking.rs:682:9
+    |
+682 |     let epoch = block_number.saturating_div(epoch_length);
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_epoch`
+
+warning: unused variable: `owner_hotkey`
+   --> pallets/network/src/benchmarking.rs:695:9
+    |
+695 |     let owner_hotkey =
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_owner_hotkey`
+
+warning: unused variable: `subnet`
+   --> pallets/network/src/benchmarking.rs:714:9
+    |
+714 |     let subnet = SubnetsData::<T>::get(subnet_id).unwrap();
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_subnet`
+
+warning: unused variable: `deposit_amount`
+   --> pallets/network/src/benchmarking.rs:717:9
+    |
+717 |     let deposit_amount: u128 = MinSubnetMinStake::<T>::get() + 10000;
+    |         ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_deposit_amount`
+
+warning: unused variable: `delegate_shares`
+   --> pallets/network/src/benchmarking.rs:805:9
+    |
+805 |     let delegate_shares =
+    |         ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_delegate_shares`
+
+warning: unused variable: `deposit_amount`
+   --> pallets/network/src/benchmarking.rs:816:5
+    |
+816 |     deposit_amount: u128,
+    |     ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_deposit_amount`
+
+warning: unused variable: `use_unique_coldkey`
+   --> pallets/network/src/benchmarking.rs:818:5
+    |
+818 |     use_unique_coldkey: bool, // if to use unique coldkeys for each subnet
+    |     ^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_use_unique_coldkey`
+
+warning: unused variable: `alice`
+   --> pallets/network/src/benchmarking.rs:820:9
+    |
+820 |     let alice = get_alice::<T>();
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_alice`
+
+warning: unused variable: `epoch`
+   --> pallets/network/src/benchmarking.rs:824:9
+    |
+824 |     let epoch = block_number.saturating_div(epoch_length);
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_epoch`
+
+warning: unused variable: `max_subnets`
+   --> pallets/network/src/benchmarking.rs:827:9
+    |
+827 |     let max_subnets = MaxSubnets::<T>::get();
+    |         ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+   --> pallets/network/src/benchmarking.rs:828:9
+    |
+828 |     let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+    |         ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `deposit_amount`
+   --> pallets/network/src/benchmarking.rs:835:9
+    |
+835 |     let deposit_amount: u128 = MinSubnetMinStake::<T>::get() + 10000;
+    |         ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_deposit_amount`
+
+warning: variable `amount_staked` is assigned to, but never used
+   --> pallets/network/src/benchmarking.rs:838:9
+    |
+838 |     let mut amount_staked = 0;
+    |         ^^^^^^^^^^^^^^^^^
+    |
+    = note: consider using `_amount_staked` instead
+
+warning: value assigned to `amount_staked` is never read
+   --> pallets/network/src/benchmarking.rs:841:9
+    |
+841 |         amount_staked += amount;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `subnets`
+   --> pallets/network/src/benchmarking.rs:925:5
+    |
+925 |     subnets: u32,
+    |     ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+   --> pallets/network/src/benchmarking.rs:926:5
+    |
+926 |     max_subnet_nodes: u32,
+    |     ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/benchmarking.rs:969:64
+    |
+969 |     OverwatchNodeStakeBalance::<T>::mutate(overwatch_node_id, |mut n| *n += amount);
+    |                                                                ----^
+    |                                                                |
+    |                                                                help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/benchmarking.rs:971:50
+    |
+971 |     TotalOverwatchNodeStakeBalance::<T>::mutate(|mut n| *n += amount);
+    |                                                  ----^
+    |                                                  |
+    |                                                  help: remove this `mut`
+
+warning: unused variable: `subnets`
+    --> pallets/network/src/benchmarking.rs:2279:5
+     |
+2279 |     subnets: u32,
+     |     ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:2280:5
+     |
+2280 |     max_subnet_nodes: u32,
+     |     ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `subnets`
+    --> pallets/network/src/benchmarking.rs:2350:5
+     |
+2350 |     subnets: u32,
+     |     ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:2351:5
+     |
+2351 |     max_subnet_nodes: u32,
+     |     ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:2482:9
+     |
+2482 |     let max_subnets = MaxSubnets::<T>::get();
+     |         ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `block_number`
+    --> pallets/network/src/benchmarking.rs:2485:9
+     |
+2485 |     let block_number = Network::<T>::get_current_block_as_u32();
+     |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_block_number`
+
+warning: unused variable: `epoch`
+    --> pallets/network/src/benchmarking.rs:2486:9
+     |
+2486 |     let epoch = Network::<T>::get_current_epoch_as_u32();
+     |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_epoch`
+
+warning: unused variable: `is_member`
+    --> pallets/network/src/benchmarking.rs:3235:9
+     |
+3235 |     let is_member = pallet_collective::Pallet::<T, Instance1>::is_member(&account);
+     |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_member`
+
+warning: unused variable: `cost`
+    --> pallets/network/src/benchmarking.rs:4315:13
+     |
+4315 |         let cost = Network::<T>::get_current_registration_cost(block_number)
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_cost`
+
+warning: unused variable: `current_epoch`
+    --> pallets/network/src/benchmarking.rs:4448:13
+     |
+4448 |         let current_epoch = Network::<T>::get_current_epoch_as_u32();
+     |             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_epoch`
+
+warning: unused variable: `current_subnet_epoch`
+    --> pallets/network/src/benchmarking.rs:4449:13
+     |
+4449 |         let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+     |             ^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_subnet_epoch`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4451:13
+     |
+4451 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4452:13
+     |
+4452 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4453:13
+     |
+4453 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4476:13
+     |
+4476 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4477:13
+     |
+4477 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4478:13
+     |
+4478 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4509:13
+     |
+4509 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4510:13
+     |
+4510 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4511:13
+     |
+4511 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4542:13
+     |
+4542 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4543:13
+     |
+4543 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4544:13
+     |
+4544 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4573:13
+     |
+4573 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4574:13
+     |
+4574 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4575:13
+     |
+4575 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4604:13
+     |
+4604 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4605:13
+     |
+4605 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4606:13
+     |
+4606 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4637:13
+     |
+4637 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4638:13
+     |
+4638 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4639:13
+     |
+4639 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4675:13
+     |
+4675 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4676:13
+     |
+4676 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4677:13
+     |
+4677 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `cost`
+    --> pallets/network/src/benchmarking.rs:4706:13
+     |
+4706 |         let cost = Network::<T>::get_current_registration_cost(block_number)
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_cost`
+
+warning: unused variable: `owner_hotkey`
+    --> pallets/network/src/benchmarking.rs:4728:13
+     |
+4728 |         let owner_hotkey =
+     |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_owner_hotkey`
+
+warning: unused variable: `cost`
+    --> pallets/network/src/benchmarking.rs:4759:13
+     |
+4759 |         let cost = Network::<T>::get_current_registration_cost(block_number)
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_cost`
+
+warning: unused variable: `owner_hotkey`
+    --> pallets/network/src/benchmarking.rs:4777:13
+     |
+4777 |         let owner_hotkey =
+     |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_owner_hotkey`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4821:13
+     |
+4821 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4822:13
+     |
+4822 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4823:13
+     |
+4823 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4860:13
+     |
+4860 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4861:13
+     |
+4861 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4862:13
+     |
+4862 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4909:13
+     |
+4909 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4910:13
+     |
+4910 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4911:13
+     |
+4911 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:4943:13
+     |
+4943 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:4944:13
+     |
+4944 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:4945:13
+     |
+4945 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `current_value`
+    --> pallets/network/src/benchmarking.rs:4949:13
+     |
+4949 |         let current_value = MaxRegisteredNodes::<T>::get(subnet_id);
+     |             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_value`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:5002:13
+     |
+5002 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:5003:13
+     |
+5003 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:5004:13
+     |
+5004 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `current_value`
+    --> pallets/network/src/benchmarking.rs:5008:13
+     |
+5008 |         let current_value = MaxRegisteredNodes::<T>::get(subnet_id);
+     |             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_value`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:5037:13
+     |
+5037 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:5038:13
+     |
+5038 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:5039:13
+     |
+5039 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:5073:13
+     |
+5073 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:5074:13
+     |
+5074 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:5075:13
+     |
+5075 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:5115:13
+     |
+5115 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:5116:13
+     |
+5116 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:5117:13
+     |
+5117 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:5148:13
+     |
+5148 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:5149:13
+     |
+5149 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:5150:13
+     |
+5150 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:5178:13
+     |
+5178 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:5179:13
+     |
+5179 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:5180:13
+     |
+5180 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:5214:13
+     |
+5214 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:5215:13
+     |
+5215 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `max_subnet_nodes`
+    --> pallets/network/src/benchmarking.rs:5216:13
+     |
+5216 |         let max_subnet_nodes = MaxAttestationSubnetNodes::<T>::get();
+     |             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnet_nodes`
+
+warning: unused variable: `min_nodes`
+    --> pallets/network/src/benchmarking.rs:5304:13
+     |
+5304 |         let min_nodes = MinSubnetNodes::<T>::get();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_nodes`
+
+warning: unused variable: `max_subnets`
+    --> pallets/network/src/benchmarking.rs:5305:13
+     |
+5305 |         let max_subnets = MaxSubnets::<T>::get();
+     |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_subnets`
+
+warning: unused variable: `owner_coldkey`
+    --> pallets/network/src/benchmarking.rs:5315:13
+     |
+5315 |         let owner_coldkey = subnet_owner::<T>(subnet_id);
+     |             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_owner_coldkey`
+
+warning: unused variable: `from_delegate_balance`
+    --> pallets/network/src/benchmarking.rs:5967:13
+     |
+5967 |         let from_delegate_balance = Network::<T>::convert_to_balance(
+     |             ^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_from_delegate_balance`
+
+warning: unused variable: `current_epoch`
+    --> pallets/network/src/benchmarking.rs:8859:13
+     |
+8859 |         let current_epoch = Network::<T>::get_current_epoch_as_u32();
+     |             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_epoch`
+
+warning: unused variable: `current_subnet_epoch`
+    --> pallets/network/src/benchmarking.rs:8860:13
+     |
+8860 |         let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+     |             ^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_subnet_epoch`
+
+warning: variable does not need to be mutable
+     --> pallets/network/src/benchmarking.rs:10504:13
+      |
+10504 |         let mut from_delegate_balance = Network::<T>::convert_to_balance(
+      |             ----^^^^^^^^^^^^^^^^^^^^^
+      |             |
+      |             help: remove this `mut`
+
+warning: unused variable: `deposit_amount`
+     --> pallets/network/src/benchmarking.rs:10427:13
+      |
+10427 |         let deposit_amount: u128 = 10000000000000000000000;
+      |             ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_deposit_amount`
+
+warning: unused variable: `stake_amount`
+     --> pallets/network/src/benchmarking.rs:10429:13
+      |
+10429 |         let stake_amount: u128 = MinSubnetMinStake::<T>::get();
+      |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_stake_amount`
+
+warning: unused variable: `starting_delegator_balance`
+     --> pallets/network/src/benchmarking.rs:10485:13
+      |
+10485 |         let starting_delegator_balance = T::Currency::free_balance(&account.clone());
+      |             ^^^^^^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_starting_delegator_balance`
+
+warning: unused variable: `from_delegate_balance`
+     --> pallets/network/src/benchmarking.rs:10504:13
+      |
+10504 |         let mut from_delegate_balance = Network::<T>::convert_to_balance(
+      |             ^^^^^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_from_delegate_balance`
+
+warning: unused variable: `current_epoch`
+     --> pallets/network/src/benchmarking.rs:10760:13
+      |
+10760 |         let current_epoch = Network::<T>::get_current_epoch_as_u32();
+      |             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_epoch`
+
+warning: unused variable: `current_subnet_epoch`
+     --> pallets/network/src/benchmarking.rs:10761:13
+      |
+10761 |         let current_subnet_epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
+      |             ^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_subnet_epoch`
+
+warning: unused variable: `validator_id`
+     --> pallets/network/src/benchmarking.rs:11701:13
+      |
+11701 |         let validator_id = subnet_node.validator_id;
+      |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_validator_id`
+
+warning: unused variable: `current_epoch`
+     --> pallets/network/src/benchmarking.rs:13184:13
+      |
+13184 |         let current_epoch = Network::<T>::get_current_epoch_as_u32();
+      |             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_epoch`
+
+warning: unused variable: `weight`
+     --> pallets/network/src/benchmarking.rs:13212:26
+      |
+13212 |             let (result, weight) =
+      |                          ^^^^^^ help: if this is intentional, prefix it with an underscore: `_weight`
+
+warning: unused variable: `stake_weights_weight`
+     --> pallets/network/src/benchmarking.rs:13389:44
+      |
+13389 |             let (stake_weights_normalized, stake_weights_weight) =
+      |                                            ^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_stake_weights_weight`
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/utilities/subnet_node.rs:374:68
+    |
+374 |                 TotalSubnetElectableNodes::<T>::mutate(subnet_id, |mut n| n.saturating_inc());
+    |                                                                    ----^
+    |                                                                    |
+    |                                                                    help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/utilities/subnet_node.rs:375:51
+    |
+375 |                 TotalElectableNodes::<T>::mutate(|mut n| n.saturating_inc());
+    |                                                   ----^
+    |                                                   |
+    |                                                   help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/utilities/subnet_node.rs:408:72
+    |
+408 |                     TotalSubnetElectableNodes::<T>::mutate(subnet_id, |mut n| n.saturating_dec());
+    |                                                                        ----^
+    |                                                                        |
+    |                                                                        help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> pallets/network/src/utilities/subnet_node.rs:409:55
+    |
+409 |                     TotalElectableNodes::<T>::mutate(|mut n| n.saturating_dec());
+    |                                                       ----^
+    |                                                       |
+    |                                                       help: remove this `mut`
+
+warning: value assigned to `delegate_reward_rate` is never read
+  --> pallets/network/src/utilities/validator.rs:74:40
+   |
+74 |         let mut delegate_reward_rate = params.delegate_reward_rate;
+   |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: maybe it is overwritten before being read?
+
+warning: value assigned to `weight` is never read
+    --> pallets/network/src/lib.rs:9049:17
+     |
+9049 | /                 weight = weight.saturating_add(Self::do_remove_subnet(
+9050 | |                     subnet_id,
+9051 | |                     SubnetRemovalReason::EnactmentPeriod,
+9052 | |                 ));
+     | |__________________^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `weight` is never read
+    --> pallets/network/src/lib.rs:9073:17
+     |
+9073 |                 weight = weight.saturating_add(Self::do_remove_subnet(subnet_id, removal_reason));
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `weight` is never read
+    --> pallets/network/src/lib.rs:9120:13
+     |
+9120 |             weight = weight.saturating_add(db_weight.reads(2));
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: variable does not need to be mutable
+     --> pallets/network/src/lib.rs:10186:13
+      |
+10186 |             mut subnet_node: SubnetNode,
+      |             ----^^^^^^^^^^^
+      |             |
+      |             help: remove this `mut`
+
+warning: unused variable: `db_weight`
+     --> pallets/network/src/lib.rs:10545:17
+      |
+10545 |             let db_weight = T::DbWeight::get();
+      |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_db_weight`
+
+warning: unused variable: `block_number`
+     --> pallets/network/src/lib.rs:10789:24
+      |
+10789 |         fn on_finalize(block_number: BlockNumberFor<T>) {}
+      |                        ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_block_number`
+
+warning: constant `DEFAULT_SUBNET_INIT_COST` is never used
+  --> pallets/network/src/benchmarking.rs:56:7
+   |
+56 | const DEFAULT_SUBNET_INIT_COST: u128 = 100e+18 as u128;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `DEFAULT_SUBNET_REGISTRATION_BLOCKS` is never used
+  --> pallets/network/src/benchmarking.rs:60:7
+   |
+60 | const DEFAULT_SUBNET_REGISTRATION_BLOCKS: u64 = 130_000;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type alias `BalanceOf` is never used
+  --> pallets/network/src/benchmarking.rs:70:10
+   |
+70 | pub type BalanceOf<T> = <T as Config>::Currency;
+   |          ^^^^^^^^^
+
+warning: type alias `TreasuryPallet` is never used
+  --> pallets/network/src/benchmarking.rs:71:6
+   |
+71 | type TreasuryPallet<T> = pallet_treasury::Pallet<T, ()>;
+   |      ^^^^^^^^^^^^^^
+
+warning: function `get_coldkey_n` is never used
+   --> pallets/network/src/benchmarking.rs:346:8
+    |
+346 | pub fn get_coldkey_n<T: Config>(subnets: u32, max_subnet_nodes: u32, n: u32) -> u32 {
+    |        ^^^^^^^^^^^^^
+
+warning: function `get_coldkey` is never used
+   --> pallets/network/src/benchmarking.rs:350:8
+    |
+350 | pub fn get_coldkey<T: Config>(subnets: u32, max_subnet_nodes: u32, n: u32) -> T::AccountId {
+    |        ^^^^^^^^^^^
+
+warning: function `get_hotkey_n` is never used
+   --> pallets/network/src/benchmarking.rs:354:8
+    |
+354 | pub fn get_hotkey_n<T: Config>(
+    |        ^^^^^^^^^^^^
+
+warning: function `get_hotkey` is never used
+   --> pallets/network/src/benchmarking.rs:363:8
+    |
+363 | pub fn get_hotkey<T: Config>(
+    |        ^^^^^^^^^^
+
+warning: function `get_overwatch_coldkey` is never used
+   --> pallets/network/src/benchmarking.rs:408:8
+    |
+408 | pub fn get_overwatch_coldkey<T: Config>(
+    |        ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `get_overwatch_hotkey` is never used
+   --> pallets/network/src/benchmarking.rs:420:8
+    |
+420 | pub fn get_overwatch_hotkey<T: Config>(
+    |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `increase_overwatch_epochs` is never used
+   --> pallets/network/src/benchmarking.rs:446:8
+    |
+446 | pub fn increase_overwatch_epochs<T: Config>(n: u32) {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `set_overwatch_epoch` is never used
+   --> pallets/network/src/benchmarking.rs:463:8
+    |
+463 | pub fn set_overwatch_epoch<T: Config>(n: u32) {
+    |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `insert_subnet_node` is never used
+    --> pallets/network/src/benchmarking.rs:1766:8
+     |
+1766 | pub fn insert_subnet_node<T: Config>(
+     |        ^^^^^^^^^^^^^^^^^^
+
+warning: function `block_to_u32` is never used
+    --> pallets/network/src/benchmarking.rs:2301:8
+     |
+2301 | pub fn block_to_u32<T: frame_system::Config>(block: BlockNumberFor<T>) -> u32 {
+     |        ^^^^^^^^^^^^
+
+warning: function `u128_to_balance` is never used
+    --> pallets/network/src/benchmarking.rs:2341:8
+     |
+2341 | pub fn u128_to_balance<T: frame_system::Config + pallet::Config>(
+     |        ^^^^^^^^^^^^^^^
+
+warning: function `get_initial_validator_ids` is never used
+    --> pallets/network/src/benchmarking.rs:2349:8
+     |
+2349 | pub fn get_initial_validator_ids(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `current_epoch` is never read
+    --> pallets/network/src/benchmarking.rs:2606:5
+     |
+2604 | struct AlternateEmissionContext {
+     |        ------------------------ field in this struct
+2605 |     subnet_id: u32,
+2606 |     current_epoch: u32,
+     |     ^^^^^^^^^^^^^
+
+warning: function `is_member` is never used
+    --> pallets/network/src/benchmarking.rs:3231:4
+     |
+3231 | fn is_member<T: Config>(account: T::AccountId)
+     |    ^^^^^^^^^
+
+warning: function `get_collective_members` is never used
+    --> pallets/network/src/benchmarking.rs:3238:4
+     |
+3238 | fn get_collective_members<T: Config>() -> Vec<T::AccountId>
+     |    ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `set_members` is never used
+    --> pallets/network/src/benchmarking.rs:3246:4
+     |
+3246 | fn set_members<T: Config>()
+     |    ^^^^^^^^^^^
+
+warning: associated function `handle_validator_delegate_stake` is never used
+    --> pallets/network/src/bank/rewards.rs:1231:19
+     |
+  20 | impl<T: Config> Pallet<T> {
+     | ------------------------- associated function in this implementation
+...
+1231 |     pub(crate) fn handle_validator_delegate_stake(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused implementer of `frame_support::traits::Imbalance` that must be used
+   --> pallets/network/src/benchmarking.rs:115:5
+    |
+115 |     T::Currency::deposit_creating(&caller, deposit_amount.try_into().ok().expect("REASON"));
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused implementer of `frame_support::traits::Imbalance` that must be used
+   --> pallets/network/src/benchmarking.rs:237:5
+    |
+237 |     T::Currency::deposit_creating(account, amount.try_into().ok().expect("REASON"));
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused `Result` that must be used
+  --> pallets/network/src/utilities/reputation.rs:33:9
+   |
+33 | /         SubnetReputation::<T>::try_mutate(
+34 | |             subnet_id,
+35 | |             |n: &mut u128| -> Result<u128, DispatchError> {
+36 | |                 let prev_reputation = *n;
+...  |
+44 | |             },
+45 | |         );
+   | |_________^
+   |
+   = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+   |
+33 |         let _ = SubnetReputation::<T>::try_mutate(
+   |         +++++++
+
+warning: unused `Result` that must be used
+  --> pallets/network/src/utilities/reputation.rs:49:9
+   |
+49 | /         SubnetReputation::<T>::try_mutate(
+50 | |             subnet_id,
+51 | |             |n: &mut u128| -> Result<u128, DispatchError> {
+52 | |                 let prev_reputation = *n;
+...  |
+60 | |             },
+61 | |         );
+   | |_________^
+   |
+   = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+   |
+49 |         let _ = SubnetReputation::<T>::try_mutate(
+   |         +++++++
+
+   Compiling network-precompiles v0.1.0 (/home/bob/hypertensor-blockchain-matrix/precompiles/network)
+   Compiling network-custom-rpc-runtime-api v0.0.1 (/home/bob/hypertensor-blockchain-matrix/pallets/network/runtime-api)
+warning: `pallet-network` (lib) generated 168 warnings (1 duplicate) (run `cargo fix --lib -p pallet-network` to apply 132 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3m 49s

@@ -1,0 +1,28 @@
+{
+  "pallet-tests": {
+    "passed": 353,
+    "failed": 0,
+    "ignored": 1,
+    "measured": 0,
+    "filtered_out": 1084
+  },
+  "runtime-tests": {
+    "passed": 5,
+    "failed": 0,
+    "ignored": 1,
+    "measured": 0,
+    "filtered_out": 84
+  },
+  "baseline_wasm_sha256": "a450847e5b3dd9ea35c19a1a414839aa29857cfda486350c1c2bcedcd6af178b",
+  "updated_wasm_sha256": "2289eb0bb99064e01319c13b0380ca3bfcf249fc936c5b036fbcedffb1e8d0de",
+  "installed_weights_unchanged": true,
+  "matrix_slot_weights_unchanged": true,
+  "runtime_config_unchanged": true,
+  "format_and_diff_checks_passed": true,
+  "current_source_matches_captured_updated_inputs": true,
+  "benchmark_timing_samples": 2080,
+  "benchmark_storage_samples": 56,
+  "storage_access_counts_unchanged": true,
+  "final_source_hashes_verified": true,
+  "final_format_and_diff_checks_passed": true
+}

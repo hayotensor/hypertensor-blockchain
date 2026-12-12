@@ -135,7 +135,7 @@ fn elected_fixture_options<T: Config>(
     light: bool,
     elect: bool,
 ) -> u32 {
-    MaxSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+    MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
     build_activated_subnet::<T>(
         DEFAULT_SUBNET_NAME.into(),
         0,

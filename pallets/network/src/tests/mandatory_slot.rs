@@ -80,8 +80,9 @@ fn exact_budget(subnet: u32, epoch: u32) -> Weight {
     let h = SubnetConsensusSubmissionMaxItems::<Test>::get(subnet, epoch);
     let admitted = TotalAdmittedSubnetNodes::<Test>::get(subnet);
     let queued = TotalSubnetNodes::<Test>::get(subnet).saturating_sub(admitted);
-    <Test as Config>::WeightInfo::emission_step_selectors()
-        .saturating_add(Network::subnet_slot_mandatory_weight(h, queued, admitted))
+    Network::subnet_lifecycle_read_weight()
+        .saturating_add(<Test as Config>::WeightInfo::emission_step_selectors())
+        .saturating_add(Network::attestation_slot_weight(h, queued, admitted))
 }
 
 #[test]
@@ -154,16 +155,17 @@ fn mandatory_hook_envelope_fits_runtime_configuration_and_bounds_each_branch() {
     new_test_ext().execute_with(|| {
         let max_nodes = <Test as Config>::MaxSubnetNodesUpperBound::get();
         let max_queue = <Test as Config>::MaxRegisteredNodesUpperBound::get();
-        let maximum = Network::subnet_slot_mandatory_weight(max_nodes, max_queue, max_nodes)
-            .max(Network::subnet_slot_mandatory_weight(0, 0, max_nodes));
+        let maximum = Network::attestation_slot_weight(max_nodes, max_queue, max_nodes)
+            .max(Network::attestation_slot_weight(0, 0, max_nodes));
         for h in [0, 1, 3, max_nodes] {
             for q in [0, 1, max_queue] {
                 for e in [0, 3, max_nodes] {
-                    assert!(Network::subnet_slot_mandatory_weight(h, q, e).all_lte(maximum));
+                    assert!(Network::attestation_slot_weight(h, q, e).all_lte(maximum));
                 }
             }
         }
-        assert!(Network::mandatory_subnet_hook_weight().all_lte(MaximumHooksWeight::get()));
+        assert!(Network::attestation_mandatory_hook_weight().all_lte(MaximumHooksWeight::get()));
+        assert!(Network::matrix_mandatory_hook_weight().all_lte(MaximumHooksWeight::get()));
         Network::integrity_test();
     });
 }

@@ -2,7 +2,7 @@ use super::mock::*;
 use crate::tests::test_utils::*;
 use crate::{
     AccountSubnetDelegateStakeShares, AccountValidatorDelegateStakeShares, DelegateAccountStake,
-    DelegateStakeCooldownEpochs, Error, MaxSubnetNodes, MaxSubnets, MaxUnbondings,
+    DelegateStakeCooldownEpochs, Error, MaxAttestationSubnetNodes, MaxSubnets, MaxUnbondings,
     MinSubnetMinStake, NodeDelegateStakeCooldownEpochs, NodeSubnetStake, OverwatchMinStakeBalance,
     OverwatchNodeStakeBalance, PeerInfo, QueuedSubnetNodesData, StakeCooldownEpochs,
     StakeUnbondingLedger, SubnetName, SubnetNodeQueueEpochs, SubnetState,
@@ -534,7 +534,7 @@ fn test_full_unbonding_ledger_blocks_node_unstake_without_debit() {
         let node_stake: u128 = stake_amount.saturating_add(1000);
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -870,7 +870,7 @@ fn test_register_remove_claim_stake_unbondings() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -992,7 +992,7 @@ fn test_register_remove_delegate_claim_stake_unbondings() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -1074,7 +1074,7 @@ fn test_register_remove_node_delegate_claim_stake_unbondings() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -1166,7 +1166,7 @@ fn test_register_admit_remove_claim_stake_unbondings() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -1321,10 +1321,10 @@ fn test_remove_stake_twice_in_epoch() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -1510,7 +1510,7 @@ fn test_claim_stake_unbondings_no_unbondings_err() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -1613,7 +1613,7 @@ fn test_remove_to_stake_max_unlockings_reached_err() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 

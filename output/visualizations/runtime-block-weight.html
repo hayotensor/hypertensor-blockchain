@@ -1,0 +1,261 @@
+<style>
+  #runtime-block-weight {
+    container-type: inline-size;
+    container-name: runtime-weight-layout;
+  }
+  #runtime-block-weight .runtime-execution {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.75);
+    margin-bottom: calc(var(--font-size-base) * 1.5);
+  }
+  #runtime-block-weight .runtime-order-flow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 48px minmax(0, 1fr) 48px minmax(0, 1fr);
+    gap: calc(var(--font-size-base) * 0.5);
+    align-items: start;
+  }
+  #runtime-block-weight .runtime-order-phase {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.5);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  #runtime-block-weight .runtime-order-steps {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.75);
+    margin: 0;
+    padding-left: calc(var(--font-size-base) * 1.5);
+  }
+  #runtime-block-weight .runtime-step-detail {
+    margin-top: calc(var(--font-size-base) * 0.25);
+  }
+  #runtime-block-weight .runtime-order-link {
+    display: block;
+    width: 100%;
+    height: 16px;
+    align-self: center;
+    color: var(--muted-foreground);
+  }
+  #runtime-block-weight .runtime-order-link .down {
+    display: none;
+  }
+  #runtime-block-weight .runtime-weight-notes {
+    display: grid;
+    gap: calc(var(--font-size-base) * 1);
+    margin-top: calc(var(--font-size-base) * 1);
+  }
+  #runtime-block-weight .runtime-category-note {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+    gap: calc(var(--font-size-base) * 1.25);
+    align-items: start;
+  }
+  #runtime-block-weight .runtime-function-list {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.5);
+    margin: 0;
+    padding-left: calc(var(--font-size-base) * 1.25);
+  }
+  #runtime-block-weight .runtime-weight-node-content {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.5);
+    overflow-wrap: anywhere;
+  }
+  @container runtime-weight-layout (max-width: 620px) {
+    #runtime-block-weight .runtime-category-note {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #runtime-block-weight .runtime-order-flow {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #runtime-block-weight .runtime-order-phase {
+      grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.5fr);
+      column-gap: calc(var(--font-size-base) * 1);
+    }
+    #runtime-block-weight .runtime-order-steps {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+    }
+    #runtime-block-weight .runtime-order-link {
+      width: 32px;
+      height: 32px;
+    }
+    #runtime-block-weight .runtime-order-link .across {
+      display: none;
+    }
+    #runtime-block-weight .runtime-order-link .down {
+      display: inline;
+    }
+  }
+</style>
+<section id="runtime-block-weight" data-viz-composition aria-label="Block execution order followed by separate weight accounting limits">
+  <section class="runtime-execution" aria-labelledby="runtime-execution-title">
+    <h2 id="runtime-execution-title">Block execution order</h2>
+    <div class="text-small text-muted">Ordinary block · follow steps 1–6 · stage widths do not represent weight</div>
+    <div class="runtime-order-flow" aria-label="Initialization, inherents and polling happen before transactions; idle and finalization happen afterward">
+      <article class="runtime-order-phase" aria-labelledby="runtime-phase-start">
+        <h3 id="runtime-phase-start">Before transactions</h3>
+        <div class="text-small">Charged to Mandatory</div>
+        <ol class="runtime-order-steps" start="1">
+          <li>
+            <code>on_initialize(block_number)</code>
+            <div class="text-small runtime-step-detail">Mandatory. Runs for each pallet after <code>System::initialize(...)</code> and the base block charge. Also books <code>on_finalize</code> weight.</div>
+          </li>
+          <li>
+            <code>Timestamp::set(...)</code>
+            <div class="text-small runtime-step-detail">Mandatory inherent. Sets the block timestamp before ordinary transactions.</div>
+          </li>
+          <li>
+            <code>on_poll(block_number, weight_meter)</code>
+            <div class="text-small runtime-step-detail">Mandatory accounting. Metered work within remaining capacity, when implemented.</div>
+          </li>
+        </ol>
+      </article>
+      <svg class="runtime-order-link" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+        <defs>
+          <marker id="runtime-order-arrow" orient="auto" markerUnits="userSpaceOnUse" refX="8" refY="5" markerWidth="10" markerHeight="10">
+            <path d="M1 1L8 5 1 9" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+          </marker>
+        </defs>
+        <line class="across" x1="1" y1="50%" x2="98%" y2="50%" marker-end="url(#runtime-order-arrow)" />
+        <line class="down" x1="50%" y1="1" x2="50%" y2="98%" marker-end="url(#runtime-order-arrow)" />
+      </svg>
+      <article class="runtime-order-phase" aria-labelledby="runtime-phase-transactions">
+        <h3 id="runtime-phase-transactions">Transactions</h3>
+        <div class="text-small">Charged to Normal or Operational</div>
+        <ol class="runtime-order-steps" start="4">
+          <li>
+            <code>Executive::apply_extrinsics(...)</code>
+            <div class="text-small runtime-step-detail">Normal or Operational, according to each call’s dispatch class. Calls execute in encoded block order; the classes can interleave.</div>
+            <div class="text-small runtime-step-detail">Each call is checked against its class limits and current block consumption.</div>
+          </li>
+        </ol>
+      </article>
+      <svg class="runtime-order-link" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+        <line class="across" x1="1" y1="50%" x2="98%" y2="50%" marker-end="url(#runtime-order-arrow)" />
+        <line class="down" x1="50%" y1="1" x2="50%" y2="98%" marker-end="url(#runtime-order-arrow)" />
+      </svg>
+      <article class="runtime-order-phase" aria-labelledby="runtime-phase-finish">
+        <h3 id="runtime-phase-finish">After transactions</h3>
+        <div class="text-small">Also accounted as Mandatory</div>
+        <ol class="runtime-order-steps" start="5">
+          <li>
+            <code>on_idle(block_number, remaining_weight)</code>
+            <div class="text-small runtime-step-detail">Mandatory accounting. Runs only when weight remains and adds the weight it consumes.</div>
+          </li>
+          <li>
+            <code>on_finalize(block_number)</code>
+            <div class="text-small runtime-step-detail">Mandatory, prepaid by <code>on_initialize</code>. Runs at the end without charging the same weight twice.</div>
+          </li>
+        </ol>
+      </article>
+    </div>
+    <div class="text-small text-muted"><code>on_runtime_upgrade()</code> is Mandatory when an upgrade triggers it, before step 1. <code>System::finalize()</code> and header checks follow the closing hooks.</div>
+  </section>
+  <div data-viz-container></div>
+  <section class="runtime-weight-notes" aria-labelledby="runtime-weight-function-notes">
+    <h2 id="runtime-weight-function-notes">Functions and charges in each class</h2>
+    <p class="text-small">Hook names below are FRAME hook methods. Extrinsic examples are actual calls in this runtime, shown as direct calls; arguments are omitted. A pallet can contain functions charged to different classes.</p>
+    <article class="card" aria-labelledby="runtime-weight-mandatory">
+      <div class="runtime-category-note">
+        <div class="runtime-weight-node-content">
+          <h3 id="runtime-weight-mandatory">Mandatory</h3>
+          <div>No class weight cap</div>
+          <div class="text-small">Automatic work and required inherents</div>
+          <p class="text-small">There is no runtime-wide enforced <code>on_initialize</code> weight cap.</p>
+        </div>
+        <div class="runtime-weight-node-content">
+          <ul class="runtime-function-list">
+            <li><code>on_initialize(block_number)</code> — Mandatory. Each pallet’s returned weight is recorded here before extrinsics run. Includes its advance charge for <code>on_finalize</code>.</li>
+            <li><code>on_finalize(block_number)</code> — Mandatory work executed after extrinsics. Its cost was already included in <code>on_initialize</code>; do not add it twice.</li>
+            <li><code>on_runtime_upgrade()</code> — Mandatory when a runtime upgrade triggers upgrade hooks or migrations.</li>
+            <li><code>on_poll(block_number, weight_meter)</code> — consumed weight is Mandatory; runs after inherents and before transactions within a remaining-weight meter.</li>
+            <li><code>on_idle(block_number, remaining_weight)</code> — consumed weight is Mandatory; runs after transactions only when capacity remains.</li>
+            <li><code>Timestamp::set(...)</code> — a Mandatory inherent extrinsic that sets the block timestamp.</li>
+            <li><code>BlockWeights::get().base_block</code> — fixed block overhead also charged to Mandatory. This is a configuration value, not a hook.</li>
+          </ul>
+          <p class="text-small">On-chain NPoS examples: <code>Session::on_initialize(...)</code> handles session rotation; <code>BoundedStakingElection::elect(page)</code> explicitly registers Mandatory weight for election work. In this SDK, a rotating session’s initialization returns the full <code>max_block</code> weight.</p>
+          <p class="text-small"><code>avg_block_initialization(Perbill::from_percent(10))</code> is an estimate used to derive individual extrinsic limits. It does not cap <code>on_initialize</code> or reserve 10% for Mandatory. The 10% in the bars is hypothetical.</p>
+        </div>
+      </div>
+    </article>
+    <article class="card" aria-labelledby="runtime-weight-normal">
+      <div class="runtime-category-note">
+        <div class="runtime-weight-node-content">
+          <h3 id="runtime-weight-normal">Normal</h3>
+          <div class="tabular-nums">75% total class cap</div>
+          <div class="text-small tabular-nums">1,500 ms reference time · 24 MiB proof</div>
+          <div class="text-small">Extrinsics at step 4</div>
+        </div>
+        <div class="runtime-weight-node-content">
+          <ul class="runtime-function-list">
+            <li><code>Balances::transfer_allow_death(...)</code> and <code>Balances::transfer_keep_alive(...)</code> — native token transfers.</li>
+            <li><code>Staking::bond(...)</code>, <code>Staking::nominate(...)</code>, and <code>Staking::validate(...)</code> — submitted NPoS staking and validator-management calls.</li>
+            <li><code>Revive::call(...)</code> — submitted smart-contract or account call.</li>
+            <li><code>System::remark(...)</code> — submitted remark.</li>
+          </ul>
+          <p class="text-small">These are Normal because their call weight declarations use the Normal class. Other calls can be Normal too. <code>NORMAL_DISPATCH_RATIO</code> limits their combined weight to 75%, subject to remaining block capacity and individual-call limits. Unused Operational allowance does not raise that cap.</p>
+        </div>
+      </div>
+    </article>
+    <article class="card" aria-labelledby="runtime-weight-operational">
+      <div class="runtime-category-note">
+        <div class="runtime-weight-node-content">
+          <h3 id="runtime-weight-operational">Operational (“Op”)</h3>
+          <div class="tabular-nums">25% reserve · 100% class cap</div>
+          <div class="text-small tabular-nums">Reserve: 500 ms reference time · 8 MiB proof</div>
+          <div class="text-small">Extrinsics at step 4</div>
+        </div>
+        <div class="runtime-weight-node-content">
+          <ul class="runtime-function-list">
+            <li><code>System::authorize_upgrade(...)</code> — authorizes a particular runtime-code hash.</li>
+            <li><code>System::apply_authorized_upgrade(...)</code> — supplies code for an authorized upgrade.</li>
+            <li><code>System::set_code(...)</code> — changes runtime code.</li>
+            <li><code>System::set_heap_pages(...)</code> — configures the runtime’s Wasm heap pages.</li>
+          </ul>
+          <p class="text-small">These calls explicitly declare <code>DispatchClass::Operational</code>. They can use more than 25% when space is available, up to the 100% class cap. After the block target is reached, the reserve still admits Operational calls while their combined weight stays within 25%; other checks still apply.</p>
+          <p class="text-small">Paying a higher fee or using a privileged signer does not itself select this class. For example, <code>System::remark(...)</code> remains Normal.</p>
+        </div>
+      </div>
+    </article>
+    <p class="text-small">Accounting follows the execution route: a call dispatched inside <code>Scheduler::on_initialize(...)</code> is included in that Mandatory hook’s charge. Transaction wrappers can determine the class of their enclosed work. A call’s base extrinsic cost and transaction-extension weight are also charged to its extrinsic’s class.</p>
+    <p class="text-small">Outside these block-weight totals: <code>offchain_worker(block_number)</code> and off-chain consensus networking. Transactions they later submit are charged when included in a block.</p>
+  </section>
+  <script type="application/json" data-viz-chart>
+    {
+      "id": "runtime-block-weight-chart",
+      "title": "Weight totals by class",
+      "description": "Accounting totals, not an execution timeline. 100% = MAXIMUM_BLOCK_WEIGHT: 2,000 ms reference time and 32 MiB proof budget, checked independently.",
+      "summary": "First bar: configured allowances. Other bars: hypothetical accumulated charges, including overhead. Mandatory combines work from early and late stages. The 110% example uses the Operational reserve; all other transaction checks still apply.",
+      "height": 300,
+      "spec": {
+        "type": "horizontalStackedBar",
+        "y": "View",
+        "x": ["Mandatory", "Normal", "Operational"],
+        "xLabel": "Share of MAXIMUM_BLOCK_WEIGHT",
+        "xDomain": [0, 1.1],
+        "sortOrder": "original",
+        "showValues": true,
+        "showLegend": true,
+        "colors": {
+          "Mandatory": "var(--chart-3)",
+          "Normal": "var(--chart-1)",
+          "Operational": "var(--chart-2)"
+        },
+        "valueFormat": { "style": "percent", "maximumFractionDigits": 0 }
+      },
+      "columns": ["View", "Mandatory", "Normal", "Operational"],
+      "rows": [
+        ["Caps and reserve", 0, 0.75, 0.25],
+        ["Example at target: 100%", 0.10, 0.75, 0.15],
+        ["Reserve exception: 110%", 0.10, 0.75, 0.25]
+      ]
+    }
+  </script>
+</section>
+<script type="module">
+  import { mountChart } from "https://persistent.oaistatic.com/plugins/visualize/charts/1.2.3/element.js";
+  const root = document.getElementById("runtime-block-weight");
+  const config = JSON.parse(root.querySelector("[data-viz-chart]").textContent);
+  mountChart(root.querySelector("[data-viz-container]"), config);
+</script>

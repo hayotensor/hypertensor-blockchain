@@ -130,7 +130,7 @@ fn partial_epoch_pause_keeps_immunity_until_the_next_admission_opportunity() {
             QueueImmunityEpochs::<Test>::insert(subnet_id, 3);
             ChurnLimitMultiplier::<Test>::insert(subnet_id, 1);
             if !allow_admission {
-                MaxSubnetNodes::<Test>::put(4);
+                MaxAttestationSubnetNodes::<Test>::put(4);
             }
             seed_equal_validator_delegate_stake_for_subnet(subnet_id);
             let boundary = queued.classification.start_epoch + 3;

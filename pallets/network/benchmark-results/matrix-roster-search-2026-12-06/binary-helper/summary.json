@@ -1,0 +1,99 @@
+{
+  "nodes": 128,
+  "order": [
+    "before-1",
+    "after-1",
+    "after-2",
+    "before-2"
+  ],
+  "timing_samples": 480,
+  "storage_samples": 24,
+  "storage_unchanged": true,
+  "installed_weights_unchanged": true,
+  "cases": [
+    {
+      "benchmark": "capacity_matrix_slot",
+      "before": {
+        "samples": 80,
+        "median_ms": 18.2256505,
+        "min_ms": 16.946177,
+        "max_ms": 29.958694
+      },
+      "after": {
+        "samples": 80,
+        "median_ms": 21.0929985,
+        "min_ms": 16.879962,
+        "max_ms": 35.578478
+      },
+      "run_medians_ms": {
+        "before-1": 18.4081395,
+        "after-1": 21.144881499999997,
+        "after-2": 20.793362000000002,
+        "before-2": 17.640477500000003
+      },
+      "median_delta_ms": 2.867348,
+      "median_delta_pct": 15.7324864755856,
+      "reads": 1583,
+      "repeat_reads": 535,
+      "writes": 401,
+      "repeat_writes": 0,
+      "recorded_proof_bytes": 607188
+    },
+    {
+      "benchmark": "capacity_matrix_promotions",
+      "before": {
+        "samples": 80,
+        "median_ms": 6.844442,
+        "min_ms": 6.079984,
+        "max_ms": 8.98659
+      },
+      "after": {
+        "samples": 80,
+        "median_ms": 6.9134405,
+        "min_ms": 6.063037,
+        "max_ms": 11.771054
+      },
+      "run_medians_ms": {
+        "before-1": 6.9662055,
+        "after-1": 7.3160375,
+        "after-2": 6.6194725,
+        "before-2": 6.745239
+      },
+      "median_delta_ms": 0.06899850000000018,
+      "median_delta_pct": 1.0080953275665159,
+      "reads": 835,
+      "repeat_reads": 410,
+      "writes": 404,
+      "repeat_writes": 0,
+      "recorded_proof_bytes": 260114
+    },
+    {
+      "benchmark": "capacity_matrix_no_scores",
+      "before": {
+        "samples": 80,
+        "median_ms": 3.673738,
+        "min_ms": 3.30453,
+        "max_ms": 6.816855
+      },
+      "after": {
+        "samples": 80,
+        "median_ms": 3.878622,
+        "min_ms": 3.351204,
+        "max_ms": 5.768414
+      },
+      "run_medians_ms": {
+        "before-1": 3.7393330000000002,
+        "after-1": 4.0645655000000005,
+        "after-2": 3.7379335,
+        "before-2": 3.6240765
+      },
+      "median_delta_ms": 0.20488399999999984,
+      "median_delta_pct": 5.576989975877426,
+      "reads": 672,
+      "repeat_reads": 139,
+      "writes": 7,
+      "repeat_writes": 0,
+      "recorded_proof_bytes": 250517
+    }
+  ]
+}

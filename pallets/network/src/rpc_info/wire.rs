@@ -14,6 +14,7 @@ fn rpc_bytes(value: impl Into<Vec<u8>>) -> rpc::RpcBytes {
 fn rpc_consensus_mechanism(value: ConsensusMechanism) -> rpc::ConsensusMechanism {
     match value {
         ConsensusMechanism::Attestation => rpc::ConsensusMechanism::Attestation,
+        ConsensusMechanism::Matrix => rpc::ConsensusMechanism::Matrix,
     }
 }
 
@@ -118,7 +119,7 @@ fn rpc_identity<T: Config>(value: IdentityData<T>) -> rpc::IdentityInfo {
     }
 }
 
-fn rpc_consensus_policy(value: ConsensusPolicySnapshot) -> rpc::ConsensusPolicyInfo {
+fn rpc_attestation_policy(value: AttestationPolicySnapshot) -> rpc::ConsensusPolicyInfo {
     rpc::ConsensusPolicyInfo {
         min_attestation_percentage: value.min_attestation_percentage.into(),
         super_majority_attestation_ratio: value.super_majority_attestation_ratio.into(),
@@ -189,7 +190,7 @@ impl<T: Config> Pallet<T> {
             min_stake: value.min_stake.into(),
             max_stake: value.max_stake.into(),
             queue_immunity_epochs: value.queue_immunity_epochs,
-
+            matrix_node_immunity_epochs: value.matrix_node_immunity_epochs,
             target_node_registrations_per_epoch: value.target_node_registrations_per_epoch,
             node_registrations_this_epoch: value.node_registrations_this_epoch,
             subnet_node_queue_epochs: value.subnet_node_queue_epochs,
@@ -456,6 +457,10 @@ impl<T: Config> Pallet<T> {
         subnet_id: u32,
         subnet_epoch: u32,
     ) -> Result<Option<rpc::ConsensusRoundInfo>, rpc::NetworkQueryError> {
+        // Removed subnets retain readable history; a live Matrix subnet has no Attestation round.
+        if Self::is_matrix_subnet(subnet_id) {
+            return Ok(None);
+        }
         let Some(round) = SubnetElectedValidator::<T>::get(subnet_id, subnet_epoch) else {
             return Ok(None);
         };
@@ -556,7 +561,7 @@ impl<T: Config> Pallet<T> {
             elected_subnet_node_id: round.validator_subnet_node_id,
             elected_validator_id: round.validator_id,
             election_candidates,
-            policy: rpc_consensus_policy(round.policy),
+            policy: rpc_attestation_policy(round.policy),
             proposal,
         }))
     }
@@ -600,7 +605,8 @@ impl<T: Config> Pallet<T> {
         // A short global pause may resume in the same local epoch. Its historical election and
         // proposal remain queryable, but must no longer advertise actionable consensus work.
         let actionable_epoch = current_epoch.filter(|epoch| {
-            !NetworkPaused::<T>::get()
+            subnet.consensus_mechanism == ConsensusMechanism::Attestation
+                && !NetworkPaused::<T>::get()
                 && !Self::consensus_round_precedes_network_resume(subnet_id, *epoch)
         });
         let elected_validator_subnet_node_id = actionable_epoch.and_then(|epoch| {
@@ -616,7 +622,9 @@ impl<T: Config> Pallet<T> {
             state: rpc_subnet_state(subnet.state),
             timing,
             consensus_eligible,
-            within_proposal_attestation_window: actionable_epoch.is_some()
+            within_proposal_attestation_window: subnet.consensus_mechanism
+                == ConsensusMechanism::Attestation
+                && actionable_epoch.is_some()
                 && Self::can_propose_or_attest_attestation(subnet_id),
             elected_validator_subnet_node_id,
             proposal_submitted,

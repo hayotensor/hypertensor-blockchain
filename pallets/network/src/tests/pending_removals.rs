@@ -2,7 +2,7 @@ use super::mock::*;
 use super::test_utils::*;
 use crate::weights::WeightInfo;
 use crate::{
-    AttestEntry, ConsensusPolicySnapshot, ConsensusSubmissionData, ConsensusSubnetNode, Error,
+    AttestEntry, AttestationPolicySnapshot, ConsensusSubmissionData, ConsensusSubnetNode, Error,
     Event, MinSubnetMinStake, MinSubnetNodes, NodeSubnetStake, PendingAdmittedNodeRemovals,
     PendingQueuedNodeRemovals, QueuedSubnetNodesData, RewardsData, SubnetConsensusAttestorWeights,
     SubnetConsensusSubmission, SubnetConsensusSubmissionMaxItems, SubnetElectedValidator,
@@ -969,6 +969,7 @@ fn missing_proposal_threshold_crossing_persists_pending_marker_and_event() {
     new_test_ext().execute_with(|| {
         System::set_block_number(1);
         let subnet_id = 53;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let subnet_node_id = 1;
         insert_subnet_node(
             530,
@@ -1247,6 +1248,7 @@ fn more_than_four_threshold_crossings_withhold_without_redistribution() {
     new_test_ext().execute_with(|| {
         System::set_block_number(1);
         let subnet_id = 71;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let owner = account(710_000);
         let percentage_factor = Network::percentage_factor_as_u128();
         let minimum_reputation = test_percent(9, 10);
@@ -1281,7 +1283,7 @@ fn more_than_four_threshold_crossings_withhold_without_redistribution() {
             non_attestor_decrease: test_percent(1, 10),
             ..Default::default()
         };
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             min_attestation_percentage: test_percent(2, 3),
             super_majority_attestation_ratio: test_percent(2, 3),
             validator_identity_attestation_percentage: test_percent(2, 3),
@@ -1404,6 +1406,7 @@ fn pending_proposer_forfeits_every_node_related_allocation_without_redistributio
     new_test_ext().execute_with(|| {
         System::set_block_number(1);
         let subnet_id = 72;
+        super::test_utils::insert_subnet(subnet_id, crate::SubnetState::Active, 0);
         let proposer_node_id: u32 = 1;
         let healthy_node_ids = [2, 3];
         let owner = account(720_000);
@@ -1452,7 +1455,7 @@ fn pending_proposer_forfeits_every_node_related_allocation_without_redistributio
             below_min_weight_decrease: test_percent(1, 5),
             ..Default::default()
         };
-        let policy = ConsensusPolicySnapshot {
+        let policy = AttestationPolicySnapshot {
             min_attestation_percentage: test_percent(2, 3),
             super_majority_attestation_ratio: test_percent(2, 3),
             validator_identity_attestation_percentage: test_percent(2, 3),

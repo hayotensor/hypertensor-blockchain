@@ -1,0 +1,18 @@
+{
+  "node": "/home/bob/hypertensor-blockchain-revive/target/release/hypertensor-node",
+  "node_sha256": "3f04dd2e2c62817452493a92d167f96b66f82c772fddd83c70c7e8086f33afc9",
+  "nodes": 128,
+  "methods": [
+    "capacity_matrix_slot",
+    "capacity_matrix_promotions",
+    "capacity_matrix_no_scores"
+  ],
+  "repeat": 20,
+  "order": [
+    "baseline",
+    "optimized",
+    "optimized",
+    "baseline"
+  ],
+  "bounds_and_installed_weights_unchanged": true
+}

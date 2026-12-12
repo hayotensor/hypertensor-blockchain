@@ -7,16 +7,16 @@ use crate::{
     ConsensusValidatorStakeWeightPowerUpdateInterval, Error, FinalSubnetEmissionWeights,
     InitialValidatorData, LastConsensusValidatorNodeCountDecayUpdate,
     LastConsensusValidatorStakeWeightPowerUpdate, LastSubnetDelegateStakeRewardsUpdate,
-    MaxChurnLimit, MaxChurnLimitMultiplier, MaxConsensusValidatorStakeWeightPower,
-    MaxDelegateStakePercentage, MaxMaxRegisteredNodes, MaxProbationRounds, MaxQueueEpochs,
-    MaxRegisteredNodes, MaxSubnetBootnodeAccess, MaxSubnetMinStake,
-    MaxSubnetNodeMinWeightDecreaseReputationThreshold, MaxSubnetNodes, MaxSubnets, MinChurnLimit,
-    MinChurnLimitMultiplier, MinConsensusValidatorStakeWeightPower, MinDelegateStakePercentage,
-    MinMaxRegisteredNodes, MinNodeReputationFactor, MinProbationRounds, MinQueueEpochs,
-    MinSubnetMinStake, MinSubnetNodeReputation, MinSubnetNodes, NetworkMaxStakeBalance,
-    NodeBurnRateAlpha, NodeRegistrationInitialValidatorIds, PeerInfo, PendingSubnetNodeQueueEpochs,
-    PendingSubnetOwner, ProbationRounds, QueueImmunityEpochs, QueuedSubnetNodesData,
-    SubnetBootnodeAccess, SubnetData, SubnetDelegateStakeRewardsPercentage,
+    MaxAttestationSubnetNodes, MaxChurnLimit, MaxChurnLimitMultiplier,
+    MaxConsensusValidatorStakeWeightPower, MaxDelegateStakePercentage, MaxMaxRegisteredNodes,
+    MaxProbationRounds, MaxQueueEpochs, MaxRegisteredNodes, MaxSubnetBootnodeAccess,
+    MaxSubnetMinStake, MaxSubnetNodeMinWeightDecreaseReputationThreshold, MaxSubnets,
+    MinChurnLimit, MinChurnLimitMultiplier, MinConsensusValidatorStakeWeightPower,
+    MinDelegateStakePercentage, MinMaxRegisteredNodes, MinNodeReputationFactor, MinProbationRounds,
+    MinQueueEpochs, MinSubnetMinStake, MinSubnetNodeReputation, MinSubnetNodes,
+    NetworkMaxStakeBalance, NodeBurnRateAlpha, NodeRegistrationInitialValidatorIds, PeerInfo,
+    PendingSubnetNodeQueueEpochs, PendingSubnetOwner, ProbationRounds, QueueImmunityEpochs,
+    QueuedSubnetNodesData, SubnetBootnodeAccess, SubnetData, SubnetDelegateStakeRewardsPercentage,
     SubnetDelegateStakeRewardsUpdatePeriod, SubnetElectedValidator, SubnetMaxStakeBalance,
     SubnetMinStakeBalance, SubnetName, SubnetNode, SubnetNodeClass, SubnetNodeClassification,
     SubnetNodeElectionSlots, SubnetNodeMinWeightDecreaseReputationThreshold, SubnetNodeQueue,
@@ -1976,7 +1976,7 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
 
         let active_rate = SubnetDelegateStakeRewardsPercentage::<Test>::get(subnet_id);
         let new_rate = active_rate + 1;
-        let current_policy = Network::consensus_policy_snapshot(subnet_id);
+        let current_policy = Network::attestation_policy_snapshot(subnet_id);
 
         assert_ok!(Network::owner_update_delegate_stake_percentage(
             RuntimeOrigin::signed(original_owner.clone()),
@@ -2000,7 +2000,7 @@ fn test_owner_delegate_stake_percentage_applies_to_next_consensus_epoch_rewards(
             new_rate
         );
 
-        let next_policy = Network::consensus_policy_snapshot(subnet_id);
+        let next_policy = Network::attestation_policy_snapshot(subnet_id);
         assert_eq!(
             next_policy.subnet_delegate_stake_rewards_percentage,
             new_rate

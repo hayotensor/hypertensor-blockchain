@@ -2,7 +2,7 @@ use super::mock::*;
 use crate::tests::test_utils::*;
 use crate::Event;
 use crate::{
-    Error, MaxSubnetNodes, MaxSubnets, MinActiveNodeStakeEpochs, MinSubnetMinStake,
+    Error, MaxAttestationSubnetNodes, MaxSubnets, MinActiveNodeStakeEpochs, MinSubnetMinStake,
     NodeSubnetStake, OverwatchMinStakeBalance, OverwatchNodeIdHotkey, OverwatchNodes,
     StakeUnbondingLedger, SubnetName, TotalActiveSubnets, TotalSubnetNodes,
 };
@@ -19,7 +19,7 @@ use sp_std::collections::btree_map::BTreeMap;
 //         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
 //         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-//         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+//         let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 //         let max_subnets = MaxSubnets::<Test>::get();
 
 //         let end = 16;
@@ -287,7 +287,7 @@ use sp_std::collections::btree_map::BTreeMap;
 //         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
 //         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-//         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+//         let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 
 //         let end = 16;
 
@@ -321,7 +321,7 @@ use sp_std::collections::btree_map::BTreeMap;
 //         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
 //         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-//         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+//         let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 //         let max_subnets = MaxSubnets::<Test>::get();
 
 //         let end = 16;

@@ -79,6 +79,8 @@ struct SubnetRegistration {
     uint128 delegateStakePercentage;
     U32Entry[] initialValidators;
     Bootnode[] bootnodes;
+    // Required: 0 = Attestation, 1 = Matrix.
+    uint8 consensusMechanism;
 }
 // kind: 0 = subnet delegation, 1 = validator delegation. accountId is checked by the pallet.
 
@@ -228,4 +230,19 @@ struct EffectiveWeight {
     bool rawWeightExists;
     uint128 rawWeight;
     uint128 resolvedWeight;
+}
+
+/// Q18 voting parameters; changes are owner-only and bounded by collective policy.
+struct MatrixVotingParameters {
+    uint128 validatorNodeCountDecay;
+    uint128 validatorStakeWeightPower;
+}
+
+/// Q18 reputation settings; changes are owner-only and bounded by collective policy.
+struct MatrixReputation {
+    uint128 reputationGainMinAccuracy;
+    uint128 reputationGainPeerFactor;
+    uint128 reputationAccuracyTolerance;
+    uint128 maxReputationDecrease;
+    uint128 maxReputationIncrease;
 }

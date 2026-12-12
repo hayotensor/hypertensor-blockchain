@@ -4,7 +4,7 @@ use crate::Event;
 use crate::{
     BootnodePeerIdSubnetNodeId, ClientPeerIdSubnetNodeId, ConsensusSubmissionData,
     CurrentNodeBurnRate, Error, InitialValidatorData, MaxDelegateStakePercentage,
-    MaxRegisteredNodes, MaxRewardRateDecrease, MaxSubnetNodes, MaxSubnets, MinSubnetMinStake,
+    MaxRegisteredNodes, MaxRewardRateDecrease, MaxAttestationSubnetNodes, MaxSubnets, MinSubnetMinStake,
     MinSubnetNodes, MultiaddrSubnetNodeId, NodeElectionSlotIndex,
     NodeRegistrationInitialValidatorIds, NodeRegistrationsThisEpoch, NodeRewardRateUpdatePeriod,
     NodeSubnetStake, PeerIdSubnetNodeId, PeerInfo, PendingQueuedNodeRemovals,
@@ -53,7 +53,7 @@ fn test_register_node_on_active_subnet_then_admit_to_probation() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -152,7 +152,7 @@ fn test_register_subnet_node_enforces_cumulative_validator_node_cap() {
         let deposit_amount: u128 = 10000000000000000000000;
         let stake_amount = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -503,7 +503,7 @@ fn test_register_subnet_node_prunes_removed_subnet_ownership_before_cap_check() 
         let deposit_amount: u128 = 10000000000000000000000;
         let stake_amount = MinSubnetMinStake::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -594,7 +594,7 @@ fn test_register_subnet_subnet_must_be_registering_or_active() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_registered_subnet(
@@ -665,7 +665,7 @@ fn test_register_subnet_coldkey_registration_whitelist_error() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_registered_subnet(
@@ -731,7 +731,7 @@ fn test_owner_added_initial_validator_can_register_during_registration() {
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalSubnetUids::<Test>::get() + 1;
         let subnet_id_key_offset = get_subnet_id_key_offset(subnets);
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         let add_subnet_data = default_registration_subnet_data(
@@ -831,7 +831,7 @@ fn test_register_subnet_max_registered_nodes_error() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -947,7 +947,7 @@ fn test_register_subnet_node_and_then_update_a_param() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -1064,7 +1064,7 @@ fn test_register_subnet_node_post_subnet_activation() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -1161,7 +1161,7 @@ fn test_register_subnet_node_without_peer_info() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -1233,7 +1233,7 @@ fn test_admit_subnet_node_post_subnet_activation() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -1352,7 +1352,7 @@ fn test_remove_queued_subnet_node() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 12;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -1921,7 +1921,7 @@ fn test_register_subnet_node_subnet_err() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 0;
 
         let coldkey = get_coldkey(subnets, max_subnet_nodes, end + 1);
@@ -2032,7 +2032,7 @@ fn test_register_subnet_node_not_exists_err() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 16;
@@ -2160,7 +2160,7 @@ fn test_add_subnet_node_stake_err() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 12;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -2223,7 +2223,7 @@ fn test_add_subnet_node_stake_not_enough_balance_err() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -2285,7 +2285,7 @@ fn test_register_subnet_node_invalid_peer_id_err() {
 
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -2403,7 +2403,7 @@ fn test_remove_subnet_node_not_key_owner() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -2470,7 +2470,7 @@ fn test_remove_subnet_nodes() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         build_activated_subnet(subnet_name.clone(), 0, end, deposit_amount, stake_amount);
@@ -2545,7 +2545,7 @@ fn test_update_peer_id() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -2740,7 +2740,7 @@ fn test_update_peer_id_exists() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -2807,7 +2807,7 @@ fn test_update_peer_id_not_key_owner() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -2847,7 +2847,7 @@ fn test_update_peer_id_invalid_peer_id() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -2892,7 +2892,7 @@ fn test_update_bootnode_peer_id() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3066,7 +3066,7 @@ fn test_update_bootnode_peer_id_exists() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3137,7 +3137,7 @@ fn test_update_bootnode_peer_id_not_key_owner() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3178,7 +3178,7 @@ fn test_update_bootnode_peer_id_invalid_peer_id() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3224,7 +3224,7 @@ fn test_update_client_peer_id() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3344,7 +3344,7 @@ fn test_update_client_peer_id_exists() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3404,7 +3404,7 @@ fn test_update_client_peer_id_not_key_owner() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3446,7 +3446,7 @@ fn test_update_client_peer_id_invalid_peer_id() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3753,7 +3753,7 @@ fn test_update_node_unique() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3882,7 +3882,7 @@ fn test_update_unique_to_none() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -3959,7 +3959,7 @@ fn test_update_node_non_unique() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -4026,7 +4026,7 @@ fn test_update_node_non_unique_to_none() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = 3;
@@ -4082,7 +4082,7 @@ fn test_insert_node_into_election_slot() {
         let deposit_amount: u128 = 10000000000000000000000;
         let amount: u128 = 1000000000000000000000;
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
 
         let end = MinSubnetNodes::<Test>::get();
@@ -4493,7 +4493,7 @@ fn test_register_subnet_node_initial_coldkeys_max_registered() {
         let subnets = TotalSubnetUids::<Test>::get() + 1;
         let subnet_id_key_offset = get_subnet_id_key_offset(subnets);
 
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let end = 4;
 
         let add_subnet_data = default_registration_subnet_data(
@@ -4594,7 +4594,7 @@ fn test_handle_node_queue_consensus_only_removes_nodes_present_in_queue() {
         let super_majority_threshold = Network::percentage_factor_as_u128();
 
         let missing_node_consensus = ConsensusSubmissionData::<Test> {
-            policy: Network::consensus_policy_snapshot(subnet_id),
+            policy: Network::attestation_policy_snapshot(subnet_id),
             validator_subnet_node_id: 0,
             validator_node_stake_balance: 0,
             validator_epoch_progress: 0,
@@ -4636,7 +4636,7 @@ fn test_handle_node_queue_consensus_only_removes_nodes_present_in_queue() {
         )));
 
         let queued_node_consensus = ConsensusSubmissionData::<Test> {
-            policy: Network::consensus_policy_snapshot(subnet_id),
+            policy: Network::attestation_policy_snapshot(subnet_id),
             validator_subnet_node_id: 0,
             validator_node_stake_balance: 0,
             validator_epoch_progress: 0,
@@ -4686,6 +4686,7 @@ fn test_do_admit_subnet_node_subnet_active_node_queued() {
         // Node is queued
         let validator_id = 1;
         let subnet_id = 1;
+        super::test_utils::insert_subnet(subnet_id, SubnetState::Active, 0);
         let subnet_node_id = 1;
         let hotkey = account(1);
         let peer_id = peer(1);
@@ -4763,6 +4764,7 @@ fn test_do_admit_subnet_node_failures() {
         // Subnet is registered
         // Node is queued
         let subnet_id = 1;
+        super::test_utils::insert_subnet(subnet_id, SubnetState::Registered, 0);
         let subnet_node_id = 1;
         let hotkey = account(1);
         let peer_id = peer(1);
@@ -4842,6 +4844,7 @@ fn test_do_admit_subnet_node_registered_subnet() {
         // Node is queued
 
         let subnet_id = 1;
+        super::test_utils::insert_subnet(subnet_id, SubnetState::Registered, 0);
         let subnet_node_id = 1;
         let hotkey = account(1);
         let peer_id = peer(1);
@@ -4922,7 +4925,7 @@ fn test_slash_subnet_node() {
         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-        let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+        let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
         let max_subnets = MaxSubnets::<Test>::get();
         let end = 4;
 
@@ -5019,7 +5022,7 @@ fn test_slash_subnet_node() {
 // //         let stake_amount: u128 = MinSubnetMinStake::<Test>::get();
 
 // //         let subnets = TotalActiveSubnets::<Test>::get() + 1;
-// //         let max_subnet_nodes = MaxSubnetNodes::<Test>::get();
+// //         let max_subnet_nodes = MaxAttestationSubnetNodes::<Test>::get();
 // //         let max_subnets = MaxSubnets::<Test>::get();
 // //         let end = 4;
 

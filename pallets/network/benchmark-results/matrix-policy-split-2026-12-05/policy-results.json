@@ -1,0 +1,440 @@
+[
+  {
+    "pallet": "pallet_network",
+    "instance": "Network",
+    "benchmark": "snapshot_matrix_policy",
+    "time_results": [
+      {
+        "components": [],
+        "extrinsic_time": 55590,
+        "storage_root_time": 3372,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 80092,
+        "storage_root_time": 2023,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 51664,
+        "storage_root_time": 2214,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 51679,
+        "storage_root_time": 2016,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 52335,
+        "storage_root_time": 2614,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 55033,
+        "storage_root_time": 2221,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 62444,
+        "storage_root_time": 2256,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 81067,
+        "storage_root_time": 4238,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 53893,
+        "storage_root_time": 2839,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 53722,
+        "storage_root_time": 2304,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 53321,
+        "storage_root_time": 1956,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 52211,
+        "storage_root_time": 2140,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 60190,
+        "storage_root_time": 2067,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 52515,
+        "storage_root_time": 2241,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 51081,
+        "storage_root_time": 2212,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 57014,
+        "storage_root_time": 2116,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 52671,
+        "storage_root_time": 2162,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 50849,
+        "storage_root_time": 2061,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 51685,
+        "storage_root_time": 2045,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      },
+      {
+        "components": [],
+        "extrinsic_time": 49338,
+        "storage_root_time": 1742,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      }
+    ],
+    "db_results": [
+      {
+        "components": [],
+        "extrinsic_time": 73473,
+        "storage_root_time": 2558,
+        "reads": 12,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 1459
+      }
+    ]
+  },
+  {
+    "pallet": "pallet_network",
+    "instance": "Network",
+    "benchmark": "snapshot_attestation_policy",
+    "time_results": [
+      {
+        "components": [],
+        "extrinsic_time": 94694,
+        "storage_root_time": 2103,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 97282,
+        "storage_root_time": 2095,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 109051,
+        "storage_root_time": 1972,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 92218,
+        "storage_root_time": 2200,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 96034,
+        "storage_root_time": 2004,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 111171,
+        "storage_root_time": 2065,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 90415,
+        "storage_root_time": 2169,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 90784,
+        "storage_root_time": 2096,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 131506,
+        "storage_root_time": 2340,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 93757,
+        "storage_root_time": 2602,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 88705,
+        "storage_root_time": 1880,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 86964,
+        "storage_root_time": 1830,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 88421,
+        "storage_root_time": 1842,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 158874,
+        "storage_root_time": 2432,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 97882,
+        "storage_root_time": 2571,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 108590,
+        "storage_root_time": 2076,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 86454,
+        "storage_root_time": 1940,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 92607,
+        "storage_root_time": 1743,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 106378,
+        "storage_root_time": 2192,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      },
+      {
+        "components": [],
+        "extrinsic_time": 88689,
+        "storage_root_time": 2203,
+        "reads": 0,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      }
+    ],
+    "db_results": [
+      {
+        "components": [],
+        "extrinsic_time": 97787,
+        "storage_root_time": 2156,
+        "reads": 29,
+        "repeat_reads": 0,
+        "writes": 0,
+        "repeat_writes": 0,
+        "proof_size": 2159
+      }
+    ]
+  }
+]

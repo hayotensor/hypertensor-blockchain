@@ -140,7 +140,7 @@
     "origin": "signed",
     "index": 6,
     "domain": "Subnets",
-    "signature": "registerSubnet(uint128,(bytes,bytes,bytes,bytes,uint128,uint128,uint128,(uint32,uint32)[],(bytes,bytes)[]))",
+    "signature": "registerSubnet(uint128,(bytes,bytes,bytes,bytes,uint128,uint128,uint128,(uint32,uint32)[],(bytes,bytes)[],uint8))",
     "status": "implemented",
     "authorization": "Immediate caller; native registration whitelist, subnet ownership or bootnode-access checks apply"
   },
@@ -1966,14 +1966,18 @@
     "authorization": "Council approval: at least 4/5 of members in this runtime"
   },
   {
-    "name": "set_min_max_subnet_node",
+    "name": "set_subnet_node_limits",
     "args": [
       [
         "min",
         "u32"
       ],
       [
-        "max",
+        "max_attestation",
+        "u32"
+      ],
+      [
+        "max_matrix",
         "u32"
       ]
     ],
@@ -2675,5 +2679,190 @@
     "domain": "Governance",
     "status": "deferred",
     "authorization": "Council approval: at least 2/3 of members in this runtime"
+  },
+  {
+    "name": "set_matrix_config",
+    "args": [
+      [
+        "parameters",
+        "MatrixParameters"
+      ]
+    ],
+    "origin": "supermajority",
+    "index": 189,
+    "domain": "Governance",
+    "status": "deferred",
+    "authorization": "Council approval: at least 4/5 of members in this runtime"
+  },
+  {
+    "name": "commit_matrix_scores",
+    "args": [
+      [
+        "subnet_id",
+        "u32"
+      ],
+      [
+        "subnet_epoch",
+        "u32"
+      ],
+      [
+        "subnet_node_id",
+        "u32"
+      ],
+      [
+        "commitment",
+        "T::Hash"
+      ]
+    ],
+    "origin": "signed",
+    "index": 190,
+    "domain": "Consensus",
+    "signature": "commitMatrixScores(uint32,uint32,uint32,bytes32)",
+    "status": "implemented",
+    "authorization": "Immediate caller; native owner or effective node hotkey checks apply"
+  },
+  {
+    "name": "reveal_matrix_scores",
+    "args": [
+      [
+        "subnet_id",
+        "u32"
+      ],
+      [
+        "subnet_epoch",
+        "u32"
+      ],
+      [
+        "subnet_node_id",
+        "u32"
+      ],
+      [
+        "scores",
+        "MatrixScores<T>"
+      ],
+      [
+        "salt",
+        "[u8; 32]"
+      ]
+    ],
+    "origin": "signed",
+    "index": 191,
+    "domain": "Consensus",
+    "signature": "revealMatrixScores(uint32,uint32,uint32,(uint32,uint128)[],bytes32)",
+    "status": "implemented",
+    "authorization": "Immediate caller; native owner or effective node hotkey checks apply"
+  },
+  {
+    "name": "owner_set_matrix_reputation",
+    "args": [
+      [
+        "subnet_id",
+        "u32"
+      ],
+      [
+        "reputation",
+        "MatrixReputation"
+      ]
+    ],
+    "origin": "signed",
+    "index": 192,
+    "domain": "Subnets",
+    "signature": "ownerSetMatrixReputation(uint32,(uint128,uint128,uint128,uint128,uint128))",
+    "status": "implemented",
+    "authorization": "Immediate caller must be the subnet owner; collective reputation limits apply"
+  },
+  {
+    "name": "set_matrix_reputation_bounds",
+    "args": [
+      [
+        "bounds",
+        "MatrixReputationBounds"
+      ]
+    ],
+    "origin": "supermajority",
+    "index": 193,
+    "domain": "Governance",
+    "status": "deferred",
+    "authorization": "Council approval: at least 4/5 of members in this runtime"
+  },
+  {
+    "name": "set_max_attestation_subnet_nodes",
+    "args": [
+      [
+        "value",
+        "u32"
+      ]
+    ],
+    "origin": "supermajority",
+    "index": 194,
+    "domain": "Governance",
+    "status": "deferred",
+    "authorization": "Council approval: at least 4/5 of members in this runtime"
+  },
+  {
+    "name": "set_max_matrix_subnet_nodes",
+    "args": [
+      [
+        "value",
+        "u32"
+      ]
+    ],
+    "origin": "supermajority",
+    "index": 195,
+    "domain": "Governance",
+    "status": "deferred",
+    "authorization": "Council approval: at least 4/5 of members in this runtime"
+  },
+  {
+    "name": "owner_set_matrix_node_immunity_epochs",
+    "args": [
+      [
+        "subnet_id",
+        "u32"
+      ],
+      [
+        "value",
+        "u32"
+      ]
+    ],
+    "origin": "signed",
+    "index": 196,
+    "domain": "Subnets",
+    "signature": "ownerSetMatrixNodeImmunityEpochs(uint32,uint32)",
+    "status": "implemented",
+    "authorization": "Immediate caller must be the subnet owner; runtime Matrix immunity bounds apply"
+  },
+  {
+    "name": "owner_set_matrix_voting_parameters",
+    "args": [
+      [
+        "subnet_id",
+        "u32"
+      ],
+      [
+        "parameters",
+        "MatrixVotingParameters"
+      ]
+    ],
+    "origin": "signed",
+    "index": 197,
+    "domain": "Subnets",
+    "signature": "ownerSetMatrixVotingParameters(uint32,(uint128,uint128))",
+    "status": "implemented",
+    "authorization": "Immediate caller must be the subnet owner; collective Matrix voting limits apply"
+  },
+  {
+    "name": "set_matrix_voting_bounds",
+    "args": [
+      [
+        "bounds",
+        "MatrixVotingBounds"
+      ]
+    ],
+    "origin": "supermajority",
+    "index": 198,
+    "domain": "Governance",
+    "status": "deferred",
+    "authorization": "Council approval: at least 4/5 of members in this runtime"
   }
 ]

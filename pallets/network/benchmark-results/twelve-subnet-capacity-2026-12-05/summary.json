@@ -1,0 +1,591 @@
+{
+  "limits": {
+    "block": [
+      2000000000000,
+      33554432
+    ],
+    "normal": [
+      1500000000000,
+      25165824
+    ],
+    "base_block": [
+      431614000,
+      0
+    ],
+    "network_hook": [
+      1000000000000,
+      16777216
+    ]
+  },
+  "normal_length": 3932160,
+  "epoch_blocks": 20,
+  "user_average_ms": 0.9499003,
+  "matrix_subnet_ms_per_epoch": 7614.921472,
+  "attestation_subnet_ms_per_epoch": 356.126296272,
+  "budgets": {
+    "matrix_40_percent": {
+      "time_ms": 1100.0,
+      "proof_bytes": 19084084,
+      "maximum_single_type": {
+        "transfer": 1447,
+        "node_stake": 469,
+        "subnet_delegate_stake": 367,
+        "validator_delegate_stake": 472,
+        "matrix_commit": 36,
+        "matrix_reveal": 36,
+        "attestation_proposal": 10,
+        "attest": 169,
+        "attest_4k": 163
+      }
+    },
+    "attestation_20_percent": {
+      "time_ms": 1500.0,
+      "proof_bytes": 25165824,
+      "maximum_single_type": {
+        "transfer": 1974,
+        "node_stake": 639,
+        "subnet_delegate_stake": 501,
+        "validator_delegate_stake": 644,
+        "matrix_commit": 50,
+        "matrix_reveal": 50,
+        "attestation_proposal": 13,
+        "attest": 223,
+        "attest_4k": 215
+      }
+    },
+    "matrix_current_full_queue": {
+      "time_ms": 1290.284329601,
+      "proof_bytes": 23957452,
+      "maximum_single_type": {
+        "transfer": 1698,
+        "node_stake": 550,
+        "subnet_delegate_stake": 431,
+        "validator_delegate_stake": 553,
+        "matrix_commit": 43,
+        "matrix_reveal": 43,
+        "attestation_proposal": 13,
+        "attest": 212,
+        "attest_4k": 205
+      }
+    }
+  },
+  "projections": [
+    {
+      "matrix_subnets": 0,
+      "attestation_subnets": 12,
+      "user_txs_per_block": 300,
+      "consensus_ms_per_block": 213.67577776320002,
+      "user_ms_per_block": 284.97009,
+      "demand_ms_per_block": 498.6458677632,
+      "demand_proof_bytes_per_block": 13802526.6,
+      "matrix_slot_time_left_ms": 601.3541322368001,
+      "attestation_slot_time_left_ms": 1001.3541322368001
+    },
+    {
+      "matrix_subnets": 1,
+      "attestation_subnets": 11,
+      "user_txs_per_block": 300,
+      "consensus_ms_per_block": 576.6155365495999,
+      "user_ms_per_block": 284.97009,
+      "demand_ms_per_block": 861.5856265496,
+      "demand_proof_bytes_per_block": 14803598.3,
+      "matrix_slot_time_left_ms": 238.41437345040003,
+      "attestation_slot_time_left_ms": 638.4143734504
+    },
+    {
+      "matrix_subnets": 2,
+      "attestation_subnets": 10,
+      "user_txs_per_block": 30,
+      "consensus_ms_per_block": 939.555295336,
+      "user_ms_per_block": 28.497009,
+      "demand_ms_per_block": 968.052304336,
+      "demand_proof_bytes_per_block": 12086162.5,
+      "matrix_slot_time_left_ms": 131.94769566399998,
+      "attestation_slot_time_left_ms": 531.947695664
+    },
+    {
+      "matrix_subnets": 2,
+      "attestation_subnets": 10,
+      "user_txs_per_block": 300,
+      "consensus_ms_per_block": 939.555295336,
+      "user_ms_per_block": 284.97009,
+      "demand_ms_per_block": 1224.525385336,
+      "demand_proof_bytes_per_block": 15804670.0,
+      "matrix_slot_time_left_ms": -124.525385336,
+      "attestation_slot_time_left_ms": 275.474614664
+    },
+    {
+      "matrix_subnets": 3,
+      "attestation_subnets": 9,
+      "user_txs_per_block": 30,
+      "consensus_ms_per_block": 1302.4950541224002,
+      "user_ms_per_block": 28.497009,
+      "demand_ms_per_block": 1330.9920631224002,
+      "demand_proof_bytes_per_block": 13087234.200000001,
+      "matrix_slot_time_left_ms": -230.99206312240017,
+      "attestation_slot_time_left_ms": 169.00793687759983
+    },
+    {
+      "matrix_subnets": 3,
+      "attestation_subnets": 9,
+      "user_txs_per_block": 300,
+      "consensus_ms_per_block": 1302.4950541224002,
+      "user_ms_per_block": 284.97009,
+      "demand_ms_per_block": 1587.4651441224,
+      "demand_proof_bytes_per_block": 16805741.700000003,
+      "matrix_slot_time_left_ms": -487.46514412240003,
+      "attestation_slot_time_left_ms": -87.46514412240003
+    },
+    {
+      "matrix_subnets": 4,
+      "attestation_subnets": 8,
+      "user_txs_per_block": 0,
+      "consensus_ms_per_block": 1665.4348129088,
+      "user_ms_per_block": 0.0,
+      "demand_ms_per_block": 1665.4348129088,
+      "demand_proof_bytes_per_block": 13675138.4,
+      "matrix_slot_time_left_ms": -565.4348129088,
+      "attestation_slot_time_left_ms": -165.43481290880004
+    },
+    {
+      "matrix_subnets": 6,
+      "attestation_subnets": 6,
+      "user_txs_per_block": 300,
+      "consensus_ms_per_block": 2391.3143304816,
+      "user_ms_per_block": 284.97009,
+      "demand_ms_per_block": 2676.2844204816,
+      "demand_proof_bytes_per_block": 19808956.8,
+      "matrix_slot_time_left_ms": -1576.2844204816001,
+      "attestation_slot_time_left_ms": -1176.2844204816001
+    },
+    {
+      "matrix_subnets": 12,
+      "attestation_subnets": 0,
+      "user_txs_per_block": 300,
+      "consensus_ms_per_block": 4568.9528832,
+      "user_ms_per_block": 284.97009,
+      "demand_ms_per_block": 4853.9229732,
+      "demand_proof_bytes_per_block": 25815387.0,
+      "matrix_slot_time_left_ms": -3753.9229732000003,
+      "attestation_slot_time_left_ms": -3353.9229732000003
+    },
+    {
+      "matrix_subnets": 0,
+      "attestation_subnets": 12,
+      "user_txs_per_block": 1000,
+      "consensus_ms_per_block": 213.67577776320002,
+      "user_ms_per_block": 949.9003,
+      "demand_ms_per_block": 1163.5760777632,
+      "demand_proof_bytes_per_block": 23443101.6,
+      "matrix_slot_time_left_ms": -63.57607776319992,
+      "attestation_slot_time_left_ms": 336.4239222368001
+    },
+    {
+      "matrix_subnets": 1,
+      "attestation_subnets": 11,
+      "user_txs_per_block": 1000,
+      "consensus_ms_per_block": 576.6155365495999,
+      "user_ms_per_block": 949.9003,
+      "demand_ms_per_block": 1526.5158365496002,
+      "demand_proof_bytes_per_block": 24444173.300000004,
+      "matrix_slot_time_left_ms": -426.5158365496002,
+      "attestation_slot_time_left_ms": -26.51583654960018
+    }
+  ],
+  "simulation": [
+    {
+      "matrix_subnets": 0,
+      "attestation_subnets": 12,
+      "user_txs_per_block": 300,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 0,
+      "maximum_user_backlog": 0,
+      "maximum_observed_user_wait_blocks": 0,
+      "user_txs_included_per_block": 300.0,
+      "average_normal_budget_ms": 1380.0,
+      "average_normal_proof_bytes": 23278387.2,
+      "stable_in_this_model": true
+    },
+    {
+      "matrix_subnets": 0,
+      "attestation_subnets": 12,
+      "user_txs_per_block": 300,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 0,
+      "maximum_user_backlog": 0,
+      "maximum_observed_user_wait_blocks": 0,
+      "user_txs_included_per_block": 300.0,
+      "average_normal_budget_ms": 1380.0,
+      "average_normal_proof_bytes": 23278387.2,
+      "stable_in_this_model": true
+    },
+    {
+      "matrix_subnets": 1,
+      "attestation_subnets": 11,
+      "user_txs_per_block": 300,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 0,
+      "maximum_user_backlog": 1089,
+      "maximum_observed_user_wait_blocks": 4,
+      "user_txs_included_per_block": 300.0,
+      "average_normal_budget_ms": 1360.0,
+      "average_normal_proof_bytes": 22974300.2,
+      "stable_in_this_model": true
+    },
+    {
+      "matrix_subnets": 1,
+      "attestation_subnets": 11,
+      "user_txs_per_block": 300,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 0,
+      "maximum_user_backlog": 936,
+      "maximum_observed_user_wait_blocks": 4,
+      "user_txs_included_per_block": 300.0,
+      "average_normal_budget_ms": 1369.51421648005,
+      "average_normal_proof_bytes": 23217968.6,
+      "stable_in_this_model": true
+    },
+    {
+      "matrix_subnets": 2,
+      "attestation_subnets": 10,
+      "user_txs_per_block": 30,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 0,
+      "maximum_user_backlog": 226,
+      "maximum_observed_user_wait_blocks": 8,
+      "user_txs_included_per_block": 30.0,
+      "average_normal_budget_ms": 1340.0,
+      "average_normal_proof_bytes": 22670213.2,
+      "stable_in_this_model": true
+    },
+    {
+      "matrix_subnets": 2,
+      "attestation_subnets": 10,
+      "user_txs_per_block": 30,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 0,
+      "maximum_user_backlog": 199,
+      "maximum_observed_user_wait_blocks": 7,
+      "user_txs_included_per_block": 30.0,
+      "average_normal_budget_ms": 1359.0284329601002,
+      "average_normal_proof_bytes": 23157550.0,
+      "stable_in_this_model": true
+    },
+    {
+      "matrix_subnets": 2,
+      "attestation_subnets": 10,
+      "user_txs_per_block": 300,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 90000,
+      "maximum_user_backlog": 137121,
+      "maximum_observed_user_wait_blocks": 458,
+      "user_txs_included_per_block": 187.5,
+      "average_normal_budget_ms": 1340.0,
+      "average_normal_proof_bytes": 22670213.2,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 2,
+      "attestation_subnets": 10,
+      "user_txs_per_block": 300,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 59079,
+      "maximum_user_backlog": 91038,
+      "maximum_observed_user_wait_blocks": 304,
+      "user_txs_included_per_block": 226.15125,
+      "average_normal_budget_ms": 1359.0284329601002,
+      "average_normal_proof_bytes": 23157550.0,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 3,
+      "attestation_subnets": 9,
+      "user_txs_per_block": 30,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 2000,
+      "user_backlog_growth": 23400,
+      "maximum_user_backlog": 34967,
+      "maximum_observed_user_wait_blocks": 1165,
+      "user_txs_included_per_block": 0.75,
+      "average_normal_budget_ms": 1320.0,
+      "average_normal_proof_bytes": 22366126.2,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 3,
+      "attestation_subnets": 9,
+      "user_txs_per_block": 30,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 1720,
+      "user_backlog_growth": 23400,
+      "maximum_user_backlog": 34942,
+      "maximum_observed_user_wait_blocks": 1164,
+      "user_txs_included_per_block": 0.75,
+      "average_normal_budget_ms": 1348.54264944015,
+      "average_normal_proof_bytes": 23097131.4,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 3,
+      "attestation_subnets": 9,
+      "user_txs_per_block": 300,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 2000,
+      "user_backlog_growth": 239392,
+      "maximum_user_backlog": 358393,
+      "maximum_observed_user_wait_blocks": 1194,
+      "user_txs_included_per_block": 0.76,
+      "average_normal_budget_ms": 1320.0,
+      "average_normal_proof_bytes": 22366126.2,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 3,
+      "attestation_subnets": 9,
+      "user_txs_per_block": 300,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 1720,
+      "user_backlog_growth": 239478,
+      "maximum_user_backlog": 358409,
+      "maximum_observed_user_wait_blocks": 1194,
+      "user_txs_included_per_block": 0.6525,
+      "average_normal_budget_ms": 1348.54264944015,
+      "average_normal_proof_bytes": 23097131.4,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 4,
+      "attestation_subnets": 8,
+      "user_txs_per_block": 0,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 12738,
+      "user_backlog_growth": 0,
+      "maximum_user_backlog": 0,
+      "maximum_observed_user_wait_blocks": 0,
+      "user_txs_included_per_block": 0.0,
+      "average_normal_budget_ms": 1300.0,
+      "average_normal_proof_bytes": 22062039.2,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 4,
+      "attestation_subnets": 8,
+      "user_txs_per_block": 0,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 12068,
+      "user_backlog_growth": 0,
+      "maximum_user_backlog": 0,
+      "maximum_observed_user_wait_blocks": 0,
+      "user_txs_included_per_block": 0.0,
+      "average_normal_budget_ms": 1338.0568659202,
+      "average_normal_proof_bytes": 23036712.8,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 6,
+      "attestation_subnets": 6,
+      "user_txs_per_block": 300,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 30449,
+      "user_backlog_growth": 240000,
+      "maximum_user_backlog": 359730,
+      "maximum_observed_user_wait_blocks": 0,
+      "user_txs_included_per_block": 0.0,
+      "average_normal_budget_ms": 1260.0,
+      "average_normal_proof_bytes": 21453865.2,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 6,
+      "attestation_subnets": 6,
+      "user_txs_per_block": 300,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 28917,
+      "user_backlog_growth": 240000,
+      "maximum_user_backlog": 359730,
+      "maximum_observed_user_wait_blocks": 0,
+      "user_txs_included_per_block": 0.0,
+      "average_normal_budget_ms": 1317.0852988803001,
+      "average_normal_proof_bytes": 22915875.6,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 12,
+      "attestation_subnets": 0,
+      "user_txs_per_block": 300,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 92800,
+      "user_backlog_growth": 222369,
+      "maximum_user_backlog": 333510,
+      "maximum_observed_user_wait_blocks": 1111,
+      "user_txs_included_per_block": 22.03875,
+      "average_normal_budget_ms": 1140.0,
+      "average_normal_proof_bytes": 19629343.2,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 12,
+      "attestation_subnets": 0,
+      "user_txs_per_block": 300,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 89440,
+      "user_backlog_growth": 231600,
+      "maximum_user_backlog": 347393,
+      "maximum_observed_user_wait_blocks": 1158,
+      "user_txs_included_per_block": 10.5,
+      "average_normal_budget_ms": 1254.1705977606,
+      "average_normal_proof_bytes": 22553364.0,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 0,
+      "attestation_subnets": 12,
+      "user_txs_per_block": 1000,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 78551,
+      "maximum_user_backlog": 119704,
+      "maximum_observed_user_wait_blocks": 120,
+      "user_txs_included_per_block": 901.81125,
+      "average_normal_budget_ms": 1380.0,
+      "average_normal_proof_bytes": 23278387.2,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 0,
+      "attestation_subnets": 12,
+      "user_txs_per_block": 1000,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 78551,
+      "maximum_user_backlog": 119704,
+      "maximum_observed_user_wait_blocks": 120,
+      "user_txs_included_per_block": 901.81125,
+      "average_normal_budget_ms": 1380.0,
+      "average_normal_proof_bytes": 23278387.2,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 1,
+      "attestation_subnets": 11,
+      "user_txs_per_block": 1000,
+      "hook_model": "40_percent_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 351478,
+      "maximum_user_backlog": 528140,
+      "maximum_observed_user_wait_blocks": 529,
+      "user_txs_included_per_block": 560.6525,
+      "average_normal_budget_ms": 1360.0,
+      "average_normal_proof_bytes": 22974300.2,
+      "stable_in_this_model": false
+    },
+    {
+      "matrix_subnets": 1,
+      "attestation_subnets": 11,
+      "user_txs_per_block": 1000,
+      "hook_model": "current_matrix",
+      "missed_consensus_jobs": 0,
+      "user_backlog_growth": 326531,
+      "maximum_user_backlog": 490824,
+      "maximum_observed_user_wait_blocks": 491,
+      "user_txs_included_per_block": 591.83625,
+      "average_normal_budget_ms": 1369.51421648005,
+      "average_normal_proof_bytes": 23217968.6,
+      "stable_in_this_model": false
+    }
+  ],
+  "paced_plans": [
+    {
+      "matrix_subnets": 0,
+      "users_per_block": 300,
+      "current_matrix": false,
+      "found": true,
+      "file": "paced-m0-users300-stress.json"
+    },
+    {
+      "matrix_subnets": 0,
+      "users_per_block": 300,
+      "current_matrix": true,
+      "found": true,
+      "file": "paced-m0-users300-current.json"
+    },
+    {
+      "matrix_subnets": 1,
+      "users_per_block": 300,
+      "current_matrix": false,
+      "found": true,
+      "file": "paced-m1-users300-stress.json"
+    },
+    {
+      "matrix_subnets": 1,
+      "users_per_block": 300,
+      "current_matrix": true,
+      "found": true,
+      "file": "paced-m1-users300-current.json"
+    },
+    {
+      "matrix_subnets": 2,
+      "users_per_block": 300,
+      "current_matrix": false,
+      "found": true,
+      "file": "paced-m2-users300-stress.json"
+    },
+    {
+      "matrix_subnets": 2,
+      "users_per_block": 300,
+      "current_matrix": true,
+      "found": true,
+      "file": "paced-m2-users300-current.json"
+    },
+    {
+      "matrix_subnets": 2,
+      "users_per_block": 30,
+      "current_matrix": false,
+      "found": true,
+      "file": "paced-m2-users30-stress.json"
+    },
+    {
+      "matrix_subnets": 2,
+      "users_per_block": 30,
+      "current_matrix": true,
+      "found": true,
+      "file": "paced-m2-users30-current.json"
+    },
+    {
+      "matrix_subnets": 3,
+      "users_per_block": 0,
+      "current_matrix": false,
+      "found": false,
+      "file": "paced-m3-users0-stress.json"
+    },
+    {
+      "matrix_subnets": 3,
+      "users_per_block": 0,
+      "current_matrix": true,
+      "found": true,
+      "file": "paced-m3-users0-current.json"
+    },
+    {
+      "matrix_subnets": 3,
+      "users_per_block": 30,
+      "current_matrix": false,
+      "found": false,
+      "file": "paced-m3-users30-stress.json"
+    },
+    {
+      "matrix_subnets": 3,
+      "users_per_block": 30,
+      "current_matrix": true,
+      "found": false,
+      "file": "paced-m3-users30-current.json"
+    }
+  ]
+}

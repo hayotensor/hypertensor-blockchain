@@ -150,7 +150,9 @@ pub fn peer_set<T: Config>(
 pub fn registration<T: Config>(
     v: &abi::SubnetRegistration,
 ) -> Result<pallet_network::RegistrationSubnetData<T>, Error> {
+    let consensus_mechanism = consensus_mechanism(v.consensusMechanism)?;
     Ok(pallet_network::RegistrationSubnetData {
+        consensus_mechanism,
         name: metadata::<T>(&v.name)?,
         repo: url::<T>(&v.repo)?,
         description: metadata::<T>(&v.description)?,
@@ -285,5 +287,33 @@ pub fn reputation(v: &abi::ReputationUpdates) -> pallet_network::SubnetReputatio
         non_consensus_attestor_decrease: optional_u128(&v.nonConsensusAttestorDecrease),
         validator_absent_decrease: optional_u128(&v.validatorAbsentDecrease),
         validator_non_consensus_decrease: optional_u128(&v.validatorNonConsensusDecrease),
+    }
+}
+
+/// Decode the shared native/Solidity consensus discriminant without a fallback.
+pub fn consensus_mechanism(value: u8) -> Result<pallet_network::ConsensusMechanism, Error> {
+    match value {
+        0 => Ok(pallet_network::ConsensusMechanism::Attestation),
+        1 => Ok(pallet_network::ConsensusMechanism::Matrix),
+        _ => Err(revert("Network: invalid consensus mechanism")),
+    }
+}
+
+pub fn matrix_voting_parameters(
+    value: &abi::MatrixVotingParameters,
+) -> pallet_network::MatrixVotingParameters {
+    pallet_network::MatrixVotingParameters {
+        validator_node_count_decay: value.validatorNodeCountDecay,
+        validator_stake_weight_power: value.validatorStakeWeightPower,
+    }
+}
+
+pub fn matrix_reputation(value: &abi::MatrixReputation) -> pallet_network::MatrixReputation {
+    pallet_network::MatrixReputation {
+        reputation_gain_min_accuracy: value.reputationGainMinAccuracy,
+        reputation_gain_peer_factor: value.reputationGainPeerFactor,
+        reputation_accuracy_tolerance: value.reputationAccuracyTolerance,
+        max_reputation_decrease: value.maxReputationDecrease,
+        max_reputation_increase: value.maxReputationIncrease,
     }
 }

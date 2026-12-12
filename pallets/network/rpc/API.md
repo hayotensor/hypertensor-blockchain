@@ -32,13 +32,25 @@ reports `subnet_id`, `subnet_node_id`, `validator_id`, `coldkey`, the optional `
 override, initial `stake`, and actual `burn_amount`. Query the node's metadata at the
 registration block for its networking and descriptive fields.
 Historical `ConsensusSubnetNode` snapshots retain proposal-time classification.
-All classifications use the three-state schema below, with no migration or fallback reader.
+Attestation classifications use the three-state schema below.
+Matrix has one admitted state and uses `active` in the shared node response.
+Its `classification.startEpoch` is the first epoch in which it can score, receive
+scores, and earn rewards; new nodes joining an active subnet start next epoch.
+Matrix rounds store `MatrixNode { id, validator_id }` without classifications.
+Subnet information includes `matrixNodeImmunityEpochs` (`10` by default for Matrix,
+`null` for Attestation). Owners can set 1–100 epochs, bounded by runtime constants
+`MinMatrixNodeImmunityEpochs` and `MaxMatrixNodeImmunityEpochs`. Native
+`MatrixRounds` stores the frozen `immune_nodes` set and `policy.node_immunity_epochs`;
+these govern automatic removal for that entire round. The roster hash still covers
+only `MatrixNode` identities. See the Matrix guide for epoch boundaries and overrides.
 
 Node `classification.nodeClass` is `queued`, `probation`, or `active`; SCALE and contract
 codes are 0, 1, and 2 respectively. Subnet lifecycle states are `registered` and `active` (codes 0 and 1). Node information
 exposes `probationProgress`; subnet configuration exposes the configured `probationRounds`;
 consensus policy exposes its snapshotted `probationRounds`.
-Probation progress counts consecutive qualifying inclusions, not elapsed epochs. It
+Matrix returns zero for `probationProgress`, `probationRounds`, and the unused
+`included_increase` factor. Both mechanisms retain the policy captured when a round opens.
+Attestation probation progress counts consecutive qualifying inclusions, not elapsed epochs. It
 advances only on ordinary accepted nonzero-total-score rounds with identity supermajority;
 endorsed omission resets it. Other non-qualifying rounds leave it unchanged.
 A zero-score entry still counts in a nonzero-total-score round. Promotion additionally
@@ -54,8 +66,12 @@ The cumulative pause counter includes only actual paused blocks, excluding regis
 extra grace epoch; historical reads must use the counter and marker at the requested block.
 
 `totalAdmittedNodes` counts Probation and Active nodes occupying subnet capacity.
-`totalElectableNodes` is the separate physical election-candidate count; eligibility resolution
-excludes pending removals. Bootnode results expose `admittedNodes`, and historical proposal
+`totalElectableNodes` is the separate physical Attestation election-candidate count; eligibility
+resolution excludes pending removals. Matrix subnets report zero and their nodes have
+`nodeSlotIndex: null`; Matrix membership and health checks use admitted-node storage and counts.
+`network_getSubnetValidatorNodes` lists Attestation candidates and returns an empty page for Matrix;
+use `network_getSubnetNodes` or the frozen `MatrixRounds` roster for Matrix participants.
+Bootnode results expose `admittedNodes`, and historical proposal
 results expose `admittedSubnetNodeIds`, both covering Probation and Active nodes.
 Storage uses `TotalAdmittedSubnetNodes`, `TotalAdmittedNodes`, `SubnetNodeProbationProgress`,
 and `ProbationRounds`. Quarantine uses
@@ -194,3 +210,28 @@ deadlines. Unpause while already running adds no extension.
 Domain errors include a typed JSON value in the error `data` field.
 
 Accounts use the SDK `AccountId32` type and serialize as SS58 strings.
+
+### Matrix consensus
+
+Subnet information can report `consensusMechanism: "matrix"`. The existing
+`network_getConsensusRound` response remains Attestation-specific and returns no
+round for Matrix. Matrix subnets do not advertise an attestation window. Read
+`MatrixRounds`, `MatrixRows`, `MatrixResults`, and `MatrixCommitments` through runtime
+metadata at a consistent block hash. `MatrixConfig` is one network-wide storage
+value with no subnet key and no pending counterpart. Governance updates it
+immediately; it contains only `accuracy_weight`, `accuracy_error_threshold`, and
+`commit_phase_percentage`. Owner voting requests are stored separately in
+`SubnetMatrixVotingParameters(subnet_id)` with inclusive collective bounds in
+`MatrixVotingLimits`. Subnet-info `consensusValidatorNodeCountDecay` and
+`consensusValidatorStakeWeightPower` report the effective bounded owner values.
+Round records retain their separate `parameters`, `voting`, and `stake` snapshots;
+owner or governance changes never modify open rounds.
+Each `MatrixRounds(subnet_id, subnet_epoch)` record includes `roster_hash`,
+computed from its sorted, frozen `nodes` when the round opens. Clients can use
+that stored hash in their commitments or derive the same value from `nodes`.
+Reveals use the hash for the submitted epoch, even if live membership changes.
+The sorted `nodes` entries are the sole stored node-to-validator identity mapping;
+there is no `identities` field. Read each entry's `id` and `validator_id`, including
+entries with zero voting weight. Clients must use the current runtime metadata
+for this SCALE layout. The roster encoding and commitment hash format are unchanged.
+See the [Matrix protocol](../src/consensus/matrix/README.md) for fields and phases.

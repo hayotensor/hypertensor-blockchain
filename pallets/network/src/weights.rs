@@ -328,7 +328,7 @@ pub trait WeightInfo {
 	fn set_overwatch_epoch_length_multiplier() -> Weight;
 	fn set_overwatch_commit_cutoff_percent() -> Weight;
 	fn set_overwatch_min_stake_balance() -> Weight;
-	fn set_min_max_subnet_node() -> Weight;
+	fn set_subnet_node_limits() -> Weight;
 	fn set_tx_rate_limit() -> Weight;
 	fn set_min_subnet_registration_epochs() -> Weight;
 	fn set_subnet_registration_epochs() -> Weight;
@@ -1954,8 +1954,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Network::TxRateLimit` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::TotalAdmittedSubnetNodes` (r:1 w:1)
 	/// Proof: `Network::TotalAdmittedSubnetNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Network::MaxSubnetNodes` (r:1 w:0)
-	/// Proof: `Network::MaxSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Network::MaxAttestationSubnetNodes` (r:1 w:0)
+	/// Proof: `Network::MaxAttestationSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::SubnetNodeElectionSlots` (r:1 w:1)
 	/// Proof: `Network::SubnetNodeElectionSlots` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `System::ExecutionPhase` (r:1 w:0)
@@ -5848,18 +5848,20 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `System::Events` (r:1 w:1)
 	/// Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `Network::MaxSubnetNodes` (r:0 w:1)
-	/// Proof: `Network::MaxSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Network::MaxAttestationSubnetNodes` (r:0 w:1)
+	/// Proof: `Network::MaxAttestationSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::MinSubnetNodes` (r:0 w:1)
 	/// Proof: `Network::MinSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn set_min_max_subnet_node() -> Weight {
+	fn set_subnet_node_limits() -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `24`
 		//  Estimated: `1509`
 		// Minimum execution time: 9_925_000 picoseconds.
 		Weight::from_parts(10_421_000, 1509)
 			.saturating_add(T::DbWeight::get().reads(4_u64))
-			.saturating_add(T::DbWeight::get().writes(4_u64))
+			.saturating_add(T::DbWeight::get().writes(5_u64))
+			// Provisional allowance for the new Matrix cap storage key.
+			.saturating_add(conservative_storage_key_proof())
 	}
 	/// Storage: `System::Number` (r:1 w:0)
 	/// Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -6868,6 +6870,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			53 => (179632300, 4270, 2, 1), // AttestorWeights
 			54 => (39299800, 4273, 2, 1), // SettlementStatus
 			55 => (43297200, 4270, 2, 1), // Elections
+			// Matrix uses the largest measured key-only cleanup envelope pending benchmarks.
+			56..=63 => (179632300, 5317, 2, 1),
 			_ => (179632300, 5317, 2, 1),
 		};
 		Weight::from_parts(time, proof).saturating_add(T::DbWeight::get().reads_writes(reads, writes))
@@ -8871,8 +8875,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Network::SubnetNodeQueueEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::PendingSubnetNodeQueueEpochs` (r:1 w:0)
 	/// Proof: `Network::PendingSubnetNodeQueueEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Network::MaxSubnetNodes` (r:1 w:0)
-	/// Proof: `Network::MaxSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Network::MaxAttestationSubnetNodes` (r:1 w:0)
+	/// Proof: `Network::MaxAttestationSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::ChurnLimit` (r:1 w:0)
 	/// Proof: `Network::ChurnLimit` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::NodeRegistrationsThisEpoch` (r:1 w:1)
@@ -9067,8 +9071,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Network::SubnetNodeQueueEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::PendingSubnetNodeQueueEpochs` (r:1 w:0)
 	/// Proof: `Network::PendingSubnetNodeQueueEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Network::MaxSubnetNodes` (r:1 w:0)
-	/// Proof: `Network::MaxSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Network::MaxAttestationSubnetNodes` (r:1 w:0)
+	/// Proof: `Network::MaxAttestationSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::TotalAdmittedSubnetNodes` (r:1 w:1)
 	/// Proof: `Network::TotalAdmittedSubnetNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::ChurnLimit` (r:1 w:0)
@@ -11156,8 +11160,8 @@ impl WeightInfo for () {
 	/// Proof: `Network::TxRateLimit` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::TotalAdmittedSubnetNodes` (r:1 w:1)
 	/// Proof: `Network::TotalAdmittedSubnetNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Network::MaxSubnetNodes` (r:1 w:0)
-	/// Proof: `Network::MaxSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Network::MaxAttestationSubnetNodes` (r:1 w:0)
+	/// Proof: `Network::MaxAttestationSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::SubnetNodeElectionSlots` (r:1 w:1)
 	/// Proof: `Network::SubnetNodeElectionSlots` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `System::ExecutionPhase` (r:1 w:0)
@@ -15050,18 +15054,20 @@ impl WeightInfo for () {
 	/// Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `System::Events` (r:1 w:1)
 	/// Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `Network::MaxSubnetNodes` (r:0 w:1)
-	/// Proof: `Network::MaxSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Network::MaxAttestationSubnetNodes` (r:0 w:1)
+	/// Proof: `Network::MaxAttestationSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::MinSubnetNodes` (r:0 w:1)
 	/// Proof: `Network::MinSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn set_min_max_subnet_node() -> Weight {
+	fn set_subnet_node_limits() -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `24`
 		//  Estimated: `1509`
 		// Minimum execution time: 9_925_000 picoseconds.
 		Weight::from_parts(10_421_000, 1509)
 			.saturating_add(RocksDbWeight::get().reads(4_u64))
-			.saturating_add(RocksDbWeight::get().writes(4_u64))
+			.saturating_add(RocksDbWeight::get().writes(5_u64))
+			// Provisional allowance for the new Matrix cap storage key.
+			.saturating_add(conservative_storage_key_proof())
 	}
 	/// Storage: `System::Number` (r:1 w:0)
 	/// Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -16070,6 +16076,8 @@ impl WeightInfo for () {
 			53 => (179632300, 4270, 2, 1), // AttestorWeights
 			54 => (39299800, 4273, 2, 1), // SettlementStatus
 			55 => (43297200, 4270, 2, 1), // Elections
+			// Matrix uses the largest measured key-only cleanup envelope pending benchmarks.
+			56..=63 => (179632300, 5317, 2, 1),
 			_ => (179632300, 5317, 2, 1),
 		};
 		Weight::from_parts(time, proof).saturating_add(RocksDbWeight::get().reads_writes(reads, writes))
@@ -18073,8 +18081,8 @@ impl WeightInfo for () {
 	/// Proof: `Network::SubnetNodeQueueEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::PendingSubnetNodeQueueEpochs` (r:1 w:0)
 	/// Proof: `Network::PendingSubnetNodeQueueEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Network::MaxSubnetNodes` (r:1 w:0)
-	/// Proof: `Network::MaxSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Network::MaxAttestationSubnetNodes` (r:1 w:0)
+	/// Proof: `Network::MaxAttestationSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::ChurnLimit` (r:1 w:0)
 	/// Proof: `Network::ChurnLimit` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::NodeRegistrationsThisEpoch` (r:1 w:1)
@@ -18269,8 +18277,8 @@ impl WeightInfo for () {
 	/// Proof: `Network::SubnetNodeQueueEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::PendingSubnetNodeQueueEpochs` (r:1 w:0)
 	/// Proof: `Network::PendingSubnetNodeQueueEpochs` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Network::MaxSubnetNodes` (r:1 w:0)
-	/// Proof: `Network::MaxSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Network::MaxAttestationSubnetNodes` (r:1 w:0)
+	/// Proof: `Network::MaxAttestationSubnetNodes` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::TotalAdmittedSubnetNodes` (r:1 w:1)
 	/// Proof: `Network::TotalAdmittedSubnetNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Network::ChurnLimit` (r:1 w:0)
