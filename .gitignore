@@ -24,3 +24,19 @@ node_modules/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+
+# Local benchmark logs and compiled runtimes
+/pallets/network/benchmark-results/**/*.log
+/pallets/network/benchmark-results/**/*.wasm
+
+# OS metadata
+.DS_Store
+Thumbs.db
