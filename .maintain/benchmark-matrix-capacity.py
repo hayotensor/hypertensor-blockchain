@@ -5,9 +5,10 @@ Example:
   python3 .maintain/benchmark-matrix-capacity.py /tmp/matrix-capacity \
     --node /path/to/pinned-sdk/hypertensor-node --prepare
   python3 .maintain/benchmark-matrix-capacity.py /tmp/matrix-capacity \
-    --node /path/to/pinned-sdk/hypertensor-node --sizes 32,64,128,256,384,512
+    --node /path/to/pinned-sdk/hypertensor-node
 
-The isolated runtime lifts Matrix's bound to 512. It uses optimized compiled Wasm,
+Preparation uses the shipped Matrix ceiling unless --ceiling selects a research
+bound (up to 512). Measurements reuse that prepared ceiling. Runs use compiled Wasm,
 proof recording and verification. Equivalent parameter pairs at each size avoid fitting the
 quadratic settlement path to one global linear model. Partial weight files are
 research artifacts only and must not be installed as runtime weights. Finish with
@@ -25,8 +26,40 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 METHODS = ','.join('capacity_matrix_' + x for x in (
-    'open', 'commit', 'reveal', 'commit_loaded', 'reveal_loaded', 'slot', 'reputation_cap',
-    'failed_credits', 'sparse_stake', 'sparse_rows', 'no_scores'))
+    'open', 'settle', 'commit', 'reveal', 'commit_loaded', 'reveal_loaded', 'slot', 'reputation_cap',
+    'failed_credits', 'sparse_stake', 'sparse_rows', 'no_scores', 'abstain', 'single_scorer',
+    'cancelled', 'removals', 'mixed_immunity', 'nonlinear_voting'))
+
+BOUND = re.compile(r'(pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = )(\d+)(;)')
+
+
+def runtime_ceiling(source):
+    matches = BOUND.findall((source / 'runtime/src/configs/common.rs').read_text())
+    if len(matches) != 1:
+        raise ValueError('Expected exactly one Matrix ceiling in the runtime configuration')
+    return int(matches[0][1])
+
+
+def default_sizes(ceiling):
+    # Include the runtime minimum, both sides of the bootstrap whitelist bound, and the exact cap.
+    return [n for n in (3, 8, 16, 32, 64, 65, 96, 128, 256, 384) if n < ceiling] + [ceiling]
+
+
+def copy_sources(source):
+    names = subprocess.check_output(
+        ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=ROOT
+    ).decode().split('\0')
+    hashes = {}
+    for name in sorted(set(names) - {''}):
+        original = ROOT / name
+        # Archived runs contain n-*/results.json files, which are not build inputs.
+        if 'benchmark-results' in Path(name).parts or not original.is_file():
+            continue
+        dest = source / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(original, dest)
+        hashes[name] = hashlib.sha256(dest.read_bytes()).hexdigest()
+    return hashes
 
 
 def command(args, directory, name, env=None):
@@ -42,15 +75,30 @@ def main():
     parser.add_argument('--node', type=Path, required=True)
     parser.add_argument('--prepare', action='store_true')
     parser.add_argument('--restore', action='store_true')
-    parser.add_argument('--sizes', default='32,64,128,256,384,512')
+    parser.add_argument('--sizes', help='comma-separated roster sizes, from 3 through --ceiling')
     parser.add_argument('--repeat', type=int, default=20)
-    parser.add_argument('--ceiling', type=int, default=512,
-                        help='research Matrix ceiling; complete hooks need a reservation that fits')
+    parser.add_argument('--ceiling', type=int, help='override the shipped Matrix ceiling for isolated research')
     parser.add_argument('--methods', default=METHODS)
     args = parser.parse_args()
+    out = args.directory.resolve()
+    manifest = out / 'manifest.json'
+    prepared = None
+    if not (args.prepare or args.restore) and manifest.is_file():
+        prepared = json.loads(manifest.read_text())['research_matrix_bound']
+    if args.ceiling is None:
+        args.ceiling = prepared if prepared is not None else runtime_ceiling(ROOT)
     if not 4 <= args.ceiling <= 512:
         parser.error('--ceiling must be between 4 and 512')
-    out = args.directory.resolve()
+    if prepared is not None and args.ceiling > prepared:
+        parser.error(f'--ceiling exceeds the prepared runtime bound of {prepared}')
+    if args.repeat < 1:
+        parser.error('--repeat must be positive')
+    try:
+        sizes = default_sizes(args.ceiling) if args.sizes is None else list(map(int, args.sizes.split(',')))
+    except ValueError:
+        parser.error('--sizes must contain comma-separated integers')
+    if len(set(sizes)) != len(sizes) or any(n < 3 or n > args.ceiling for n in sizes):
+        parser.error('--sizes must be distinct values between 3 and --ceiling')
     out.mkdir(parents=True, exist_ok=True)
     node = args.node.resolve()
     if args.restore:
@@ -68,23 +116,11 @@ def main():
     if args.prepare:
         source = out / 'source'
         source.mkdir(exist_ok=False)
-        names = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=ROOT).decode().split('\0')
-        hashes = {}
-        for name in sorted(set(names) - {''}):
-            original = ROOT / name
-            if not original.is_file():
-                continue
-            dest = source / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(original, dest)
-            hashes[name] = hashlib.sha256(original.read_bytes()).hexdigest()
+        hashes = copy_sources(source)
         types = source / 'runtime/src/configs/common.rs'
-        text = types.read_text()
-        pattern = r'(pub const NetworkMaxMatrixSubnetNodesUpperBound: u32 = )(\d+)(;)'
-        matches = list(re.finditer(pattern, text))
-        assert len(matches) == 1
-        production_bound = int(matches[0].group(2))
-        types.write_text(re.sub(pattern, lambda m: f'{m[1]}{args.ceiling}{m[3]}', text))
+        production_bound = runtime_ceiling(source)
+        if production_bound != args.ceiling:
+            types.write_text(BOUND.sub(lambda m: f'{m[1]}{args.ceiling}{m[3]}', types.read_text()))
         (out / 'manifest.json').write_text(json.dumps({
             'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
             'source_sha256': hashes, 'research_matrix_bound': args.ceiling,
@@ -113,8 +149,11 @@ def main():
         shutil.copy2(runtime, out / 'runtime.wasm')
         (out / 'runtime.sha256').write_text(hashlib.sha256((out / 'runtime.wasm').read_bytes()).hexdigest() + '\n')
         return
-    for size in map(int, args.sizes.split(',')):
-        assert 4 <= size <= args.ceiling
+    if prepared is not None:
+        expected = (out / 'runtime.sha256').read_text().strip()
+        if hashlib.sha256((out / 'runtime.wasm').read_bytes()).hexdigest() != expected:
+            parser.error('runtime.wasm differs from the prepared runtime')
+    for size in sizes:
         directory = out / f'n-{size}'
         directory.mkdir(exist_ok=True)
         command([node, 'benchmark', 'pallet', '--runtime', out / 'runtime.wasm',

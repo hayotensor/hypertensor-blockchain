@@ -1,19 +1,38 @@
 # Hypertensor Blockchain
 
-Hypertensor is a blockchain for AI application subnets. Its Network pallet manages
-subnet and node registration, staking and delegation, attestation consensus, and
-reward distribution. Subnet applications run their workloads and compute scores
-off-chain, then submit proposals and attestations for settlement on-chain.
+Hypertensor is a blockchain for AI application subnets. Subnet applications run
+workloads and score nodes off-chain. The Network pallet manages registration,
+staking, delegation, consensus and reward distribution on-chain. Each subnet
+uses either **Attestation** or **Matrix** consensus.
 
 The chain is built on the Polkadot SDK and uses nominated proof of stake (NPoS).
 Staking elections select the chain validators, BABE produces blocks, and GRANDPA
 finalizes them. Chain validators and subnet validators have separate roles.
 
-The blockchain supports EVM smart contracts and RISC-V smart contracts executed through
-[PolkaVM](https://github.com/paritytech/polkavm).
-Contracts share the chain's native balances. Native accounts use 32-byte IDs and
-SS58 addresses with prefix 42; users can sign contract calls with sr25519 keys.
-Ethereum accounts are optional.
+[Revive](runtime/src/configs/revive.rs) runs EVM contracts and RISC-V contracts
+compiled for [PolkaVM](https://github.com/paritytech/polkavm). Both use native
+TENSOR balances. Native accounts use 32-byte IDs and SS58 addresses with prefix
+42. Users can sign contract calls with sr25519 keys or use Ethereum accounts
+through the `eth-rpc` adapter.
+
+## Subnet consensus
+
+The owner chooses the consensus mechanism when registering a subnet. The choice
+is permanent. Both mechanisms require at least three admitted nodes by default.
+
+| Mechanism | How a round works | Validator identities required | Default node cap |
+| --- | --- | --- | --- |
+| Attestation | An elected node proposes scores. Other eligible nodes verify the proposal and attest. | At least three | 256 |
+| [Matrix](pallets/network/src/consensus/matrix/README.md) | Eligible nodes commit to peer scores, then reveal them. Rewards reflect how peers scored each node and how accurately it scored others. | One can own all nodes | 128 |
+
+Both mechanisms use the validator's delegate stake to weight each node's votes.
+By default, the first node gets 100% of the validator's allocation and each
+additional node starts at 0%. Removing a node leaves its allocation unused.
+The other nodes keep their percentages, even if they all have zero weight.
+Check `network_getValidatorNodeAllocations` before the round opens.
+To reallocate, the validator coldkey signs `set_validator_node_delegate_stake_weights`
+with every owned node on existing subnets, including queued nodes. Each update
+must total 100%. Open rounds keep their original voting weights.
 
 ## Build and run
 
@@ -57,15 +76,25 @@ Submit application calls through runtime metadata using native SDK tooling.
 | `--features fast-runtime` | 20 blocks | 1337 | Two minutes / six minutes |
 | `--features production` | Set before launch | Set before launch | Four hours / one day |
 
-Times assume six-second blocks/slots. Network epochs govern subnet consensus;
-validator sessions and staking eras govern block production and NPoS staking.
-Subnets have assigned slot offsets; use the
-[epoch-status RPC](pallets/network/rpc/API.md) to determine their consensus windows.
+Times assume six-second blocks. Network epochs govern subnet consensus.
+Validator sessions and staking eras govern block production and NPoS staking.
 
 The default build uses development network settings despite its longer staking
 timings. `fast-runtime` is for disposable networks and cannot be combined with
-`production`. Choose the profile before generating genesis; use a fresh chain
+`production`. Choose the profile before generating genesis. Use a fresh chain
 specification and database when switching profiles.
+
+## Reading a subnet round
+
+Each subnet has a slot offset. Use `network_getSubnetEpochStatus` to find its
+current epoch and `network_getSubnetInfo` to identify its mechanism.
+
+- For **Attestation**, call [`network_getConsensusRound`](pallets/network/rpc/API.md)
+  to see the elected node, proposal and attestations.
+- For **Matrix**, use [runtime metadata](pallets/network/rpc/API.md#matrix-consensus)
+  to query `MatrixRounds` for the roster and commit/reveal boundaries,
+  `MatrixRows` for revealed scores and `MatrixResults` for the outcome and reward
+  weights. Read all records at the same finalized block hash.
 
 ## Chain specifications
 
@@ -93,7 +122,9 @@ cargo build --release --locked -p hypertensor-node --features production
 The production build fails until both values are configured. They are fixed for
 the life of the chain. Create a reviewed JSON specification with the production
 runtime, operator-controlled keys, allocations, and validator counts, then run
-with `--chain <SPEC.json>`. This project targets fresh genesis state.
+with `--chain <SPEC.json>`. Genesis balances must total the
+[configured starting supply](runtime/src/tokenomics/mod.rs), currently
+50,000,000 TENSOR. Fund additional accounts from that allocation.
 
 ### Deployment decisions
 
@@ -108,9 +139,11 @@ and attestation inclusion under congestion.
 | Prepare the build environment | [Rust and native dependencies](docs/rust-setup.md) |
 | Operate chain validators or nominate | [Validators and nominators](docs/validators.md) |
 | Build and operate a subnet | [Network pallet guide](AGENTS.md) |
+| Implement Matrix scoring and commit/reveal | [Matrix protocol](pallets/network/src/consensus/matrix/README.md) |
 | Query subnets, nodes, and consensus | [Network RPC API](pallets/network/rpc/API.md) |
 | Call contracts with native accounts | [Native contract examples](native-examples/README.md) |
 | Call contracts with Ethereum accounts | [Hardhat examples](ethereum-examples/README.md) (requires an Ethereum RPC adapter) |
+| Test ERC-20, ERC-2612 and ERC-721 on a disposable chain | [Ethereum integration tests](ethereum-tests/README.md) |
 | Access the Network pallet from contracts | [Network precompiles](precompiles/network/README.md) |
 | Inspect runtime configuration and run tests | [Runtime source and tests](runtime/README.md) |
 | Prepare and operate a public network | [Production operations](docs/production-review.md) |

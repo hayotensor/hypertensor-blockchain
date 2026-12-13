@@ -1014,30 +1014,41 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    pub fn clean_validator_subnet_nodes(validator_id: u32) {
+    /// Whole-subnet removal leaves validator indexes for lazy cleanup. Check each subnet once
+    /// and return the number of stale nodes still included in the stored ownership counter.
+    pub(crate) fn live_validator_subnet_nodes(
+        validator_id: u32,
+    ) -> (BTreeMap<u32, BTreeSet<u32>>, usize) {
         let mut node_map = ValidatorSubnetNodes::<T>::get(validator_id);
-        let mut removed_stale_subnet = false;
-
-        node_map.retain(|subnet_id, _| {
-            let is_live = Self::subnet_exists(*subnet_id);
-            removed_stale_subnet |= !is_live;
-            is_live
+        let mut removed = 0;
+        node_map.retain(|subnet_id, nodes| {
+            if Self::subnet_exists(*subnet_id) {
+                true
+            } else {
+                removed += nodes.len();
+                false
+            }
         });
+        (node_map, removed)
+    }
 
-        if !removed_stale_subnet {
+    pub fn clean_validator_subnet_nodes(validator_id: u32) {
+        let (node_map, removed) = Self::live_validator_subnet_nodes(validator_id);
+        if removed == 0 {
             return;
         }
 
-        let total_nodes = node_map.values().fold(0u32, |total, nodes| {
-            total.saturating_add(nodes.len() as u32)
-        });
+        let total_nodes = node_map.values().map(BTreeSet::len).sum::<usize>() as u32;
         if node_map.is_empty() {
             ValidatorSubnetNodes::<T>::remove(validator_id);
+            ValidatorNodeDelegateStakeWeights::<T>::remove(validator_id);
         } else {
+            ValidatorNodeDelegateStakeWeights::<T>::mutate(validator_id, |weights| {
+                weights.retain(|(subnet_id, _), _| node_map.contains_key(subnet_id));
+            });
             ValidatorSubnetNodes::<T>::insert(validator_id, node_map);
         }
         TotalValidatorNodes::<T>::insert(validator_id, total_nodes);
-        Self::normalize_validator_node_delegate_stake_weights(validator_id);
     }
 
     /// Calculate current burn amount based on burn rate

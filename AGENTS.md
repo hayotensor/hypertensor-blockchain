@@ -663,12 +663,16 @@ is `NodeSubnetStake(subnet_node_id, subnet_id)`, unlike most subnet-node maps.
 Coldkey signs `set_validator_node_delegate_stake_weights(updates)`, where
 `updates` is `Vec<(subnet_id, subnet_node_id, Q18_weight)>`. There is no
 `validator_id` argument; it is derived from the signing coldkey. List **every
-owned node across all subnets**, including queued nodes, exactly once. Weights
-must sum to Q18, and each must be at most Q18. Observe
+owned node on existing subnets**, including queued nodes, exactly once. Each
+explicit update must sum to Q18, and each weight must be at most Q18. Observe
 `ValidatorNodeDelegateStakeWeightUpdateInterval` before updating again.
 
-The first node defaults to 100% allocation and later nodes to zero. Reallocate
-deliberately when adding nodes. Attestor weights derive from the validator pool
+The first node defaults to 100% allocation and later nodes to zero. Node or subnet
+removal leaves other allocations unchanged, so the total can drop to zero.
+Reallocate deliberately after membership changes. Use `network_getValidatorNodes`
+to list current nodes. Omit deleted subnets even if stored allocations still
+include them. Successful allocation updates, node registrations and self-removals
+prune those entries. Attestor weights derive from the validator pool
 balance times node allocation, then apply the snapshotted decay/power policy;
 direct self-stake is not the voting-weight source.
 

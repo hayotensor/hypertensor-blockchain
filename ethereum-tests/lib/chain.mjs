@@ -16,6 +16,25 @@ const exec = promisify(execFile);
 const bigJson = JSONbig({ useNativeBigInt: true });
 const timeout = 120_000;
 
+function fundTestWallets(patch, wallets) {
+  // The dev preset allocates the entire premine. Leave validator bonds untouched.
+  const { balances } = patch.balances;
+  const perWallet = parseEther('10000');
+  const total = perWallet * BigInt(wallets.length);
+  const stakers = new Set(patch.staking.stakers.map(([account]) => account));
+  const source = balances.find(([account, balance]) => !stakers.has(account) && balance > total);
+  assert.ok(source, 'No unbonded development account can fund the test wallets');
+
+  const supply = () => balances.reduce((sum, [, balance]) => sum + BigInt(balance), 0n);
+  const initialSupply = supply();
+  source[1] = BigInt(source[1]) - total;
+  for (const wallet of wallets) {
+    const native = encodeAddress(`${wallet.address}${'ee'.repeat(12)}`, 42);
+    balances.push([native, perWallet]);
+  }
+  assert.equal(supply(), initialSupply, 'Test wallet funding must preserve genesis issuance');
+}
+
 async function freePort() {
   const server = createServer();
   await new Promise((resolve, reject) => {
@@ -88,10 +107,7 @@ export class TestChain {
     spec.name = 'Disposable Ethereum integration tests';
     spec.bootNodes = [];
     spec.telemetryEndpoints = null;
-    for (const wallet of this.wallets) {
-      const native = encodeAddress(`${wallet.address}${'ee'.repeat(12)}`, 42);
-      spec.genesis.runtimeGenesis.patch.balances.balances.push([native, parseEther('10000')]);
-    }
+    fundTestWallets(spec.genesis.runtimeGenesis.patch, this.wallets);
     const specPath = resolve(this.basePath, 'spec.json');
     await writeFile(specPath, bigJson.stringify(spec), { mode: 0o600 });
 

@@ -76,19 +76,23 @@ pub(super) fn max_queue<T: Config>(subnet_id: u32, nodes: u32) -> (u32, u32) {
     }
     let epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
     let queue_epoch = Network::<T>::queue_epoch_at_subnet_slot(subnet_id, epoch);
-    // Represent an existing mature queue, so both tail actions pass the actual proposal guard.
+    // Use the first age outside the real frozen immunity window.
+    let immunity = SubnetElectedValidator::<T>::get(subnet_id, epoch)
+        .expect("queue actions require an election")
+        .policy
+        .queue_immunity_epochs;
+    let start = queue_epoch
+        .checked_sub(immunity + 1)
+        .expect("queue can mature before this slot");
     for id in nodes + 1..=nodes + queue_len {
         QueuedSubnetNodesData::<T>::mutate(subnet_id, id, |node| {
-            node.classification.start_epoch = queue_epoch.saturating_sub(1);
+            node.classification.start_epoch = start;
         });
     }
     SubnetNodeQueue::<T>::mutate(subnet_id, |queue| {
         for node in queue {
-            node.classification.start_epoch = queue_epoch.saturating_sub(1);
+            node.classification.start_epoch = start;
         }
-    });
-    SubnetElectedValidator::<T>::mutate(subnet_id, epoch, |round| {
-        round.as_mut().unwrap().policy.queue_immunity_epochs = 0;
     });
     (nodes + queue_len, nodes + queue_len - 1)
 }
@@ -128,44 +132,37 @@ pub(super) fn promotion_elected_fixture<T: Config>(nodes: u32, full_metadata: bo
     elected_fixture_options::<T>(nodes, true, false, !full_metadata, false)
 }
 
-fn elected_fixture_options<T: Config>(
+/// Register and fund a roster without selecting an Attestation proposer or opening a Matrix round.
+pub(super) fn funded_subnet<T: Config>(
     nodes: u32,
+    roster: BenchmarkRoster,
     keep_node_metadata: bool,
-    combined: bool,
     light: bool,
-    elect: bool,
 ) -> u32 {
-    MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
-    build_activated_subnet::<T>(
+    if roster == BenchmarkRoster::Attestation {
+        MaxAttestationSubnetNodes::<T>::set(T::MaxSubnetNodesUpperBound::get());
+    }
+    build_active_roster::<T>(
         DEFAULT_SUBNET_NAME.into(),
         0,
         nodes,
-        DEFAULT_DEPOSIT_AMOUNT,
         DEFAULT_SUBNET_NODE_STAKE,
+        roster,
     );
     let subnet_id = SubnetName::<T>::get::<Vec<u8>>(DEFAULT_SUBNET_NAME.into()).unwrap();
-    let bytes: NetworkBytes<T> = vec![1; T::MaxVectorLength::get() as usize]
-        .try_into()
-        .unwrap();
-    let url: NetworkUrl<T> = vec![2; T::MaxUrlLength::get() as usize].try_into().unwrap();
-    let social: NetworkSocialId<T> = vec![3; T::MaxSocialIdLength::get() as usize]
-        .try_into()
-        .unwrap();
-    let identity = IdentityData::<T> {
-        name: Some(bytes.clone()),
-        url: Some(url.clone()),
-        image: Some(url.clone()),
-        discord: Some(social.clone()),
-        x: Some(social.clone()),
-        telegram: Some(social),
-        github: Some(url.clone()),
-        hugging_face: Some(url),
-        description: Some(bytes.clone()),
-        misc: Some(bytes),
-    };
+    let identity = (!light).then(max_emission_identity::<T>);
     for id in 1..=nodes {
         if !light {
             max_fill_node::<T>(subnet_id, id);
+        }
+        SubnetNodeReputation::<T>::insert(
+            subnet_id,
+            id,
+            Network::<T>::percentage_factor_as_u128() / 2,
+        );
+        // Each validator has one pool even when it operates multiple nodes.
+        if roster == BenchmarkRoster::MatrixSingleValidator && id != 1 {
+            continue;
         }
         let validator_id = SubnetNodeValidatorId::<T>::get(subnet_id, id).unwrap();
         // Use the real deposit path: a balance and total shares alone do NOT make a pool
@@ -178,21 +175,16 @@ fn elected_fixture_options<T: Config>(
             1,
         ));
         assert!(ValidatorDelegateStakeCirculatingShares::<T>::get(validator_id) > 0);
+        if let Some(identity) = &identity {
+            ValidatorMetadata::<T>::insert(validator_id, identity);
+        }
         ValidatorsData::<T>::mutate(validator_id, |validator| {
-            if !light {
-                ValidatorMetadata::<T>::insert(validator_id, identity.clone());
-            }
             validator.delegate_reward_rate = Network::<T>::percentage_factor_as_u128() / 2;
             validator.delegate_account = Some(DelegateAccount {
                 account_id: get_account::<T>("capacity-beneficiary", validator_id),
                 rate: Network::<T>::percentage_factor_as_u128() / 10,
             });
         });
-        SubnetNodeReputation::<T>::insert(
-            subnet_id,
-            id,
-            Network::<T>::percentage_factor_as_u128() / 2,
-        );
     }
     if !keep_node_metadata {
         for id in 1..=nodes {
@@ -210,6 +202,65 @@ fn elected_fixture_options<T: Config>(
     frame_system::Pallet::<T>::reset_events();
     increase_epochs::<T>(1);
     set_block_to_subnet_slot_epoch::<T>(Network::<T>::get_current_epoch_as_u32(), subnet_id);
+    subnet_id
+}
+
+/// Build each ownership and allocation map once before election. Concentrate a
+/// pool on its chosen attestor or distribute it evenly, including the Q18 remainder.
+pub(super) fn share_three_validators<T: Config>(
+    subnet: u32,
+    nodes: u32,
+    attestors: Option<[u32; 3]>,
+) {
+    let one = Network::<T>::percentage_factor_as_u128();
+    for id in 4..=nodes {
+        ValidatorSubnetNodes::<T>::remove(id);
+        TotalValidatorNodes::<T>::remove(id);
+        ValidatorNodeDelegateStakeWeights::<T>::remove(id);
+        let validator = (id - 1) % 3 + 1;
+        SubnetNodeValidatorId::<T>::insert(subnet, id, validator);
+        SubnetNodesData::<T>::mutate(subnet, id, |node| node.validator_id = validator);
+    }
+    for validator in 1..=3 {
+        let owned: BTreeSet<_> = (validator..=nodes).step_by(3).collect();
+        let count = owned.len() as u128;
+        let weights: BTreeMap<_, _> = owned
+            .iter()
+            .enumerate()
+            .map(|(index, &id)| {
+                let weight = match attestors {
+                    Some(ids) => {
+                        if ids.contains(&id) {
+                            one
+                        } else {
+                            0
+                        }
+                    }
+                    None => one / count + u128::from((index as u128) < one % count),
+                };
+                ((subnet, id), weight)
+            })
+            .collect();
+        assert_eq!(weights.values().sum::<u128>(), one);
+        TotalValidatorNodes::<T>::insert(validator, owned.len() as u32);
+        ValidatorSubnetNodes::<T>::insert(validator, BTreeMap::from([(subnet, owned)]));
+        ValidatorNodeDelegateStakeWeights::<T>::insert(validator, weights);
+    }
+}
+
+fn elected_fixture_options<T: Config>(
+    nodes: u32,
+    keep_node_metadata: bool,
+    combined: bool,
+    light: bool,
+    elect: bool,
+) -> u32 {
+    let subnet_id = funded_subnet::<T>(
+        nodes,
+        BenchmarkRoster::Attestation,
+        keep_node_metadata,
+        light,
+    );
     if combined {
         let epoch = Network::<T>::get_current_subnet_epoch_as_u32(subnet_id);
         let candidates = Network::<T>::resolve_consensus_validator_ids(subnet_id);
@@ -220,26 +271,7 @@ fn elected_fixture_options<T: Config>(
         let one = Network::<T>::percentage_factor_as_u128();
         // Three coherent identities, each allocating its funded circulating pool to one
         // attestor. The elected proposer is one of these three; all other nodes can abstain.
-        for id in 1..=nodes {
-            ValidatorSubnetNodes::<T>::remove(id);
-            TotalValidatorNodes::<T>::remove(id);
-            ValidatorNodeDelegateStakeWeights::<T>::remove(id);
-        }
-        for id in 1..=nodes {
-            let validator = (id - 1) % 3 + 1;
-            SubnetNodeValidatorId::<T>::insert(subnet_id, id, validator);
-            SubnetNodesData::<T>::mutate(subnet_id, id, |node| node.validator_id = validator);
-            ValidatorSubnetNodes::<T>::mutate(validator, |owned| {
-                owned.entry(subnet_id).or_default().insert(id);
-            });
-            TotalValidatorNodes::<T>::mutate(validator, |count| *count += 1);
-            ValidatorNodeDelegateStakeWeights::<T>::mutate(validator, |weights| {
-                weights.insert(
-                    (subnet_id, id),
-                    if attestors.contains(&id) { one } else { 0 },
-                );
-            });
-        }
+        share_three_validators::<T>(subnet_id, nodes, Some(attestors));
         assert!(
             one / nodes as u128 + 1
                 <= MaxSubnetNodeMinWeightDecreaseReputationThreshold::<T>::get()

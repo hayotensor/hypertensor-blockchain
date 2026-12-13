@@ -5,9 +5,15 @@ Revive `eth-rpc` adapter. The suite uses ethers v6, Node's test runner, solc, an
 OpenZeppelin contracts. It compiles Solidity, deploys bytecode, signs transactions,
 waits for finalized receipts, and queries contract state over Ethereum JSON-RPC.
 
-No Network pallet operations or precompiles are tested. Existing validator nodes,
-chain specs and accounts are not used. Random test wallets are funded in a generated
-development genesis; private keys stay in memory. Ports are allocated dynamically.
+For coverage of contract calls into the Network pallet, see the separate
+[Network precompile tests](../precompiles/network/README.md#verification-and-extension).
+
+Each run generates a fresh `dev` chain spec from the selected node binary. The
+harness funds four random wallets with 10,000 TENSOR each from one unbonded
+development account. It checks that the total allocation stays unchanged because
+the [runtime validates the starting supply](../runtime/src/tokenomics/mod.rs)
+before the node can start. Validator balances stay intact. Private keys stay in
+memory and the harness allocates ports dynamically.
 
 ## Run
 

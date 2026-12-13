@@ -122,6 +122,12 @@ same `at` hash to every request in the traversal.
 Validator-wide node, stake, and allocation collections are protocol-bounded to at most 512 entries
 per validator identity, while their JSON responses remain paged to at most 100 entries.
 
+`network_getValidatorNodeAllocations` reports stored percentages. After a node leaves, its
+share stays unused and the remaining percentages can total less than 100%. Entries for a
+deleted subnet can persist until the validator next registers a node, removes one, or updates
+allocations. Use `network_getValidatorNodes` at the same block to determine which nodes to
+include in a new 100% allocation, including queued nodes.
+
 Subnet lists contain only the live protocol-bounded subnet set. `network_getSubnetNodes` contains
 only admitted Probation and Active nodes and excludes the registration queue; the runtime ceiling is 512 admitted nodes per
 subnet. `network_getBootnodes` is unpaged and returns two separately bounded arrays: up to 256

@@ -330,6 +330,39 @@ fn matrix_replacement_never_falls_back_to_older_or_current_epoch_weights() {
 }
 
 #[test]
+fn registration_prunes_a_removed_subnet_without_reallocating_its_share() {
+    new_test_ext().execute_with(|| {
+        let (subnet, epoch) = matrix::fixture();
+        let frozen = MatrixRounds::<Test>::get(subnet, epoch).unwrap().stake;
+        let stale = subnet + 1;
+        fund(1);
+        ValidatorSubnetNodes::<Test>::mutate(1, |nodes| {
+            nodes.insert(stale, BTreeSet::from([1]));
+        });
+        TotalValidatorNodes::<Test>::insert(1, 2);
+        ValidatorNodeDelegateStakeWeights::<Test>::insert(
+            1,
+            BTreeMap::from([((subnet, 1), Q / 4), ((stale, 1), 3 * Q / 4)]),
+        );
+
+        assert_ok!(register(subnet, 1));
+        assert_eq!(
+            ValidatorNodeDelegateStakeWeights::<Test>::get(1),
+            BTreeMap::from([((subnet, 1), Q / 4), ((subnet, 5), 0)])
+        );
+        assert_eq!(TotalValidatorNodes::<Test>::get(1), 2);
+        assert_eq!(
+            ValidatorSubnetNodes::<Test>::get(1),
+            BTreeMap::from([(subnet, BTreeSet::from([1, 5]))])
+        );
+        assert_eq!(
+            MatrixRounds::<Test>::get(subnet, epoch).unwrap().stake,
+            frozen
+        );
+    });
+}
+
+#[test]
 fn matrix_replacement_updates_same_validator_ownership_allocations_and_counters() {
     for at_validator_cap in [false, true] {
         new_test_ext().execute_with(|| {
@@ -343,7 +376,7 @@ fn matrix_replacement_updates_same_validator_ownership_allocations_and_counters(
                 ValidatorNodeDelegateStakeWeights::<Test>::insert(
                     1,
                     ids.into_iter()
-                        .map(|id| ((subnet, id), 0))
+                        .map(|id| ((subnet, id), if id == 1 { Q } else { 0 }))
                         .collect::<BTreeMap<_, _>>(),
                 );
                 TotalValidatorNodes::<Test>::insert(1, cap);
@@ -362,6 +395,10 @@ fn matrix_replacement_updates_same_validator_ownership_allocations_and_counters(
                 if at_validator_cap { 0 } else { Q }
             );
             assert_eq!(allocations.len(), before as usize);
+            if at_validator_cap {
+                // Evicting the only positive allocation cannot give influence to other nodes.
+                assert!(allocations.values().all(|&weight| weight == 0));
+            }
         });
     }
 }

@@ -537,6 +537,121 @@ fn test_set_validator_node_delegate_stake_weights_requires_full_exact_allocation
 }
 
 #[test]
+fn removal_preserves_other_allocations_until_the_coldkey_reallocates() {
+    new_test_ext().execute_with(|| {
+        let validator = 10;
+        let origin = || RuntimeOrigin::signed(account(1));
+        let q = Network::percentage_factor_as_u128();
+        for subnet in 1..=3 {
+            insert_subnet_node(
+                validator,
+                subnet,
+                1,
+                2,
+                subnet,
+                SubnetNodeClass::Probation,
+                0,
+            );
+        }
+        ValidatorDelegateStakeBalance::<Test>::insert(validator, 100);
+        ValidatorNodeDelegateStakeWeightUpdateInterval::<Test>::put(2);
+        assert_ok!(Network::set_validator_node_delegate_stake_weights(
+            origin(),
+            vec![(1, 1, 7 * q / 10), (2, 1, 3 * q / 10), (3, 1, 0)],
+        ));
+
+        increase_epochs(1);
+        assert_ok!(Network::remove_subnet_node(origin(), 1, 1));
+        assert_eq!(
+            ValidatorNodeDelegateStakeWeights::<Test>::get(validator),
+            BTreeMap::from([((2, 1), 3 * q / 10), ((3, 1), 0)])
+        );
+        let snapshot = calculate_fixture_attestor_weights(2, &[1]).unwrap();
+        assert_eq!(snapshot.total_weight, 30);
+
+        // Removing the final positive allocation leaves no voting weight. Neither removal
+        // bypasses the update interval or restarts it.
+        assert_ok!(Network::remove_subnet_node(origin(), 2, 1));
+        assert_eq!(
+            ValidatorNodeDelegateStakeWeights::<Test>::get(validator),
+            BTreeMap::from([((3, 1), 0)])
+        );
+        assert_eq!(
+            calculate_fixture_attestor_weights(3, &[1])
+                .unwrap()
+                .total_weight,
+            0
+        );
+        assert_eq!(ValidatorDelegateStakeBalance::<Test>::get(validator), 100);
+        assert_err!(
+            Network::set_validator_node_delegate_stake_weights(origin(), vec![(3, 1, q)]),
+            Error::<Test>::ValidatorNodeDelegateStakeWeightUpdateTooSoon
+        );
+        increase_epochs(1);
+        assert_ok!(Network::set_validator_node_delegate_stake_weights(
+            origin(),
+            vec![(3, 1, q)]
+        ));
+        assert_eq!(
+            calculate_fixture_attestor_weights(3, &[1])
+                .unwrap()
+                .total_weight,
+            100
+        );
+        assert_ok!(Network::remove_subnet_node(origin(), 3, 1));
+        assert!(!ValidatorNodeDelegateStakeWeights::<Test>::contains_key(
+            validator
+        ));
+    });
+}
+
+#[test]
+fn allocation_update_prunes_deleted_subnets_only_after_validation() {
+    new_test_ext().execute_with(|| {
+        let validator = 10;
+        let coldkey = setup_validator_owned_nodes(validator, 1, &[(1, 1), (2, 1), (2, 2)]);
+        let origin = || RuntimeOrigin::signed(coldkey.clone());
+        let q = Network::percentage_factor_as_u128();
+        assert_ok!(Network::set_validator_node_delegate_stake_weights(
+            origin(),
+            vec![(1, 1, 0), (2, 1, q / 2), (2, 2, q / 2)]
+        ));
+        SubnetsData::<Test>::remove(2);
+        increase_epochs(1);
+
+        frame_support::assert_noop!(
+            Network::set_validator_node_delegate_stake_weights(origin(), vec![(2, 1, q)]),
+            Error::<Test>::NotKeyOwner
+        );
+        frame_support::assert_noop!(
+            Network::set_validator_node_delegate_stake_weights(origin(), vec![(1, 1, q / 2)]),
+            Error::<Test>::InvalidValidatorNodeDelegateStakeWeightTotal
+        );
+        frame_support::assert_noop!(
+            Network::set_validator_node_delegate_stake_weights(
+                origin(),
+                vec![(1, 1, q), (2, 1, 0), (2, 2, 0)]
+            ),
+            Error::<Test>::ValidatorNodeDelegateStakeWeightsLengthMismatch
+        );
+
+        assert_ok!(Network::set_validator_node_delegate_stake_weights(
+            origin(),
+            vec![(1, 1, q)]
+        ));
+        assert_eq!(TotalValidatorNodes::<Test>::get(validator), 1);
+        assert_eq!(
+            ValidatorSubnetNodes::<Test>::get(validator),
+            BTreeMap::from([(1, BTreeSet::from([1]))])
+        );
+        assert_eq!(
+            ValidatorNodeDelegateStakeWeights::<Test>::get(validator),
+            BTreeMap::from([((1, 1), q)])
+        );
+    });
+}
+
+#[test]
 fn test_propose_attestation() {
     new_test_ext().execute_with(|| {
         increase_epochs(50);

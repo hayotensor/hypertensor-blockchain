@@ -3645,13 +3645,13 @@ fn test_clean_validator_subnet_nodes() {
         assert_eq!(TotalValidatorNodes::<Test>::get(validator_id), 2);
         let final_weights = ValidatorNodeDelegateStakeWeights::<Test>::get(validator_id);
         assert_eq!(final_weights.len(), 2);
-        assert_eq!(final_weights.get(&(1, 100)), Some(&(percentage_factor / 2)));
-        assert_eq!(final_weights.get(&(2, 200)), Some(&(percentage_factor / 2)));
+        assert_eq!(final_weights.get(&(1, 100)), Some(&quarter_weight));
+        assert_eq!(final_weights.get(&(2, 200)), Some(&quarter_weight));
         assert!(!final_weights.contains_key(&(3, 300)));
         assert!(!final_weights.contains_key(&(3, 301)));
         assert_eq!(
             final_weights.values().copied().sum::<u128>(),
-            percentage_factor
+            percentage_factor / 2
         );
 
         // Repeated cleanup is a no-op once every ownership subnet is live.
@@ -3662,6 +3662,15 @@ fn test_clean_validator_subnet_nodes() {
             ValidatorNodeDelegateStakeWeights::<Test>::get(validator_id),
             final_weights
         );
+
+        SubnetsData::<Test>::remove(1);
+        SubnetsData::<Test>::remove(2);
+        Network::clean_validator_subnet_nodes(validator_id);
+        assert!(!ValidatorSubnetNodes::<Test>::contains_key(validator_id));
+        assert!(!ValidatorNodeDelegateStakeWeights::<Test>::contains_key(
+            validator_id
+        ));
+        assert_eq!(TotalValidatorNodes::<Test>::get(validator_id), 0);
     })
 }
 
@@ -3737,7 +3746,7 @@ fn test_remove_queued_node_after_lazy_cleanup_preserves_validator_node_count() {
         assert_eq!(TotalValidatorNodes::<Test>::get(validator_id), 1);
         assert_eq!(
             ValidatorNodeDelegateStakeWeights::<Test>::get(validator_id),
-            BTreeMap::from([((live_subnet_id, active_node_id), percentage_factor)])
+            BTreeMap::from([((live_subnet_id, active_node_id), percentage_factor / 4)])
         );
     })
 }

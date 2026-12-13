@@ -4598,7 +4598,8 @@ pub mod pallet {
     #[pallet::storage] // validator_id --> u128
     pub type ValidatorDelegateStakeBalance<T> = StorageMap<_, Identity, u32, u128, ValueQuery>;
 
-    /// Validator-defined percentage allocation of validator delegate stake across all owned subnet nodes.
+    /// Validator-defined percentage allocation of validator delegate stake across owned subnet nodes.
+    /// Explicit updates total 100%. Removals leave the freed share unallocated until the next update.
     /// validator_id => {(subnet_id, subnet_node_id) => percentage in 1e18 format}
     /// The ownership invariant bounds this map by `T::MaxValidatorNodesUpperBound` entries.
     #[pallet::storage]
@@ -5859,164 +5860,20 @@ pub mod pallet {
             Ok(validator_id)
         }
 
-        pub fn collect_validator_subnet_nodes(validator_id: u32) -> BTreeSet<(u32, u32)> {
-            let mut owned_nodes = BTreeSet::new();
-
-            for (subnet_id, subnet_node_ids) in ValidatorSubnetNodes::<T>::get(validator_id) {
-                for subnet_node_id in subnet_node_ids {
-                    owned_nodes.insert((subnet_id, subnet_node_id));
-                }
-            }
-
-            owned_nodes
-        }
-
-        pub fn set_default_validator_node_delegate_stake_weight_for_registration(
-            validator_id: u32,
-            subnet_id: u32,
-            subnet_node_id: u32,
-            has_existing_nodes: bool,
-        ) {
-            let default_weight = if has_existing_nodes {
-                0
-            } else {
-                Self::percentage_factor_as_u128()
-            };
-
-            ValidatorNodeDelegateStakeWeights::<T>::mutate(validator_id, |weights| {
-                weights.insert((subnet_id, subnet_node_id), default_weight);
-            });
-        }
-
-        fn equal_validator_node_delegate_stake_weights(
-            owned_nodes: &BTreeSet<(u32, u32)>,
-        ) -> BTreeMap<(u32, u32), u128> {
-            let mut weights = BTreeMap::new();
-            let node_count = owned_nodes.len() as u128;
-            if node_count == 0 {
-                return weights;
-            }
-
-            let percentage_factor = Self::percentage_factor_as_u128();
-            let base_weight = percentage_factor / node_count;
-            let remainder = percentage_factor % node_count;
-
-            for (index, node_key) in owned_nodes.iter().copied().enumerate() {
-                let mut weight = base_weight;
-                if (index as u128) < remainder {
-                    weight = weight.saturating_add(1);
-                }
-                weights.insert(node_key, weight);
-            }
-
-            weights
-        }
-
-        pub fn normalize_validator_node_delegate_stake_weights(validator_id: u32) {
-            let owned_nodes = Self::collect_validator_subnet_nodes(validator_id);
-            if owned_nodes.is_empty() {
-                ValidatorNodeDelegateStakeWeights::<T>::remove(validator_id);
-                return;
-            }
-
-            let percentage_factor = Self::percentage_factor_as_u128();
-            let stored_weights = ValidatorNodeDelegateStakeWeights::<T>::get(validator_id);
-            let mut current_weights = BTreeMap::new();
-            let mut total_weight = 0u128;
-
-            for node_key in owned_nodes.iter().copied() {
-                let weight = stored_weights
-                    .get(&node_key)
-                    .copied()
-                    .unwrap_or(0)
-                    .min(percentage_factor);
-
-                let Some(next_total_weight) = total_weight.checked_add(weight) else {
-                    ValidatorNodeDelegateStakeWeights::<T>::insert(
-                        validator_id,
-                        Self::equal_validator_node_delegate_stake_weights(&owned_nodes),
-                    );
-                    return;
-                };
-
-                total_weight = next_total_weight;
-                current_weights.insert(node_key, weight);
-            }
-
-            if total_weight == 0 {
-                ValidatorNodeDelegateStakeWeights::<T>::insert(
-                    validator_id,
-                    Self::equal_validator_node_delegate_stake_weights(&owned_nodes),
-                );
-                return;
-            }
-
-            if total_weight == percentage_factor {
-                ValidatorNodeDelegateStakeWeights::<T>::insert(validator_id, current_weights);
-                return;
-            }
-
-            let mut normalized_weights = BTreeMap::new();
-            let mut normalized_total = 0u128;
-
-            for node_key in owned_nodes.iter().copied() {
-                let weight = current_weights.get(&node_key).copied().unwrap_or(0);
-                let normalized_weight = Self::percent_div(weight, total_weight);
-
-                let Some(next_normalized_total) = normalized_total.checked_add(normalized_weight)
-                else {
-                    ValidatorNodeDelegateStakeWeights::<T>::insert(
-                        validator_id,
-                        Self::equal_validator_node_delegate_stake_weights(&owned_nodes),
-                    );
-                    return;
-                };
-
-                normalized_total = next_normalized_total;
-                normalized_weights.insert(node_key, normalized_weight);
-            }
-
-            if normalized_total > percentage_factor {
-                ValidatorNodeDelegateStakeWeights::<T>::insert(
-                    validator_id,
-                    Self::equal_validator_node_delegate_stake_weights(&owned_nodes),
-                );
-                return;
-            }
-
-            let remainder = percentage_factor.saturating_sub(normalized_total);
-            if remainder > 0 {
-                let node_count = owned_nodes.len() as u128;
-                let base_remainder = remainder / node_count;
-                let extra_remainder = remainder % node_count;
-
-                for (index, node_key) in owned_nodes.iter().copied().enumerate() {
-                    let mut extra_weight = base_remainder;
-                    if (index as u128) < extra_remainder {
-                        extra_weight = extra_weight.saturating_add(1);
-                    }
-                    normalized_weights
-                        .entry(node_key)
-                        .and_modify(|weight| *weight = weight.saturating_add(extra_weight));
-                }
-            }
-
-            ValidatorNodeDelegateStakeWeights::<T>::insert(validator_id, normalized_weights);
-        }
-
+        /// Removing a node leaves its share unallocated, even if all survivors have zero weight.
         pub fn remove_validator_node_delegate_stake_weight(
             validator_id: u32,
             subnet_id: u32,
             subnet_node_id: u32,
         ) {
-            let mut weights = ValidatorNodeDelegateStakeWeights::<T>::take(validator_id);
-            weights.remove(&(subnet_id, subnet_node_id));
-
-            if !weights.is_empty() {
-                ValidatorNodeDelegateStakeWeights::<T>::insert(validator_id, weights);
-            }
-
-            Self::normalize_validator_node_delegate_stake_weights(validator_id);
+            ValidatorNodeDelegateStakeWeights::<T>::mutate_exists(validator_id, |stored| {
+                if let Some(weights) = stored {
+                    weights.remove(&(subnet_id, subnet_node_id));
+                    if weights.is_empty() {
+                        *stored = None;
+                    }
+                }
+            });
         }
 
         pub fn do_set_validator_node_delegate_stake_weights(
@@ -6029,15 +5886,13 @@ pub mod pallet {
             );
             let validator_id = Self::get_canonical_validator_id_for_coldkey(&coldkey)?;
 
-            let owned_node_count = TotalValidatorNodes::<T>::get(validator_id);
+            // A successful update replaces the complete allocation. Validate against surviving
+            // ownership first so stale entries never need an intermediate allocation write.
+            let (owned_nodes, removed) = Self::live_validator_subnet_nodes(validator_id);
+            let live_count = owned_nodes.values().map(BTreeSet::len).sum::<usize>();
             ensure!(
-                updates.len() as u32 == owned_node_count,
-                Error::<T>::ValidatorNodeDelegateStakeWeightsLengthMismatch
-            );
-
-            let owned_nodes = Self::collect_validator_subnet_nodes(validator_id);
-            ensure!(
-                owned_nodes.len() as u32 == owned_node_count,
+                updates.len() == live_count
+                    && live_count + removed == TotalValidatorNodes::<T>::get(validator_id) as usize,
                 Error::<T>::ValidatorNodeDelegateStakeWeightsLengthMismatch
             );
 
@@ -6055,36 +5910,38 @@ pub mod pallet {
             }
 
             let percentage_factor = Self::percentage_factor_as_u128();
-            let mut seen_nodes = BTreeSet::new();
             let mut weights = BTreeMap::new();
             let mut total_weight = 0u128;
 
             for (subnet_id, subnet_node_id, weight) in updates {
                 ensure!(weight <= percentage_factor, Error::<T>::InvalidPercent);
                 ensure!(
-                    owned_nodes.contains(&(subnet_id, subnet_node_id)),
+                    owned_nodes
+                        .get(&subnet_id)
+                        .is_some_and(|nodes| nodes.contains(&subnet_node_id)),
                     Error::<T>::NotKeyOwner
                 );
                 ensure!(
-                    seen_nodes.insert((subnet_id, subnet_node_id)),
+                    weights
+                        .insert((subnet_id, subnet_node_id), weight)
+                        .is_none(),
                     Error::<T>::DuplicateValidatorNodeDelegateStakeWeight
                 );
 
                 total_weight = total_weight
                     .checked_add(weight)
                     .ok_or(Error::<T>::InvalidValidatorNodeDelegateStakeWeightTotal)?;
-                weights.insert((subnet_id, subnet_node_id), weight);
             }
 
-            ensure!(
-                seen_nodes.len() == owned_nodes.len(),
-                Error::<T>::ValidatorNodeDelegateStakeWeightsLengthMismatch
-            );
             ensure!(
                 total_weight == percentage_factor,
                 Error::<T>::InvalidValidatorNodeDelegateStakeWeightTotal
             );
 
+            if removed > 0 {
+                ValidatorSubnetNodes::<T>::insert(validator_id, owned_nodes);
+                TotalValidatorNodes::<T>::insert(validator_id, live_count as u32);
+            }
             ValidatorNodeDelegateStakeWeights::<T>::insert(validator_id, weights);
             LastValidatorNodeDelegateStakeWeightUpdate::<T>::insert(
                 validator_id,
@@ -8390,10 +8247,12 @@ pub mod pallet {
             Self::do_owner_update_consensus_validator_node_count_decay(origin, subnet_id, value)
         }
 
+        /// Replace the allocations for all owned nodes on existing subnets, including queued
+        /// nodes. The submitted weights must total 100% even after a removal freed some weight.
         #[pallet::call_index(172)]
         #[pallet::weight(T::WeightInfo::set_validator_node_delegate_stake_weights(
             (updates.len() as u32).max(1)
-        ))]
+        ).saturating_add(T::WeightInfo::clean_validator_subnet_nodes()))]
         pub fn set_validator_node_delegate_stake_weights(
             origin: OriginFor<T>,
             updates: Vec<(u32, u32, u128)>,
@@ -9436,16 +9295,16 @@ pub mod pallet {
             // later registration check, currency operation or admission fails.
             // Whole-subnet removal leaves validator-wide indexes for owner-local cleanup so it
             // never scans every affected validator from `on_initialize`.
-            Self::clean_validator_subnet_nodes(validator_id);
-
-            // Keep every validator-wide ownership/allocation value protocol-bounded.
-            let mut validator_subnet_nodes = ValidatorSubnetNodes::<T>::get(validator_id);
-            let validator_node_count = TotalValidatorNodes::<T>::get(validator_id);
+            let (mut validator_subnet_nodes, removed) =
+                Self::live_validator_subnet_nodes(validator_id);
+            let validator_node_count = validator_subnet_nodes
+                .values()
+                .map(BTreeSet::len)
+                .sum::<usize>() as u32;
             ensure!(
                 validator_node_count < T::MaxValidatorNodesUpperBound::get(),
                 Error::<T>::MaxValidatorNodes
             );
-            let validator_has_existing_subnet_nodes = validator_node_count > 0;
             let next_validator_node_count = validator_node_count
                 .checked_add(1)
                 .ok_or(sp_runtime::ArithmeticError::Overflow)?;
@@ -9696,12 +9555,18 @@ pub mod pallet {
             TotalNodes::<T>::put(next_total_nodes);
 
             SubnetNodeValidatorId::<T>::insert(subnet_id, subnet_node_id, validator_id);
-            Self::set_default_validator_node_delegate_stake_weight_for_registration(
-                validator_id,
-                subnet_id,
-                subnet_node_id,
-                validator_has_existing_subnet_nodes,
-            );
+            // Prune and register in one write. Only the first owned node starts at 100%.
+            ValidatorNodeDelegateStakeWeights::<T>::mutate(validator_id, |weights| {
+                if removed > 0 {
+                    weights.retain(|(id, _), _| validator_subnet_nodes.contains_key(id));
+                }
+                let default_weight = if validator_node_count == 0 {
+                    Self::percentage_factor_as_u128()
+                } else {
+                    0
+                };
+                weights.insert((subnet_id, subnet_node_id), default_weight);
+            });
 
             Self::increase_node_stake(subnet_node_id, subnet_id, stake_to_be_added)?;
             Self::set_last_tx_block(&coldkey, block);

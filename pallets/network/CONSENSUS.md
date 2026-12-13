@@ -252,7 +252,13 @@ the assigned-slot election, before the block's extrinsics:
 allocated_weight = validator_delegate_stake * node_allocation
 ```
 
-`validator_delegate_stake` is the total delegated stake assigned to the validator identity. `node_allocation` is the validator-defined percentage allocation for that specific `(subnet_id, subnet_node_id)`. A validator's node allocations must form a complete 100% allocation across all nodes it owns, including nodes in different subnets, so the same delegated stake is not counted in full for every node. The validator controls this allocation; the subnet owner controls the optional node-count decay and stake-weight power applied afterward.
+`validator_delegate_stake` is the total delegated stake assigned to the validator identity.
+`node_allocation` is the validator's percentage for that `(subnet_id, subnet_node_id)`.
+Each explicit update must allocate exactly 100% across all owned nodes on existing
+subnets, including queued nodes. Node and subnet removal leave the surviving percentages
+unchanged, so the allocated total can fall anywhere from 0% to 100%. Unallocated stake
+contributes no voting weight. The subnet owner controls the optional node-count decay
+and stake-weight power applied afterward.
 
 If the validator has multiple nodes in the same subnet, the subnet's validator node-count decay can reduce each node's effective attestor weight:
 

@@ -1662,7 +1662,7 @@ fn test_collective_remove_subnet_node() {
         let validator_id = SubnetNodeValidatorId::<Test>::get(subnet_id, subnet_node_id).unwrap();
 
         // Whole-subnet cleanup intentionally leaves validator-wide indexes for the validator's
-        // next registration or self-removal. A collective removal of another node must not sweep
+        // next registration, self-removal or allocation update. A collective removal must not sweep
         // those unrelated stale entries.
         let stale_subnet_id = subnet_id.saturating_add(1_000_000);
         let stale_subnet_node_id = 1_000_000;
@@ -1675,6 +1675,10 @@ fn test_collective_remove_subnet_node() {
         });
         TotalValidatorNodes::<Test>::mutate(validator_id, |count| *count = count.saturating_add(1));
         ValidatorNodeDelegateStakeWeights::<Test>::mutate(validator_id, |weights| {
+            weights.insert(
+                (subnet_id, subnet_node_id),
+                Network::percentage_factor_as_u128() - 1,
+            );
             weights.insert((stale_subnet_id, stale_subnet_node_id), 1);
         });
         let total_validator_nodes_before = TotalValidatorNodes::<Test>::get(validator_id);
@@ -1697,8 +1701,9 @@ fn test_collective_remove_subnet_node() {
             TotalValidatorNodes::<Test>::get(validator_id),
             total_validator_nodes_before.saturating_sub(1)
         );
-        assert!(ValidatorNodeDelegateStakeWeights::<Test>::get(validator_id)
-            .contains_key(&(stale_subnet_id, stale_subnet_node_id)));
+        let weights = ValidatorNodeDelegateStakeWeights::<Test>::get(validator_id);
+        assert_eq!(weights.len(), 1);
+        assert_eq!(weights[&(stale_subnet_id, stale_subnet_node_id)], 1);
     });
 }
 

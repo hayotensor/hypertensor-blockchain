@@ -192,11 +192,19 @@ mixing operational control with delegated reward collection.
 
 ### Delegate Stake Weight Allocation
 
-When a validator owns multiple subnet nodes, it can control how validator delegate stake weight is allocated across those nodes. This allocation affects how delegated stake contributes to each owned node's consensus weight.
+The first node a validator registers starts with 100% of the pool's voting weight.
+Additional nodes start at 0%. Removing a node or a whole subnet leaves the surviving
+allocations unchanged. For example, removing the 70% node from a 70/20/10 split leaves
+the other nodes at 20% and 10%. The unused share contributes no voting weight.
+The delegate pool balance stays intact. A validator can have zero voting weight
+after losing its only positively weighted node.
 
-If a validator owns only one node, the allocation is naturally concentrated on that node. If it owns multiple nodes, the validator can distribute weight among them, subject to protocol rules that require the allocation to remain complete and valid.
-
-These controls let a validator decide which of its nodes should carry more delegated-stake weight, while still keeping the validator identity as the single destination for delegators.
+To reallocate, the validator coldkey signs `set_validator_node_delegate_stake_weights`.
+List every owned node on existing subnets once, including queued nodes, with weights
+totaling exactly 100% (Q18). Use `network_getValidatorNodes` for the current list.
+Omit deleted subnets even if their allocations still appear in storage. A successful
+update clears those entries. Removals leave the interval between explicit updates
+unchanged. New allocations apply to future voting snapshots.
 
 ### Node Stake and Node Settings
 

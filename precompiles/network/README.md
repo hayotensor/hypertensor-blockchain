@@ -11,7 +11,7 @@ extrinsics are recorded as deferred in [coverage.json](coverage.json).
 | `IValidators` | `0x0000000000000000000000000000000010020000` | Validator registration, keys, identity, reward settings and allocation weights |
 | `ISubnets` | `0x0000000000000000000000000000000010030000` | Subnet lifecycle, ownership, owner configuration and bootnodes |
 | `ISubnetNodes` | `0x0000000000000000000000000000000010040000` | Subnet-node registration, keys, peers and metadata |
-| `IConsensus` | `0x0000000000000000000000000000000010050000` | Attestation proposals and attestations |
+| [`IConsensus`](interfaces/IConsensus.sol) | `0x0000000000000000000000000000000010050000` | Attestation proposals and attestations, Matrix score commitments and reveals |
 | `IOverwatch` | `0x0000000000000000000000000000000010060000` | Overwatch registration, keys, peers and commit/reveal |
 
 `0x0000000000000000000000000000000010070000` is reserved for governance. It is
@@ -75,9 +75,11 @@ for an absent position. Retained stake remains readable after node/subnet remova
 Pool queries use the current generation's account shares, excluding stale shares
 left after a complete pool loss.
 
-Subnet and consensus records are compact contract views, not copies of the full
-RPC response. In particular `ConsensusRound` reports election identity and proposal
-presence without expanding every attestor's metadata. Enum codes follow:
+Subnet and consensus records are compact contract views. For Attestation,
+`getConsensusRound` reports the elected node and whether a proposal exists.
+For Matrix, read the roster, commit/reveal boundaries and settled results through
+[`MatrixRounds` and `MatrixResults`](../../pallets/network/rpc/API.md#matrix-consensus)
+using native runtime metadata.
 
 - Subnet state: 0 registered, 1 active.
 - Node class: 0 queued, 1 probation, 2 active.
@@ -157,12 +159,12 @@ The coverage tests detect added/removed extrinsics, missing selectors, and accid
 governance exposure. Governance remains native until a separately designed council
 proposal/voting interface is implemented.
 
-Subnet registration requires `SubnetRegistration.consensusMechanism`: `0` for
-Attestation or `1` for Matrix. Other values revert. The field is part of the
-registration tuple and changes the `registerSubnet` selector; clients must use
-the current interface. Native callers supply `consensus_mechanism` in
-`RegistrationSubnetData`. The selected value is stored permanently in the subnet record;
-there is no native or contract mechanism-update call.
+## Subnet consensus
+
+Choose the mechanism when calling `registerSubnet`. Set
+`SubnetRegistration.consensusMechanism` to `0` for Attestation or `1` for Matrix.
+Other values revert. Native callers supply `consensus_mechanism` in
+`RegistrationSubnetData`. The choice is permanent.
 
 Consensus calls enforce the subnet's selected mechanism through native dispatch:
 `proposeAttestation` and `attest` reject Matrix subnets;

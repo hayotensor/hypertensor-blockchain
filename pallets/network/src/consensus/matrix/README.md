@@ -270,6 +270,10 @@ For example, a validator delegate balance of 1,000 TENSOR and an allocation of
 250 TENSOR before any configured transformations. A 10% allocation gives 100.
 **This allocation assigns voting influence; it does not transfer tokens.**
 
+Removal, including automatic Matrix replacement, leaves the other nodes' allocations
+unchanged. The removed share stays unused until the validator coldkey reallocates it.
+If a validator has no remaining nodes, its next registration starts at 100%.
+
 | Stake position | Used directly as Matrix voting weight? |
 | --- | --- |
 | Validator delegate stake, allocated to this node | Yes, through the shared transformation and snapshot |

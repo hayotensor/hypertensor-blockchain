@@ -2,6 +2,77 @@
 
 Date: 2026-08-30
 
+## Matrix and Attestation benchmark coverage (2026-12-12)
+
+Each fixture chooses its permanent mechanism in `register_subnet`. Matrix
+fixtures verify immediate admission, next-epoch eligibility for active-subnet
+joins, and empty Attestation queue and election indexes. The registration
+benchmarks cover both mechanisms at maximum metadata size. At Matrix capacity,
+one case leaves the last node unassessed so settlement gives it the unique
+lowest weight. A second case checks that registration fails atomically when
+every member is immune.
+
+The six Matrix owner and collective settings calls have standard benchmarks.
+Each checks storage, the event, and the existing round snapshot. A metadata
+test checks that every Network call has a standard benchmark.
+
+- Commit fixtures start with commitments only. Reveal fixtures start in the
+  reveal window with all other rows present. A missing commitment, repeated
+  submission, and a distinct node hotkey each exercise separate dispatch paths.
+- Loaded ownership maps spread entries across every available external subnet
+  before repeating one. Sparse rows generate only their two sorted neighbors.
+  Slot fixtures use maximum subnet metadata and a populated resume guard.
+- `matrix_slot_*` measures the complete hook. Compare default voting with
+  nonlinear voting across distinct validators and with a single validator
+  distributing one funded pool over the entire roster.
+- `capacity_matrix_open` and `capacity_matrix_settle` isolate opening and
+  settlement. The capacity report uses complete settlement-and-opening cases
+  for its time and proof limits. It identifies the limiting case separately
+  for each dimension. Cases include one scorer, all abstentions, no submissions,
+  cancellation after resume, nonlinear voting, removal of every expired node,
+  and staggered admission with protected newcomers.
+  Removal cases check the pending set and reward credits before separately
+  metered cleanup. A new round requires at least three surviving nodes.
+- The capacity runner defaults to the shipped bound of 128 and samples 3, 8,
+  16, 32, 64, 65, 96 and 128 nodes. At three nodes the staggered case has only
+  its initial group. The 64 and 65 samples straddle the bootstrap identity limit.
+  Use `--ceiling` during preparation for isolated experiments. Measurement
+  reuses the prepared bound and verifies the Wasm checksum before launching.
+  Preparation skips archived benchmark results and analysis skips the source
+  checkout. Both endpoints must have equal sample counts in each run.
+
+Attestation benchmarks prepare payloads before timing the dispatches and check
+their results afterward. Queue timestamps use the immunity period frozen at
+election. Shared validators receive one complete ownership and allocation map
+each. The 40-case promotion test reuses a funded roster for each size and
+metadata setting, then rolls back all changes between profiles. Individual
+benchmarks still build independent fixtures.
+
+Run the benchmark tests and the Matrix report checks from the repository root.
+
+```sh
+cargo test --locked -p pallet-network --features runtime-benchmarks --lib
+cargo test --locked -p pallet-network --features runtime-benchmarks --lib matrix_hook_charge_report -- --ignored --nocapture
+python3 -m unittest discover -s .maintain/tests -p 'test_matrix*.py'
+```
+
+The charge report checks the amount the hook reserves. Measuring elapsed time
+requires a compiled Wasm benchmark run. These changes leave runtime limits and
+installed weights unchanged.
+
+The compiled Wasm verification run covered 221 case and size combinations.
+It included 21 fixed cases, 24 cases at each of the eight Matrix roster sizes,
+and eight additional Attestation cases. The latter covered proposals,
+attestations, reputation settlement and promotion of 509 probationary nodes
+on a 512-node subnet with a full queue. Each input had two timing repetitions.
+At 128 nodes, the closely agreeing score rows produced 1,464 storage reads
+with default voting and 1,592 with nonlinear voting across distinct validators.
+The difference was one ownership lookup per validator at every tested size.
+The single-validator case recorded 576 reads at 128 nodes. At the same size,
+settling an abstention from every node and opening the next round required
+668 reads, compared with 540 when nobody submitted. These short runs verify
+the execution paths only. Timing calibration remains separate.
+
 ## Matrix registration replacement (2026-12-06)
 
 Active Matrix registration can scan the immediately preceding result (at most
@@ -715,7 +786,7 @@ whitelist rotation from growing a removal proof outside the generated domain.
 |---|---|---|---|
 | `commit_overwatch_subnet_weights` | `x = 1..17` distinct live subnets | `SubnetsData` is max-filled for each per-item existence read. The node's bounded commit row starts with `17 - x` disjoint entries, so every sample decodes and rewrites a cumulatively full 17-entry row. Duplicate/invalid subnet filtering cannot increase work beyond `x`. | Correct after update. Repeated-call subnet churn cannot exceed the row bound, and validation completes before the single row write. |
 | `reveal_overwatch_subnet_weights` | `x = 1..17` new reveal records | Reads `x` maximum-length committed hashes/salts and rewrites one bounded reveal row. `ActiveOverwatchRevealStats` and all other reveal rows start at the largest reachable subnet/record pre-state while leaving exactly the measured entries absent. | Correct after update. The salt, row, and aggregate proof sizes are bounded and maximized, and validation completes before either aggregate or row storage is written. |
-| `set_validator_node_delegate_stake_weights` | `x = 1..512` validator-owned nodes and exact update entries | `TotalValidatorNodes` selects `x`; `ValidatorSubnetNodes` is populated across the largest reachable outer-map domain, and both the old and replacement `ValidatorNodeDelegateStakeWeights` maps contain `x` normalized entries. | Correct after update. Runtime requires a complete, duplicate-free, exact allocation, matching the benchmark. |
+| `set_validator_node_delegate_stake_weights` | `x = 1..512` submitted entries plus the fixed maximum cleanup weight | The live fixture spreads ownership across subnets with maximum metadata. The extra `set_validator_node_delegate_stake_weights_stale` fixture starts with 512 nodes and replaces allocations for 511 survivors. | The setter checks each owned subnet once. A valid update overwrites the weights once and repairs ownership and the counter only when a subnet has disappeared. |
 | `elect_validator` | `x = 3..512` physical candidates | Max-fills the physical election-slot vector. Both bounded pending sets are loaded once; candidate filtering and the circular successor scan are then in memory. | Hook admission reserves the election model with the maximum pending-set scans. |
 | `do_remove_subnet` | Fixed immediate removal | Takes the maximum-size subnet record, frees reusable mappings and the bounded physical-slot set, removes authority/registration records, subtracts scalar membership counts, and enqueues a compact cleanup job. No node/metadata prefixes or initial-validator maps are read or deleted. | Replaced by the November deferred-cleanup measurements above. Validator-wide indexes retain their separately benchmarked owner-local repair. |
 | `remove_admitted_subnet_node` | `n = 1..512` total nodes owned by the validator; small and large `e` election-state regions plus dispatch wrappers | Max-fills `ValidatorSubnetNodes`, `ValidatorNodeDelegateStakeWeights`, node/index records, and election slots. A separate `SubnetNodeValidatorId` selector is charged before the branch model. | Correct after update. Models no longer use outer-subnet count and same-subnet count as incomplete proxies for total encoded ownership. |
@@ -749,9 +820,21 @@ does not provide an independent runtime selector.
 Subnet removal immediately detaches lifecycle state and membership totals. Configuration, node
 records/indexes, and subnet-local consensus history are deleted incrementally by `on_idle`. The
 worker never scans a global backlog or changes counters or balances. Owner-wide validator
-ownership/allocation entries and Overwatch forward peer entries retain bounded owner-local repair. Validator node registration and validator self-removal reserve the fixed
-maximum `clean_validator_subnet_nodes()` weight; Overwatch peer updates scan only that node's bounded
-17-subnet map. RPC output filters stale Overwatch forward entries until the owner next updates.
+ownership/allocation entries and Overwatch forward peer entries retain bounded owner-local repair.
+Validator node registration, self-removal and explicit allocation updates reserve the fixed
+maximum `clean_validator_subnet_nodes()` weight. Even a short or rejected allocation update can
+require checking a full ownership map. Registration combines pruning and insertion in one
+allocation write. Node removal deletes just the affected entry and leaves all other percentages
+unchanged. Overwatch peer updates scan only that node's bounded 17-subnet map. RPC output filters
+stale Overwatch forward entries until the owner next updates.
+
+On 2026-12-12, compiled Wasm checks with CLI 60.0.0, 50 steps and 20 repeats measured
+18 reads and 3 writes for cleanup of one deleted subnet at 512 nodes. Allocation replacement
+at 512 nodes measured 27 reads and 4 writes. Replacement with one deleted subnet measured
+27 reads and 6 writes, including the ownership and count repairs. All timing samples with
+RocksDB charges and recorded proofs fit the composed reservations. The existing generated
+weights remain conservative. The update call adds the cleanup reservation to its existing
+per-entry model.
 
 Two surviving generated helper methods (`insert_node_into_election_slot`
 and the informational `calculate_subnet_weights`) have no

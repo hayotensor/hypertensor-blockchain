@@ -10,6 +10,7 @@ import csv
 import importlib.util
 import json
 import math
+import os
 import statistics
 import sys
 from pathlib import Path
@@ -28,21 +29,43 @@ def weight(ms, proof, block_ms=2000, block_proof=32 * 1024**2):
                 block_proof_percent=100 * proof / block_proof)
 
 
+def campaign_results(root):
+    # The runner builds a checkout in source/. Never mix that tree's archived
+    # measurements with this run or a nested confirmation run.
+    for path, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name != 'source']
+        if 'results.json' in files and Path(path).name.startswith('n-'):
+            yield Path(path) / 'results.json'
+
+
 def analyze(directory, include=()):
-    settlement_cases = ['slot', 'reputation_cap', 'failed_credits', 'sparse_stake', 'sparse_rows', 'no_scores']
+    # Compare complete settle-and-open paths only. Standalone probes isolate costs for diagnosis.
+    settlement_cases = ['slot', 'reputation_cap', 'failed_credits', 'sparse_stake', 'sparse_rows',
+                        'no_scores', 'abstain', 'single_scorer', 'cancelled', 'removals',
+                        'mixed_immunity', 'nonlinear_voting']
     rows = []
     sources = sorted({source for root in (directory, *include)
-                      for source in root.rglob('n-*/results.json')},
+                      for source in campaign_results(root)},
                      key=lambda p: (int(p.parent.name[2:]), str(p)))
     for source in sources:
         n = int(source.parent.name[2:])
+        batches = json.loads(source.read_text())
+        if not batches:
+            raise ValueError(f'Empty benchmark results: {source}')
         fitted = models.models(source.parent / 'weights.rs')
-        for batch in json.loads(source.read_text()):
-            endpoint = lambda sample: sample['components'] in ([['n', 2*n]], [['n', 2*n+1]])
-            times = [s for s in batch['time_results'] if endpoint(s)]
-            dbs = [s for s in batch['db_results'] if endpoint(s)]
-            if not times or not dbs:
-                raise ValueError(f'Missing exact endpoint: {source} / {batch["benchmark"]}')
+        for batch in batches:
+            # Both component values represent the same roster. Require both in
+            # each sample group so a truncated run cannot supply a fitted bound.
+            times, dbs = batch['time_results'], batch['db_results']
+            endpoints = ([['n', 2*n]], [['n', 2*n+1]])
+            for samples in (times, dbs):
+                components = [sample['components'] for sample in samples]
+                if any(end not in components for end in endpoints):
+                    raise ValueError(f'Missing exact endpoint: {source} / {batch["benchmark"]}')
+                if any(c not in endpoints for c in components):
+                    raise ValueError(f'Unexpected roster size: {source} / {batch["benchmark"]}')
+                if components.count(endpoints[0]) != components.count(endpoints[1]):
+                    raise ValueError(f'Uneven endpoint samples: {source} / {batch["benchmark"]}')
             values = sorted(s['extrinsic_time'] / 1e6 for s in times)
             model = fitted[batch['benchmark']]
             slope = model['slopes'].get('n', [0, 0])
@@ -59,16 +82,23 @@ def analyze(directory, include=()):
         raise ValueError('No benchmark results')
     # Reject incomplete or older campaigns before overwriting any analysis artifacts.
     required = {'capacity_matrix_' + name for name in settlement_cases}
-    for n in sorted({r['nodes'] for r in rows}):
-        present = {r['benchmark'] for r in rows if r['nodes'] == n}
-        missing = required - present
+    grouped = {}
+    for row in rows:
+        group = grouped.setdefault(row['nodes'], {})
+        method = row['benchmark']
+        previous = group.get(method)
+        if previous is None:
+            group[method] = row.copy()
+        else:
+            # Keep the conservative maximum of each dimension across confirmation
+            # runs. The per-run rows remain intact for measurements.csv.
+            for field in ('rocksdb_inclusive_ms', 'estimated_proof_bytes'):
+                previous[field] = max(previous[field], row[field])
+    for n, group in grouped.items():
+        missing = required - group.keys()
         if missing:
             raise ValueError(f'Missing current Matrix scenarios at {n} nodes: {sorted(missing)}. '
                              'Use a complete campaign of the current algorithm.')
-    with (directory / 'measurements.csv').open('w') as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
     overhead = {}
     declared = {}
     signed_blocks = {}
@@ -101,6 +131,8 @@ def analyze(directory, include=()):
                 _, nodes, time, proof = line.split(',')
                 declared_hook = dict(nodes=int(nodes), **weight(int(time) / 1e9, int(proof)),
                                     scenario='accepted partial-reveal round, next snapshot and empty queue maintenance')
+        if set(overhead) != {'commit', 'reveal'}:
+            raise ValueError(f'Expected commit and reveal overhead in {overhead_path}')
     block, hook, normal, base = (limits[k] for k in ('block', 'network_hook', 'normal', 'base_block'))
 
     def fits(value, budget):
@@ -114,40 +146,32 @@ def analyze(directory, include=()):
                         submissions['proof_bytes'] + reservation['proof_bytes'] + base['proof_bytes'])
 
     summary = []
-    for n in sorted({r['nodes'] for r in rows}):
-        group = {}
-        for row in (r for r in rows if r['nodes'] == n):
-            if row['benchmark'] in group:
-                # Confirmation runs of the identical protocol retain the conservative
-                # componentwise maximum. Raw per-run statistics stay in measurements.csv.
-                previous = group[row['benchmark']]
-                group[row['benchmark']] = dict(previous,
-                    rocksdb_inclusive_ms=max(previous['rocksdb_inclusive_ms'], row['rocksdb_inclusive_ms']),
-                    estimated_proof_bytes=max(previous['estimated_proof_bytes'], row['estimated_proof_bytes']))
-            else:
-                group[row['benchmark']] = row
+    for n, group in sorted(grouped.items()):
         slots = [group['capacity_matrix_' + name] for name in settlement_cases]
-        time = max(r['rocksdb_inclusive_ms'] for r in slots) + 1
-        proof = max(r['estimated_proof_bytes'] for r in slots) + 32768
+        time_case = max(slots, key=lambda r: r['rocksdb_inclusive_ms'])
+        proof_case = max(slots, key=lambda r: r['estimated_proof_bytes'])
+        time = time_case['rocksdb_inclusive_ms'] + 1
+        proof = proof_case['estimated_proof_bytes'] + 32768
         item = dict(nodes=n, mandatory_ms=time, mandatory_proof_bytes=proof,
             fits_hook_limits=time <= hook['ms'] and proof <= hook['proof_bytes'],
             fits_with_20_percent_headroom=time <= .8 * hook['ms'] and proof <= .8 * hook['proof_bytes'],
-            limiting_time_case=max(slots, key=lambda r: r['rocksdb_inclusive_ms'])['benchmark'])
+            limiting_time_case=time_case['benchmark'], limiting_proof_case=proof_case['benchmark'])
         item['mandatory_weight'] = dict(**weighted(time, proof),
             hook_ref_time_percent=100 * time / hook['ms'], hook_proof_percent=100 * proof / hook['proof_bytes'])
-        if len(overhead) == 2:
+        if overhead:
+            missing = {'capacity_matrix_' + name for name in
+                       ('commit', 'reveal', 'commit_loaded', 'reveal_loaded')} - group.keys()
+            if missing:
+                raise ValueError(f'Missing signed submission cases at {n} nodes: {sorted(missing)}')
             calls = {}
             for kind in ('commit', 'reveal'):
-                profiles = [group['capacity_matrix_' + kind]]
-                loaded = group.get('capacity_matrix_' + kind + '_loaded')
-                if loaded is not None:
-                    profiles.append(loaded)
+                profiles = [group['capacity_matrix_' + kind + suffix] for suffix in ('', '_loaded')]
                 length = overhead['commit']['length']
                 if kind == 'reveal':
                     length += 20 * (n - 1) + (1 if n - 1 < 64 else 2)
                 calls[kind] = dict(ms=max(p['rocksdb_inclusive_ms'] for p in profiles) + overhead[kind]['ms'],
                     proof_bytes=max(p['estimated_proof_bytes'] for p in profiles) + overhead[kind]['proof'] + length,
-                    encoded_bytes=length, loaded_profile_measured=loaded is not None)
+                    encoded_bytes=length, loaded_profile_measured=True)
                 calls[kind].update(weighted(calls[kind]['ms'], calls[kind]['proof_bytes']))
             # Constructive schedule: at most ceil(n/10) rows per subnet per phase block.
             # Sixteen subnet slots in a 20-block epoch give 6..10 simultaneous revealers.
@@ -215,6 +239,10 @@ def analyze(directory, include=()):
                     all_16_submission_20_percent_headroom=lambda r: r.get('all_16_subnets', {}).get('uniform_schedule_fits_with_20_percent_headroom'))
     report['largest_tested_passing'] = {name: max((r['nodes'] for r in summary if predicate(r)), default=None)
                                         for name, predicate in criteria.items()}
+    with (directory / 'measurements.csv').open('w') as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
     (directory / 'capacity.json').write_text(json.dumps(report, indent=2) + '\n')
     block_rows = []
     for item in summary:

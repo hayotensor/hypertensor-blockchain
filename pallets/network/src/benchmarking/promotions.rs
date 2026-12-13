@@ -82,6 +82,11 @@ pub(super) fn fixture<T: Config>(scenario: Case) -> Fixture {
 }
 
 fn fixture_with_metadata<T: Config>(scenario: Case, full_metadata: bool) -> Fixture {
+    let subnet = capacity::promotion_elected_fixture::<T>(scenario.nodes, full_metadata);
+    prepare_round::<T>(subnet, scenario)
+}
+
+fn prepare_round<T: Config>(subnet: u32, scenario: Case) -> Fixture {
     let Case {
         nodes,
         probation,
@@ -91,7 +96,6 @@ fn fixture_with_metadata<T: Config>(scenario: Case, full_metadata: bool) -> Fixt
     assert!(probation <= nodes - 3);
     assert!(profile <= 9);
     let active = nodes - probation;
-    let subnet = capacity::promotion_elected_fixture::<T>(nodes, full_metadata);
     let one = Network::<T>::percentage_factor_as_u128();
     // Seed the state reached by earlier admissions/progression. Do not rewrite an existing
     // round's classification or voting snapshot; the measured round is elected below.
@@ -101,15 +105,9 @@ fn fixture_with_metadata<T: Config>(scenario: Case, full_metadata: bool) -> Fixt
         SubnetNodesData::<T>::mutate(subnet, id, |node| {
             node.classification.node_class = SubnetNodeClass::Probation;
         });
-        SubnetNodeProbationProgress::<T>::insert(
-            subnet,
-            id,
-            if ready(scenario, id) { 1 } else { 0 },
-        );
         // Omission must actually remove an existing counter.
-        if !included(scenario, active, id) {
-            SubnetNodeProbationProgress::<T>::insert(subnet, id, 1);
-        }
+        let progress = ready(scenario, id) || !included(scenario, active, id);
+        SubnetNodeProbationProgress::<T>::insert(subnet, id, u32::from(progress));
         // 99% exercises exponentiation without rounding the input to exactly 1.0.
         SubnetNodeReputation::<T>::insert(
             subnet,
@@ -119,25 +117,7 @@ fn fixture_with_metadata<T: Config>(scenario: Case, full_metadata: bool) -> Fixt
     }
     ProbationRounds::<T>::insert(subnet, 2);
     if matches!(profile, 4 | 6) {
-        // Keep three independently funded identities and coherent ownership/allocation maps.
-        for id in 1..=nodes {
-            ValidatorSubnetNodes::<T>::remove(id);
-            TotalValidatorNodes::<T>::remove(id);
-            ValidatorNodeDelegateStakeWeights::<T>::remove(id);
-        }
-        for id in 1..=nodes {
-            let validator = (id - 1) % 3 + 1;
-            SubnetNodeValidatorId::<T>::insert(subnet, id, validator);
-            SubnetNodesData::<T>::mutate(subnet, id, |node| node.validator_id = validator);
-            ValidatorSubnetNodes::<T>::mutate(validator, |owned| {
-                owned.entry(subnet).or_default().insert(id);
-            });
-            TotalValidatorNodes::<T>::mutate(validator, |count| *count += 1);
-            let owned = (nodes + 3 - validator) / 3;
-            ValidatorNodeDelegateStakeWeights::<T>::mutate(validator, |weights| {
-                weights.insert((subnet, id), one / u128::from(owned));
-            });
-        }
+        capacity::share_three_validators::<T>(subnet, nodes, None);
     }
     increase_epochs::<T>(1);
     set_block_to_subnet_slot_epoch::<T>(Network::<T>::get_current_epoch_as_u32(), subnet);
@@ -257,7 +237,10 @@ pub(super) fn verify<T: Config>(fixture: &Fixture, hook: bool) {
     let slots = SubnetNodeElectionSlots::<T>::get(subnet);
     assert_eq!(slots.len() as u32, fixture.electable_before + promoted);
     for (index, id) in slots.iter().enumerate() {
-        assert_eq!(NodeElectionSlotIndex::<T>::get(subnet, id), Some(index as u32));
+        assert_eq!(
+            NodeElectionSlotIndex::<T>::get(subnet, id),
+            Some(index as u32)
+        );
     }
     for id in 1..=fixture.scenario.nodes {
         let index = (id - 1) as usize;
@@ -358,39 +341,63 @@ pub(super) fn verify<T: Config>(fixture: &Fixture, hook: bool) {
     }
 }
 
+#[cfg(test)]
+fn check_promotion_hook(fixture: &Fixture) {
+    use crate::tests::mock::Test;
+    frame_system::Pallet::<Test>::reset_events();
+    Network::<Test>::on_initialize(frame_system::Pallet::<Test>::block_number());
+    verify::<Test>(fixture, true);
+    // Shared validator pools receive Active-node rewards. Inspect the per-node
+    // event to check that Probation nodes receive no payout.
+    let rewards = frame_system::Pallet::<Test>::events()
+        .into_iter()
+        .find_map(|event| {
+            if let crate::tests::mock::RuntimeEvent::Network(Event::SubnetRewards {
+                node_rewards,
+                node_delegate_account_allocations,
+                ..
+            }) = event.event
+            {
+                Some((node_rewards, node_delegate_account_allocations))
+            } else {
+                None
+            }
+        })
+        .expect("accepted round must report rewards");
+    assert!(rewards.0.iter().all(|(id, _)| *id <= fixture.active));
+    assert!(rewards.1.iter().all(|(id, _)| *id <= fixture.active));
+}
+
 #[test]
 fn promotion_capacity_fixtures() {
     use crate::tests::mock::{new_test_ext, Test};
+    use frame_support::storage::{with_transaction, TransactionOutcome};
+
+    // Reuse only the unelected, funded roster in this test. Roll back every
+    // profile, including block changes, events, queue operations and payouts.
     for (nodes, probation) in [(4, 1), (64, 31), (256, 253), (512, 509)] {
-        for profile in 0..=9 {
+        for full_metadata in [false, true] {
             new_test_ext().execute_with(|| {
-                let fixture = fixture::<Test>(Case {
-                    nodes,
-                    probation,
-                    profile,
-                });
-                frame_system::Pallet::<Test>::reset_events();
-                Network::<Test>::on_initialize(frame_system::Pallet::<Test>::block_number());
-                verify::<Test>(&fixture, true);
-                // Shared validator pools receive Active-node rewards. Inspect the per-node
-                // event as well, rather than mistaking pool growth for a Probation payout.
-                let rewards = frame_system::Pallet::<Test>::events()
-                    .into_iter()
-                    .find_map(|event| {
-                        if let crate::tests::mock::RuntimeEvent::Network(Event::SubnetRewards {
-                            node_rewards,
-                            node_delegate_account_allocations,
-                            ..
-                        }) = event.event
-                        {
-                            Some((node_rewards, node_delegate_account_allocations))
-                        } else {
-                            None
-                        }
+                let subnet = capacity::promotion_elected_fixture::<Test>(nodes, full_metadata);
+                let block = frame_system::Pallet::<Test>::block_number();
+                for profile in (0..=9).filter(|p| matches!(p, 1 | 6) == full_metadata) {
+                    with_transaction(|| {
+                        let fixture = prepare_round::<Test>(
+                            subnet,
+                            Case {
+                                nodes,
+                                probation,
+                                profile,
+                            },
+                        );
+                        check_promotion_hook(&fixture);
+                        TransactionOutcome::Rollback(Ok::<_, sp_runtime::DispatchError>(()))
                     })
-                    .expect("accepted round must report rewards");
-                assert!(rewards.0.iter().all(|(id, _)| *id <= fixture.active));
-                assert!(rewards.1.iter().all(|(id, _)| *id <= fixture.active));
+                    .unwrap();
+                    assert_eq!(frame_system::Pallet::<Test>::block_number(), block);
+                    assert_eq!(TotalSubnetElectableNodes::<Test>::get(subnet), nodes);
+                    assert!(SubnetNodeQueue::<Test>::get(subnet).is_empty());
+                }
             });
         }
     }

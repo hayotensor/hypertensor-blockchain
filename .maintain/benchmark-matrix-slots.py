@@ -21,7 +21,8 @@ from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = [f'matrix_slot_{case}'
-         for case in ('dense', 'close_scores', 'failed_credits', 'reputation_cap')]
+         for case in ('dense', 'close_scores', 'failed_credits', 'reputation_cap',
+                      'single_validator', 'nonlinear_voting')]
 
 
 def source_hashes():
@@ -63,7 +64,9 @@ def analyze(out, nodes, repeat, runs):
             name = batch['benchmark']
             ts, ds = batch['time_results'], batch['db_results']
             assert len(ts) == 2 * repeat and len(ds) == 2
-            assert all(s['components'] in ([['n', 2 * nodes]], [['n', 2 * nodes + 1]]) for s in ts + ds)
+            for endpoint in (2 * nodes, 2 * nodes + 1):
+                assert sum(s['components'] == [['n', endpoint]] for s in ts) == repeat
+                assert sum(s['components'] == [['n', endpoint]] for s in ds) == 1
             times = [s['extrinsic_time'] / 1e6 for s in ts]
             reads, writes = max(s['reads'] for s in ds), max(s['writes'] for s in ds)
             # Benchmark time is nanoseconds; FRAME ref_time is picoseconds.
